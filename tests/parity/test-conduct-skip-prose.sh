@@ -131,8 +131,21 @@ check_template() {
 	has "$(cat "$path")" 'If no test command resolves for a phase, `/conduct` hands back to the user before spawning workers.' "$label: dev-plan template describes the handback"
 }
 
+check_dev_plan_skill() {
+	local label="$1" path="$2"
+	check_old_prose "$path" "$label dev-plan SKILL.md"
+	if grep -qiE 'degraded-mode warning' "$path"; then
+		fail "$label dev-plan SKILL.md: still promises a degraded-mode warning"
+	else
+		pass "$label dev-plan SKILL.md: no degraded-mode warning promised"
+	fi
+	has "$(cat "$path")" 'If no test command resolves for a phase, `/conduct` hands back to the user before spawning workers.' "$label: dev-plan SKILL.md describes the handback"
+}
+
 check_mirror claude "$ROOT_DIR/plugins/skein/skills/conduct/SKILL.md"
 check_mirror codex "$ROOT_DIR/plugins/skein-codex/skills/conduct/SKILL.md"
+check_dev_plan_skill claude "$ROOT_DIR/plugins/skein/skills/dev-plan/SKILL.md"
+check_dev_plan_skill codex "$ROOT_DIR/plugins/skein-codex/skills/dev-plan/SKILL.md"
 check_template claude "$ROOT_DIR/plugins/skein/skills/dev-plan/template.md"
 check_template codex "$ROOT_DIR/plugins/skein-codex/skills/dev-plan/template.md"
 check_template pi "$ROOT_DIR/plugins/skein-pi/skills/dev-plan/references/template.md"
