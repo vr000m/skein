@@ -7,7 +7,8 @@ module owns the detection of which command to run.
 Detection priority (workflows intentionally dropped — not locally executable
 without external tooling like ``act``):
 
-  1. ``just ci``           — ``justfile`` with a ``ci:`` recipe.
+  1. ``just ci``           — ``justfile``/``Justfile`` with a column-zero ``ci``
+                             recipe callable without arguments.
   2. ``make ci``           — ``Makefile`` with a ``ci:`` target.
   3. ``npm run ci``        — ``package.json`` with a ``"ci"`` script entry.
   4. ``cargo test --all``  — ``Cargo.toml`` present at the repo root.
@@ -18,26 +19,49 @@ be detected. ``--ci-cmd CMD`` on ``ConductOptions`` bypasses this detection.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+_JUST_HEADER_TOKEN = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|[()]|:=|:""")
+_JUST_OPTIONAL_PARAMS = re.compile(
+    r"(?:[ \t]+(?:\*\$?[\w-]+|[+*]?\$?[\w-]+[ \t]*=[ \t]*\S+))*[ \t]*"
+)
 
-def _justfile_has_ci(path: Path) -> bool:
-    try:
-        text = path.read_text()
-    except OSError:
-        return False
-    for line in text.splitlines():
-        # Just recipes are headers at column zero. Lines with leading
-        # whitespace are recipe bodies or continuations — they cannot
-        # introduce a new recipe. Matching only column-zero ``ci:`` /
-        # ``ci <args>:`` avoids false positives from ``define``-style
-        # blocks or commented-out examples that happen to contain ``ci:``.
-        # The "ci " form must be followed eventually by a colon on the
-        # same line for it to be a recipe header.
-        if line.startswith(("ci:", "ci ")) and (
-            line.startswith("ci:") or ":" in line.split(" ", 1)[-1]
-        ):
-            return True
+
+def _just_recipe_takes_no_args(header: str) -> bool:
+    # Mask quoted and parenthesized defaults so spaces and colons inside them
+    # don't look like parameter boundaries or the recipe's dependency separator.
+    parts: list[str] = []
+    depth = start = 0
+    for match in _JUST_HEADER_TOKEN.finditer(header):
+        token = match[0]
+        if depth == 0:
+            parts.append(header[start : match.start()])
+            if token in (":", ":="):
+                return token == ":" and bool(
+                    _JUST_OPTIONAL_PARAMS.fullmatch("".join(parts))
+                )
+            parts.append("value")
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        start = match.end()
+    return False
+
+
+def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
+    """Detect a column-zero recipe that can be invoked without arguments."""
+    prefix = re.compile(rf"^@?{re.escape(recipe)}(?=[ \t:]|$)")
+    for name in ("justfile", "Justfile"):
+        try:
+            text = (repo_root / name).read_text()
+        except (OSError, UnicodeError):
+            continue
+        for line in text.splitlines():
+            match = prefix.match(line)
+            if match and _just_recipe_takes_no_args(line[match.end() :]):
+                return True
     return False
 
 
@@ -73,12 +97,8 @@ def detect_ci_entrypoint(repo_root: Path) -> tuple[str, str] | None:
     ``kind`` is one of ``"just"``, ``"make"``, ``"npm"``, ``"cargo"``. ``cmd``
     is the shell-ready command string.
     """
-    justfile = repo_root / "justfile"
-    if justfile.exists() and _justfile_has_ci(justfile):
-        return ("just", "just ci")
-    # Some repos use the capitalised ``Justfile`` form.
-    cap_just = repo_root / "Justfile"
-    if cap_just.exists() and _justfile_has_ci(cap_just):
+    # Reads both ``justfile`` and the capitalised ``Justfile`` form.
+    if justfile_has_recipe(repo_root, "ci"):
         return ("just", "just ci")
 
     makefile = repo_root / "Makefile"

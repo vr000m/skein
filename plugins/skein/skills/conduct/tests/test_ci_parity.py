@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 import conductor as conductor_mod
+import pytest
 from _scaffold import (
     StubSpawner,
     StubTestRunner,
@@ -137,6 +138,23 @@ def test_detect_ignores_indented_targets(tmp_path: Path) -> None:
     (tmp_path / "Makefile").write_text("outer:\n\tci:\n\t\techo nested\n")
 
     assert detect_ci_entrypoint(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ('ci profile="quick: smoke" *args: build', ("just", "just ci")),
+        ("@ci *args:", ("just", "just ci")),
+        ("ci profile:", None),
+        ("ci +args:", None),
+        ("ci := value", None),
+    ],
+)
+def test_detect_requires_a_callable_just_recipe(
+    tmp_path: Path, header: str, expected: tuple[str, str] | None
+) -> None:
+    (tmp_path / "Justfile").write_text(f"{header}\n")
+    assert detect_ci_entrypoint(tmp_path) == expected
 
 
 # ---------------------------------------------------------------------------

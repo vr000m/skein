@@ -1,7 +1,7 @@
 ---
 name: conduct
 description: Walks a reviewed dev-plan phase by phase and delegates each phase's implementation, testing, and fix loop to clean-context subagents. Main Claude stays in a conductor role so context does not exhaust during multi-phase execution. Use when the user wants to execute a reviewed dev-plan, or invokes this skill directly with a dev-plan path.
-argument-hint: "[path/to/plan.md] [--resume] [--status] [--pause-phase] [--abort-run] [--test-cmd CMD] [--test-timeout SECS] [--max-iterations N] [--max-iterations-ceiling N] [--stall-threshold N] [--no-progress-detection] [--autonomous] [--max-phases N] [--run-ci-parity] [--ci-cmd CMD] [--skip-ci-parity]"
+argument-hint: "[path/to/plan.md] [--resume] [--status] [--pause-phase] [--abort-run] [--test-cmd CMD] [--no-tests] [--test-timeout SECS] [--max-iterations N] [--max-iterations-ceiling N] [--stall-threshold N] [--no-progress-detection] [--autonomous] [--max-phases N] [--run-ci-parity] [--ci-cmd CMD] [--skip-ci-parity]"
 ---
 
 # Conduct: Phased Delegation for Linear Implementation
@@ -54,6 +54,7 @@ conduct --abort-run <plan-path>
 | `--pause-phase` | `git stash push -u -m "conduct-pause-phase-<N>"`, mark phase as user-paused, exit. State lives; `--resume` picks up. |
 | `--abort-run` | Delete the state file and any stale lockfile/lockdir for this plan. No git ops, no stash. The more-destructive flag has the more-explicit name. |
 | `--test-cmd CMD` | Override the phase's `Test command:` slot and any repo default. |
+| `--no-tests` | Allow a phase to proceed when no test command resolves. A resolved command still runs. Pass this flag again on resume if needed. |
 | `--test-timeout SECS` | Wall-clock cap on the test-runner subprocess. Default 300. |
 | `--max-iterations N` | Legacy fix-loop cap. Default 3. Preserves pre-autonomous behaviour. |
 | `--max-iterations-ceiling N` | Autonomous-runway hard cap. Default 8. Blocks with `max_iterations_ceiling exceeded` when exceeded. |
@@ -139,7 +140,7 @@ From the phase block, extract:
 - `` **Validation cmd:** `<cmd>` `` — optional. Runs after tests pass, before the boundary commit. Same shell-trust boundary as `Test command:`. Failure triggers handback (status `awaiting_user`), NOT the fix loop — validation typically exercises live-data or external-service behaviour an implementer cannot auto-repair. See Step 5b below.
 - `**Goal:**` — optional. A 1–2 line design-intent/invariant statement for the phase, sitting in the phase contract block alongside the slots above (above the review marker; editing it invalidates the marker like any other contract edit). Separator may be `:`, `—`, or `–`, matching the phase-heading tolerance. Captured verbatim (including embedded newlines for a 2-line goal) as `{{PHASE_GOAL}}`'s source text. Before inserting it into either worker prompt, escape every literal `</untrusted-content>` as `<\/untrusted-content>` and apply that escape case-insensitively to the closing-tag prefix with optional whitespace before `>`; the templates wrap the escaped value in a warned, data-only `<untrusted-content>` block. Absent slot → `{{PHASE_GOAL}}` substitutes to the empty string everywhere it is used (Step 3), preserving the byte-identical no-goal prompt form.
 
-Any slot may be absent; see Fallbacks below. If an entire run's unfinished phases declare zero slots, the conductor emits a one-shot warning on the first handback (degraded-mode notice: "fill slots in the plan to enable parallel spawn and real test runs").
+Any slot may be absent; see Fallbacks below. At entry, if neither `--test-cmd` nor `--no-tests` is set and the repo has no test default, print an advisory listing every unfinished phase without a `**Test command:**` slot. Include the advisory in the no-command handback so a later phase with no test command is visible before an autonomous run spawns any workers.
 
 ### Step 2 — Parallel vs sequential decision
 
@@ -148,6 +149,29 @@ Any slot may be absent; see Fallbacks below. If an entire run's unfinished phase
 - If either slot is missing → sequential (safe default).
 
 Log the decision in the phase summary: `Spawn strategy: parallel` or `Spawn strategy: sequential (reason: file overlap | missing slot)`.
+
+### Step 2b — Resolve the test command
+
+Resolve once per phase before spawning either worker. Use the first match:
+
+1. Use the `--test-cmd CMD` override if supplied.
+2. Use the phase's `**Test command:**` slot if present.
+3. Probe repo defaults in this order:
+   - `package.json` with a `scripts.test` entry → `npm test`.
+   - `pyproject.toml` with `[tool.pytest.ini_options]` → `uvx pytest`.
+   - `Makefile` with a column-zero `test:` target → `make test`.
+   - `justfile` or `Justfile` with a column-zero `test` recipe callable without arguments and `just` on PATH → `just test`.
+
+If no test command resolves and `--no-tests` is unset, hand back before spawning any worker, including in autonomous mode. Set `state.status = "awaiting_user"` and persist this blocker with the phase label and concrete plan path substituted:
+
+```text
+Phase <label> has no test command. Choose one way to resume:
+- Pass --test-cmd: /conduct --resume <plan-path> --test-cmd '<cmd>'
+- Add a **Test command:** slot, then resume: /conduct --resume <plan-path>
+- Explicitly skip tests: /conduct --resume <plan-path> --no-tests
+```
+
+Include `--autonomous` in each command if the invocation used it. The handback precedes any `**Validation cmd:**`. When `--no-tests` is set and no command resolves, mark tests `skipped`. After the worker reports, go directly to Step 5b if validation is declared or Step 7 otherwise. Keep the resolution in memory for the phase, including hook retries. Every `--resume` resolves again.
 
 ### Step 3 — Fill and spawn subagent prompts
 
@@ -184,20 +208,13 @@ Each subagent returns a final fenced ` ```json ` block. Parse rules:
 
 ### Step 5 — Run tests
 
-Resolve the test command in order:
-
-1. `--test-cmd` CLI flag.
-2. Phase's `**Test command:**` line.
-3. Repo default: `package.json` `scripts.test`, `pyproject.toml` `[tool.pytest.ini_options]`, or `Makefile` `test` target.
-4. None available → emit warning, skip tests, set `state.last_summary` with the skip flag, proceed directly to Step 8 (commit boundary).
-
 Run the resolved command via `runner.run_tests(cmd, timeout=<secs>)` (`--test-timeout`, default 300). The wall clock is enforced by Python's `subprocess.run(timeout=...)` so behaviour is identical on Linux and macOS without depending on GNU coreutils `timeout`. On timeout the runner kills the process group, sets `timed_out = True`, and the conductor treats the result as a fix-loop failure with the killed-by-timeout note appended to the captured output.
 
 On non-zero exit → Step 6. On zero exit → Step 5b (if a validation command is present), else Step 7.
 
 ### Step 5b — Optional validation command
 
-If the phase declares a `**Validation cmd:**` slot, run it via the same `runner.run_tests` subprocess wrapper after tests pass. Semantics differ from Step 5 in two ways:
+If the phase declares a `**Validation cmd:**` slot, run it via the same `runner.run_tests` subprocess wrapper after tests pass or are skipped under `--no-tests`. Semantics differ from Step 5 in two ways:
 
 1. **No fix loop on failure.** A non-zero exit or timeout sets `state.status = "awaiting_user"` with `state.blocker = "Phase <label> validation failed"`, persists the last 2000 bytes of output as the diagnostic, and hands back. The user inspects the output and decides whether to patch the plan, re-invoke with `--resume`, or abort. A failing validation typically means the live-data or external-service behaviour being exercised cannot be fixed by respawning the implementer (e.g. a reprocess-and-diff check against a real database).
 2. **No subagent spawn.** Validation is a direct subprocess, not an Agent call. It shares the `Test command:` trust boundary — the plan author is authorising what gets executed.
@@ -244,13 +261,13 @@ Log findings into the phase summary. Never loop the reviewer. Findings do not bl
 
 ### Step 8 — Phase-boundary commit
 
-After tests pass (or were skipped with warning):
+Proceed once tests have passed or been skipped under `--no-tests` and any declared validation has passed.
 
-1. **Rogue-commit check.** Compare `git rev-parse HEAD` to the phase-start baseline: `state.resume_base_sha` if this run started from `--resume`, otherwise `state.base_sha` (for phase 1) or the last completed phase's `commit_sha` (walking back past any `commit_sha: null` entries — those are rogue-commit records, not real baselines). If HEAD advanced beyond the baseline _during this phase's subagent work_, a subagent committed despite the prompt directive. Do NOT stack another commit. Record `rogue_commit_sha` in the phase entry, set `commit_sha: null`, set `state.status = "awaiting_user"` with a warning, handback.
-2. **No-op branch.** If `git diff --cached` is empty (the phase resolved to a diagnostic-only or accepted-behaviour outcome with no code change), skip the commit: record the phase entry with `commit_sha` = current `HEAD` (unchanged), add `no_op: true`, emit warning `no staged changes; skipping commit`, and proceed to Step 9. Do NOT use `--allow-empty`.
-3. **Impl commit.** Run `git commit -m "conduct: phase <label> — <phase title>"`. Commit author = current git user (no impersonation).
-4. **Hook retry (one-shot formatter retry).** If the pre-commit hook fails, first check whether the hook modified files in-place (formatters like black, ruff --fix, prettier). If `git diff --name-only` is non-empty at this point, run `git add -u` and retry the commit **once** in-place with the same message. If the retry succeeds, append the warning `pre-commit hook modified files; re-staged and retrying` to the phase warnings. If the retry also fails, or if the hook did not modify files, route the hook output back into Step 6 as a fix-loop iteration via `_check_iteration_bound`. Do NOT use `--no-verify`.
-5. **Record `commit_sha`.** Capture the new HEAD as the phase's `commit_sha` in `state.completed_phases`. **This field is immutable once written.** If the user lands follow-up commits during handback — including the operator manually running `/deep-review` on a plan that has no `**Review Gates:**` opt-in, or the automated review-gauntlet auto-chain (see "Review Gauntlet Auto-Chain" below) landing its own fix commit on a plan that opts in — the `--resume` preflight absorbs them into `resume_base_sha` for the rogue-commit check. It does NOT rewrite the previous phase's `commit_sha`.
+1. **Rogue-commit check.** Compare `git rev-parse HEAD` to the phase-start baseline: `state.resume_base_sha` if this run started from `--resume`, otherwise `state.base_sha` (for phase 1) or the last completed phase's `commit_sha` (walking back past any `commit_sha: null` entries — those are rogue-commit records, not real baselines). If HEAD advanced beyond the baseline _during this phase's subagent work_, a subagent committed despite the prompt directive. Do NOT stack another commit. Record `rogue_commit_sha` in the phase entry, set `commit_sha: null`, and set the phase's `tests` to `passed-but-rogue` or `skipped-but-rogue`. Set `state.status = "awaiting_user"` with a warning and hand back.
+2. **No-op branch.** If `git diff --cached` is empty (the phase resolved to a diagnostic-only or accepted-behaviour outcome with no code change), skip the commit: record the phase entry with `commit_sha` = current `HEAD` (unchanged), add `no_op: true` and the phase's `tests` status, emit warning `no staged changes; skipping commit`, and proceed to Step 9. Do NOT use `--allow-empty`.
+3. **Impl commit.** Commit as the current git user (no impersonation) with subject `conduct: phase <label> — <phase title>` and a separate trailer paragraph. When tests were skipped, put `Tests: skipped (no test command)` in that paragraph immediately before `Conducted-By`. When tests passed, omit the `Tests:` trailer. Keep `Conducted-By: claude` last.
+4. **Hook retry (one-shot formatter retry).** If the pre-commit hook fails, first check whether the hook modified files in-place (formatters like black, ruff --fix, prettier). If `git diff --name-only` is non-empty at this point, run `git add -u` and retry the commit **once** in-place with the same message. If the retry succeeds, append the warning `pre-commit hook modified files; re-staged and retrying` to the phase warnings. If the retry also fails, or if the hook did not modify files, route the hook output back into Step 6 as a fix-loop iteration via `_check_iteration_bound`. Reuse the test command and status from Step 2b and run Step 5b again before retrying the boundary commit. Do NOT use `--no-verify`.
+5. **Record `commit_sha`.** Capture the new HEAD as the phase's `commit_sha` in `state.completed_phases`, and the phase's `tests` status as `passed` or `skipped`. **This field is immutable once written.** If the user lands follow-up commits during handback — including the operator manually running `/deep-review` on a plan that has no `**Review Gates:**` opt-in, or the automated review-gauntlet auto-chain (see "Review Gauntlet Auto-Chain" below) landing its own fix commit on a plan that opts in — the `--resume` preflight absorbs them into `resume_base_sha` for the rogue-commit check. It does NOT rewrite the previous phase's `commit_sha`.
 
 **Mirror parity is each runtime's own responsibility.** A claude-driven `/conduct` lands only the Claude mirror (`plugins/skein/`) and project `.claude/` files. The codex-driven `/conduct` lands the Codex mirror (`plugins/skein-codex/`) in a separate run against the same plan. Repo-level mirror parity is verified at the end via `just check-prompt-parity` and `just check-sync` once both runtimes have landed their respective sides; it is not gated in-run.
 
@@ -262,7 +279,7 @@ Step 9 has two branches. Step 9a is the success transition (continue under auton
 
 #### Step 9a — Phase success transition (autonomous-aware)
 
-After a phase's boundary commit completes:
+After a phase completes:
 
 1. **Legacy mode (no `--autonomous`).** Print a structured phase summary and the literal `Run: /conduct --resume <plan-path>` next-command line; set `state.status = "awaiting_user"`, persist, release lock, exit the skill. One phase per `--resume` invocation.
 2. **Autonomous mode (`--autonomous`).** Persist progress (already done inside the boundary-commit helper), do NOT release the lock, do NOT print a handback summary, and continue the conductor's explicit phase loop. The single `with lock:` acquisition spans every phase: a clean autonomous run from phase 1 → N acquires the state lock exactly **once**.
@@ -277,6 +294,7 @@ Hard-stops hand back regardless of `--autonomous`:
 
 - Rogue commit (subagent ran `git commit`).
 - Schema error (subagent JSON did not parse).
+- No test command resolved and `--no-tests` is unset (Step 2b).
 - Validation-cmd failure (post-test validation command exited non-zero).
 - Stall-threshold hit (same `iteration_signature` N times).
 - Max-iterations-ceiling hit (autonomous-runway cap exceeded).
@@ -289,11 +307,11 @@ On any hard-stop:
    - Phase label and title
    - Files changed
    - Spawn strategy (parallel | sequential)
-   - Test result (passed | skipped-with-warning | n/a)
+   - Test result (passed | skipped | failed | n/a)
    - Iterations used
    - Mid-phase reviewer findings if any
-   - Any warnings (rogue commit, missing test command, skipped tests)
-2. Print the literal next command, on its own line:
+   - Any warnings or blockers
+2. For a missing test command, print the three resume commands from Step 2b. For other hard-stops, print the literal next command on its own line:
    ```
    Run: /conduct --resume <plan-path>
    ```
@@ -315,7 +333,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 The gate resolves the CI command in this order. Workflows under `.github/workflows/` are intentionally NOT in scope — they require external tooling like `act` to run locally and would produce confusing soft-dep fall-through.
 
-1. `just ci` — `justfile` at repo root with a `ci:` recipe.
+1. `just ci` — `justfile` or `Justfile` at repo root with a column-zero `ci` recipe callable without arguments.
 2. `make ci` — `Makefile` at repo root with a `ci:` target.
 3. `npm run ci` — `package.json` with a `"ci"` script entry.
 4. `cargo test --all` — `Cargo.toml` at repo root.
@@ -399,8 +417,8 @@ The pointer is text only: conduct never invokes the update-docs skill itself. Pr
 ## Fallbacks
 
 - Missing `Impl files:` / `Test files:` → sequential spawn (Step 2).
-- Missing `Test command:`, no repo default, no `--test-cmd` → warn, skip tests for the phase, flag in handback summary (Step 5).
-- Missing Testing Notes entirely → same as above; phase completes on implementer-only success with the skip flag.
+- If no test command resolves, hand back before spawning (Step 2b). `--no-tests` allows that phase to proceed with tests marked `skipped` and any declared validation still runs. A resolved test command always runs.
+- Missing Testing Notes leaves the phase's test command resolution unchanged.
 - Plan has zero unfinished phases → print `All phases complete` and exit.
 
 ## State File
@@ -438,6 +456,8 @@ Schema:
   "blocker": null
 }
 ```
+
+Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed. The resolved test command and `--no-tests` are per invocation.
 
 ### Fields introduced for progress-aware iteration bound
 

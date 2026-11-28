@@ -310,13 +310,15 @@ Context lifecycle — what enters context at each step, and whether it clears or
 Per-phase completion tracked here so ticking a box during a run does not bust the review marker. Format: `- [ ] Phase <label>: <title>`.
 
 - [x] Phase 1: fan-out never pushes before the gate
-- [ ] Phase 2: conduct resolves tests once and hands back before spawning
+- [x] Phase 2: conduct resolves tests once and hands back before spawning
 - [ ] Phase 3: drift guard, AGENTS.md invariant, docs
 
 ## Findings
 
 - Phase 1, `gh pr create` base behaviour: not exercised live (it would create a real PR). D8 rests on GitHub's API rejecting a PR whose base is absent from the remote; that is recalled, not observed here. The decision stands either way, because pushing an already-current base is a no-op.
 - Phase 1 Codex half was applied by `codex:rescue` (Codex CLI available, no fallback needed); the Claude half was aligned from the Codex text. `check-prompt-parity.sh` passes.
+- Phase 2 patched-skip inventory (skip site made to fail): Codex `test_missing_test_command_warns_and_completes_phase` (:810), `test_validation_runs_even_when_no_test_command_is_declared` (:835), `test_validation_failure_without_test_command_hands_back_before_commit` (:859), `test_validation_failure_diagnostic_is_redacted` (:883); Claude `test_missing_test_command_warns_and_completes_phase` (:443) only. Zero tests reached the retry-path skip site; the pyproject-default guards stayed green. The Claude :443 test and the manifest line 23 are renamed `test_missing_test_command_hands_back_before_spawning`.
+- Phase 2 Codex half was applied by `codex:rescue` and committed first (`d6d99af`); the Claude half was aligned from it by a clean-context agent and reviewed here. Claude has no output redaction, so the Codex-only `test_validation_failure_diagnostic_is_redacted` was not ported. Targeted Phase 2 chain green: 541 conduct tests, 236 pi tests, `check-mirror-handoff.sh`, `test-spawn-tiers.sh` (213), `test-conduct-skip-prose.sh` (43), `test-conduct-hook.sh` (41). Full `just ci` runs next.
 
 ### Review Waivers
 
