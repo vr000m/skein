@@ -97,7 +97,6 @@ def detect_ci_entrypoint(repo_root: Path) -> tuple[str, str] | None:
     ``kind`` is one of ``"just"``, ``"make"``, ``"npm"``, ``"cargo"``. ``cmd``
     is the shell-ready command string.
     """
-    # Reads both ``justfile`` and the capitalised ``Justfile`` form.
     if justfile_has_recipe(repo_root, "ci"):
         return ("just", "just ci")
 

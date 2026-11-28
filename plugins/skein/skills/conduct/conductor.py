@@ -1494,8 +1494,9 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
          on PATH → ``just test``.
 
     Returns ``None`` if none match; the caller hands back before spawning
-    unless ``--no-tests`` is set. Detection is intentionally string-level (no toml/json parse) so the function
-    has zero stdlib-only dependencies and stays safe on partially-valid files.
+    unless ``--no-tests`` is set. Detection is intentionally string-level
+    (no toml/json parse) so the function has zero stdlib-only dependencies
+    and stays safe on partially-valid files.
     """
     pkg = repo_root / "package.json"
     if pkg.exists():
@@ -1899,8 +1900,8 @@ def _commit_phase(
 class _CommitHookFailure(Exception):
     # Set by ``_run_phase`` before re-raising so the retry path reuses the
     # phase-start resolution instead of resolving again (SKILL.md Step 2b).
-    test_cmd: str | None = None
-    tests_status: TestsStatus = "passed"
+    test_cmd: str | None
+    tests_status: TestsStatus
 
     def __init__(self, output: str) -> None:
         self.output = output
@@ -2170,7 +2171,6 @@ def _retry_after_hook_failure(
         else:
             respawn_role = "implementer"
 
-        # Tests (phase-start resolution; skipped under --no-tests when None).
         if test_cmd is not None:
             result = opts.test_runner(test_cmd, opts.test_timeout)
             if result.returncode != 0 or result.timed_out:
