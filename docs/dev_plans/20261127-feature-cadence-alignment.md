@@ -311,7 +311,7 @@ Per-phase completion tracked here so ticking a box during a run does not bust th
 
 - [x] Phase 1: fan-out never pushes before the gate
 - [x] Phase 2: conduct resolves tests once and hands back before spawning
-- [ ] Phase 3: drift guard, AGENTS.md invariant, docs
+- [x] Phase 3: drift guard, AGENTS.md invariant, docs
 
 ## Findings
 
@@ -319,6 +319,8 @@ Per-phase completion tracked here so ticking a box during a run does not bust th
 - Phase 1 Codex half was applied by `codex:rescue` (Codex CLI available, no fallback needed); the Claude half was aligned from the Codex text. `check-prompt-parity.sh` passes.
 - Phase 2 patched-skip inventory (skip site made to fail): Codex `test_missing_test_command_warns_and_completes_phase` (:810), `test_validation_runs_even_when_no_test_command_is_declared` (:835), `test_validation_failure_without_test_command_hands_back_before_commit` (:859), `test_validation_failure_diagnostic_is_redacted` (:883); Claude `test_missing_test_command_warns_and_completes_phase` (:443) only. Zero tests reached the retry-path skip site; the pyproject-default guards stayed green. The Claude :443 test and the manifest line 23 are renamed `test_missing_test_command_hands_back_before_spawning`.
 - Phase 2 Codex half was applied by `codex:rescue` and committed first (`d6d99af`); the Claude half was aligned from it by a clean-context agent and reviewed here. Claude has no output redaction, so the Codex-only `test_validation_failure_diagnostic_is_redacted` was not ported. Targeted Phase 2 chain green: 541 conduct tests, 236 pi tests, `check-mirror-handoff.sh`, `test-spawn-tiers.sh` (213), `test-conduct-skip-prose.sh` (43), `test-conduct-hook.sh` (41). Full `just ci` runs next.
+- Phase 3 push inventory (occurrences under `plugins/`, re-verified by grep): fan-out `SKILL.md` 2 per mirror (option-2 pushes), fan-out `agent-prompt.md` 1 per mirror (prohibition), conduct `implementer-prompt.md` and `test-writer-prompt.md` 1 each per mirror (prohibitions), release `SKILL.md` 15 per Claude and Codex mirror and 1 for Pi. No live push instruction exists outside the option-2 paragraph and the release skills. The plan's Phase 3 "known hits" list (conduct `SKILL.md`, `ci-parity-prompt.md`, `deep-review`, `release/native-launch.md`, Pi `lib/`) found nothing: none of those files contains a `git push` instruction, so none is allowlisted. `tests/parity/test-no-ungated-push.sh` pins the table above (25 checks, 14 mutants) and a push added anywhere else fails by file and rule.
+- Phase 3 ran under `conduct` in legacy mode (D11). The optional mid-phase reviewer (Step 7, diff over 200 lines) was not spawned: it is advisory and `review-gauntlet` follows. The first Phase 3 CHANGELOG draft described the `ci := value` fix backwards; corrected before the boundary commit.
 
 ### Review Waivers
 
