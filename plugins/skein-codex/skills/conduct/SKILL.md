@@ -143,7 +143,7 @@ Captures the phase label (e.g. `3` or `3a`) and title; strips trailing parenthes
 
 Phase completion is sourced from the `## Progress` section below the marker. Each entry has the form `- [ ] Phase <label>: <title>` (or `- [x] ...` when done). The conductor reads this section to skip phases that have already finished. Old-format plans without a Progress section fall back to in-body checkbox state for backward compatibility.
 
-At entry, if neither `--test-cmd` nor `--no-tests` is set and the repo has no test default, print an advisory listing every unfinished phase without a `**Test command:**` slot. Include the advisory in the no-command handback so a later phase with no test command is visible before an autonomous run spawns any workers.
+At entry, if `--no-tests` is unset and any unfinished phase lacks a `**Test command:**` slot, use Step 2b's resolution without a phase slot. If it yields no command, print an advisory listing those phases. Include the advisory in the no-command handback so a later phase with no test command is visible before an autonomous run spawns any workers.
 
 ## Per-Phase Workflow
 
@@ -181,7 +181,7 @@ Resolve once per phase before spawning either worker. Use the first match:
    - `package.json` with a `scripts.test` entry → `npm test`.
    - `pyproject.toml` with `[tool.pytest.ini_options]` → `uvx pytest`.
    - `Makefile` with a column-zero `test:` target → `make test`.
-   - `justfile` or `Justfile` with a column-zero `test` recipe callable without arguments and `just` on PATH → `just test`.
+   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. The recipe must appear under `recipes.test`. Each entry in its `parameters` must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe.
 
 If no test command resolves and `--no-tests` is unset, hand back before spawning any worker, including in autonomous mode. Set `state.status = "awaiting_user"` and persist this blocker with the phase label and concrete plan path substituted:
 
@@ -192,7 +192,7 @@ Phase <label> has no test command. Choose one way to resume:
 - Explicitly skip tests: /conduct --resume <plan-path> --no-tests
 ```
 
-Include `--autonomous` in each command if the invocation used it. The handback precedes any `**Validation cmd:**`. When `--no-tests` is set and no command resolves, mark tests `skipped`. After the worker reports, go directly to Step 5b if validation is declared or Step 7 otherwise. Keep the resolution in memory for the phase, including hook retries. Every `--resume` resolves again.
+Insert the invocation's run options after the quoted plan path in all three commands: `--autonomous`, `--max-phases`, `--test-timeout`, `--max-iterations`, `--max-iterations-ceiling`, `--stall-threshold`, `--no-progress-detection`, `--run-ci-parity`, `--ci-cmd` and `--skip-ci-parity` as applicable. Quote each argument so copying the command preserves the plan path and option values. The handback precedes any `**Validation cmd:**`. When `--no-tests` is set and no command resolves, mark tests `skipped`. After the worker reports, go directly to Step 5b if validation is declared or Step 7 otherwise. Keep the resolution in memory for the phase, including hook retries. Every `--resume` resolves again.
 
 ### Step 3 — Fill and spawn subagent prompts
 
@@ -333,7 +333,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 Detection is local-only:
 
-1. `just ci` from a `justfile` or `Justfile` with a column-zero `ci` recipe callable without arguments.
+1. `just ci` from a local `justfile` or `Justfile` with an active `ci` recipe callable without arguments, using the same parser probe as Step 2b.
 2. `make ci` from a `Makefile` with a `ci:` target.
 3. `npm run ci` from a `package.json` with a `"ci"` script.
 4. `cargo test --all` when `Cargo.toml` exists at repo root.

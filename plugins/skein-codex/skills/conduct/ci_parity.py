@@ -2,50 +2,34 @@
 
 from __future__ import annotations
 
-import re
+import json
+import subprocess
 from pathlib import Path
-
-_JUST_HEADER_TOKEN = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|[()]|:=|:""")
-_JUST_OPTIONAL_PARAMS = re.compile(
-    r"(?:[ \t]+(?:\*\$?[\w-]+|[+*]?\$?[\w-]+[ \t]*=[ \t]*\S+))*[ \t]*"
-)
-
-
-def _just_recipe_takes_no_args(header: str) -> bool:
-    # Mask quoted and parenthesized defaults so spaces and colons inside them
-    # don't look like parameter boundaries or the recipe's dependency separator.
-    parts: list[str] = []
-    depth = start = 0
-    for match in _JUST_HEADER_TOKEN.finditer(header):
-        token = match[0]
-        if depth == 0:
-            parts.append(header[start : match.start()])
-            if token in (":", ":="):
-                return token == ":" and bool(
-                    _JUST_OPTIONAL_PARAMS.fullmatch("".join(parts))
-                )
-            parts.append("value")
-        if token == "(":
-            depth += 1
-        elif token == ")":
-            depth -= 1
-        start = match.end()
-    return False
 
 
 def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
-    """Detect a column-zero recipe that can be invoked without arguments."""
-    prefix = re.compile(rf"^@?{re.escape(recipe)}(?=[ \t:]|$)")
-    for name in ("justfile", "Justfile"):
-        try:
-            text = (repo_root / name).read_text()
-        except (OSError, UnicodeError):
-            continue
-        for line in text.splitlines():
-            match = prefix.match(line)
-            if match and _just_recipe_takes_no_args(line[match.end() :]):
-                return True
-    return False
+    """Detect an active local recipe with no required arguments."""
+    if not any((repo_root / name).is_file() for name in ("justfile", "Justfile")):
+        return False
+    # Dump parses platform attributes and parameters without evaluating defaults
+    # or running recipe commands. Even a dry run can evaluate backticks.
+    try:
+        parsed = subprocess.run(
+            ["just", "--dump", "--dump-format", "json"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+        parameters = json.loads(parsed.stdout)["recipes"][recipe]["parameters"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return False
+    return all(
+        parameter["default"] is not None
+        or (parameter["kind"] == "star" and not parameter.get("min"))
+        for parameter in parameters
+    )
 
 
 def _makefile_has_ci(path: Path) -> bool:
