@@ -174,6 +174,10 @@ These rules apply to every contributor and agent working in this repo, independe
 - **Run `ruff format` AND `ruff check` before pushing Python changes**, not just `check`.
 - **Run `just ci` before opening or updating a PR**, and background it (a full run exceeds a 2-minute foreground timeout).
 
+### Commit & push cadence
+
+Commit at verified checkpoints (a finished logical unit with lint and targeted tests green) on a feature branch; push only at a gate: the full local suite is green and the work is converged, or the user asks for CI. Skills never push on their own, so a skill prompt must not tell an agent or the conductor to `git push`. The allowlisted exceptions are the `release` skills (tag push, after explicit confirmation), the fan-out option-2 push (base branch first, then each task branch, after the user picks it), and existing "Do NOT run `git push`" prohibitions. `tests/parity/test-no-ungated-push.sh` pins the per-file push counts under `plugins/`; a new push needs a deliberate allowlist edit.
+
 ### Comment policy
 
 Comment only a non-obvious why. Never add a comment that restates the code, and never add a comment that excuses a hack: fix the hack, or report it.

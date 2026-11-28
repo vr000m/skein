@@ -50,6 +50,7 @@ parity-tests:
     bash tests/parity/test-fanout-no-push.sh
     bash tests/parity/test-fanout-branch-guard.sh
     bash tests/parity/test-conduct-skip-prose.sh
+    bash tests/parity/test-no-ungated-push.sh
     bash tests/parity/test-managed-skills-parity.sh
     bash tests/parity/test-prompt-parity-extended.sh
     bash tests/parity/test-state-dir-registration.sh

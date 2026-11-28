@@ -4,6 +4,11 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Changed
+- `fan-out`: nothing is pushed before the gate. Workers commit on their branch only and the conductor no longer pushes unpushed branches or reports "pushed". Merge option 2 pushes the base branch first, then each task branch. Unmerged branches (options 3 and 4, failed tasks) stay local, and setup warns before resetting a kept `fanout/<slug>` branch to the base tip.
+- `conduct`: when no test command resolves, it hands back before spawning any worker instead of warning, skipping tests and committing. The new `--no-tests` flag is the explicit opt-in; phases then commit with the trailer `Tests: skipped (no test command)`. The default probe now includes `just test`; `just ci` is no longer a per-phase fallback. `ci_parity` no longer mistakes a `ci := value` justfile assignment for a `ci` recipe.
+- Migration: plans without a `**Test command:**` slot, and justfile-only repos that expose only a `ci` recipe, now stop at the handback. Add the slot (or a `test` recipe), pass `--test-cmd`, or pass `--no-tests`. Headless runs are affected too: a `conduct` spawned by `fan-out` on a slice plan lacking the slot now stops instead of skipping tests.
+
 ## [0.13.0] - 2026-11-27
 
 ### Added
