@@ -333,3 +333,7 @@ Per-phase completion tracked here so ticking a box during a run does not bust th
 ## Final Results
 
 (Fill when complete.)
+
+## Promoted Decisions
+
+- `docs/decisions/20261128-no-push-before-the-gate.md`: Skills never push before the gate
