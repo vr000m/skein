@@ -303,6 +303,25 @@ def test_detect_ci_entrypoint_ignores_indented_targets(tmp_path: Path) -> None:
     assert detect_ci_entrypoint(tmp_path) is None
 
 
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ('ci profile="quick: smoke" *args: build', ("just", "just ci")),
+        ("@ci *args:", ("just", "just ci")),
+        ("ci profile:", None),
+        ("ci +args:", None),
+        ("ci := value", None),
+    ],
+)
+def test_detect_ci_entrypoint_requires_a_callable_just_recipe(
+    tmp_path: Path, header: str, expected: tuple[str, str] | None
+) -> None:
+    from conduct.ci_parity import detect_ci_entrypoint
+
+    (tmp_path / "Justfile").write_text(f"{header}\n")
+    assert detect_ci_entrypoint(tmp_path) == expected
+
+
 def test_ci_cmd_override_bypasses_entrypoint_detection(repo, lock_counter) -> None:
     _seed_makefile(repo)
     plan = _scratch_plan(repo, _plan_with_phases(1))

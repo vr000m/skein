@@ -46,7 +46,7 @@ Use this template when creating new development plans.
 
 The Implementation Checklist is part of the **immutable contract** above the review marker. Phase blocks describe what the work is — the contract slots `/conduct` reads to decide how to spawn subagents and run tests. They MUST NOT be edited during a run; per-phase progress and findings live in the workspace section below the marker so editing them does not invalidate the marker.
 
-Each phase SHOULD include a short contract block directly under the heading. Fill the slots in **every** phase you expect `/conduct` to execute — a phase with no slots falls through to degraded mode (sequential spawn + test fallback) and forfeits the parallel implementer/test-writer split.
+Each phase SHOULD include a short contract block directly under the heading. Fill the required slots in **every** phase you expect `/conduct` to execute.
 
 - `**Impl files:**` — comma-separated paths or globs the implementer will touch (e.g., `src/foo.py, src/bar/*.ts`)
 - `**Test files:**` — comma-separated paths or globs the test-writer will create/modify
@@ -54,7 +54,7 @@ Each phase SHOULD include a short contract block directly under the heading. Fil
 - `**Validation cmd:**` *(optional)* — a post-test check that runs after tests pass, before the boundary commit, in backticks (e.g., ``**Validation cmd:** `python scripts/reprocess_and_diff.py --ids X,Y` ``). Failure hands back to the user rather than triggering a fix loop. Use for reprocess-and-diff against a live DB, staging API probes, or other behaviour an implementer cannot auto-repair.
 - `**Goal:**` *(optional)* — a 1-2 line statement of the phase's design intent, invariant, or quality bar, in plain prose (not backticked), e.g. `**Goal:** Marker hash must cover contract bytes only; workspace edits never invalidate it.` Sits above the review marker as part of the immutable contract — adding or editing it after `/review-plan` invalidates the marker hash and forces re-review, same as any other contract-slot edit. Absent `**Goal:**` is a no-op — the phase behaves exactly as today. `/conduct` injects it into the implementer and test-writer prompts as `{{PHASE_GOAL}}`, and `review-gauntlet`'s fixer reads it as the authoritative design intent for its quarantine-vs-fix decision.
 
-If `Impl files:` and `Test files:` overlap, `/conduct` falls back to sequential spawning for that phase. If any slot is absent, `/conduct` falls back to safe defaults (sequential spawn, resolve test command from repo defaults or `--test-cmd`). If *every* unfinished phase is missing every slot, `/conduct` emits a degraded-mode warning on the first handback.
+If `Impl files:` and `Test files:` overlap or either slot is absent, `/conduct` uses sequential spawning for that phase. If no test command resolves for a phase, `/conduct` hands back to the user before spawning workers.
 
 Phase task descriptions are plain bullets, not checkboxes — completion lives in the `## Progress` section below the marker, keyed by phase label.
 

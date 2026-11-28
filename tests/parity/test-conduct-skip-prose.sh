@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# test-conduct-skip-prose.sh — pin the conduct handback and test command prose.
+#
+# Exit codes: 0 all assertions pass, 1 any assertion fails.
+
+# shellcheck disable=SC2016  # single-quoted literal text containing backticks
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+pass_count=0
+fail_count=0
+
+pass() {
+	echo "PASS: $1"
+	pass_count=$((pass_count + 1))
+}
+
+fail() {
+	echo "FAIL: $1"
+	fail_count=$((fail_count + 1))
+}
+
+has() {
+	local body="$1" needle="$2" description="$3"
+	if grep -qF -- "$needle" <<<"$body"; then
+		pass "$description"
+	else
+		fail "$description (missing $needle)"
+	fi
+}
+
+has_content() {
+	local content="$1" label="$2" name="$3"
+	if [[ "$content" =~ [^[:space:]] ]]; then
+		pass "$label: $name section has content"
+	else
+		fail "$label: could not extract $name section content"
+	fi
+}
+
+check_old_prose() {
+	local path="$1" label="$2"
+	if grep -qiE 'skipped with warning|skip flag|skipped-with-warning|falls back to safe defaults' "$path"; then
+		fail "$label: old skip prose remains"
+	else
+		pass "$label: old skip prose is absent"
+	fi
+}
+
+section() {
+	awk -v heading="$2" '
+		$0 == heading { found = 1; next }
+		found && /^#{1,4} / { exit }
+		found { print }
+	' "$1"
+}
+
+line_of() {
+	awk -v text="$2" 'index($0, text) { print NR; exit }' <<<"$1"
+}
+
+check_mirror() {
+	local label="$1" skill="$2" body resolve_heading spawn_heading resolve spawn run commit fallbacks resolve_line spawn_line
+	local override slot npm pytest make just
+	body="$(cat "$skill")"
+	resolve_heading='### Step 2b — Resolve the test command'
+	spawn_heading='### Step 3 — Fill and spawn subagent prompts'
+	resolve="$(section "$skill" "$resolve_heading")"
+	spawn="$(section "$skill" "$spawn_heading")"
+	run="$(section "$skill" '### Step 5 — Run tests')"
+	commit="$(section "$skill" '### Step 8 — Phase-boundary commit')"
+	fallbacks="$(section "$skill" '## Fallbacks')"
+
+	has_content "$resolve" "$label" resolve
+	has_content "$spawn" "$label" spawn
+	has_content "$run" "$label" run
+	has_content "$commit" "$label" commit
+	has_content "$fallbacks" "$label" fallbacks
+
+	resolve_line="$(line_of "$body" "$resolve_heading")"
+	spawn_line="$(line_of "$body" "$spawn_heading")"
+	if [[ -n "$resolve_line" && -n "$spawn_line" && "$resolve_line" -lt "$spawn_line" ]]; then
+		pass "$label: resolve heading precedes spawn heading"
+	else
+		fail "$label: resolve heading must precede spawn heading"
+	fi
+	check_old_prose "$skill" "$label conduct"
+
+	if grep -qE '^\| `--no-tests` \|' "$skill"; then
+		pass "$label: flag table lists --no-tests"
+	else
+		fail "$label: flag table lacks --no-tests"
+	fi
+	if grep -qE '^argument-hint:.*\[--no-tests\]' "$skill"; then
+		pass "$label: argument-hint lists --no-tests"
+	else
+		fail "$label: argument-hint lacks --no-tests"
+	fi
+	has "$resolve" 'hand back before spawning any worker' "$label: missing command hands back before spawning"
+	has "$resolve" "/conduct --resume <plan-path> --test-cmd '<cmd>'" "$label: handback gives the test override command"
+	has "$resolve" 'Add a **Test command:** slot, then resume: /conduct --resume <plan-path>' "$label: handback gives the plan-edit command"
+	has "$resolve" '/conduct --resume <plan-path> --no-tests' "$label: handback gives the explicit skip command"
+	has "$commit" '`Tests: skipped (no test command)` in that paragraph immediately before `Conducted-By`' "$label: skip trailer precedes Conducted-By"
+	has "$fallbacks" '`--no-tests` allows that phase to proceed' "$label: Fallbacks describes the opt-in"
+
+	override="$(line_of "$resolve" '`--test-cmd CMD`')"
+	slot="$(line_of "$resolve" '`**Test command:**` slot')"
+	npm="$(line_of "$resolve" '`package.json` with a `scripts.test` entry')"
+	pytest="$(line_of "$resolve" '`pyproject.toml` with `[tool.pytest.ini_options]`')"
+	make="$(line_of "$resolve" '`Makefile` with a column-zero `test:` target')"
+	just="$(line_of "$resolve" '→ `just test`')"
+	if [[ -n "$override" && -n "$slot" && -n "$npm" && -n "$pytest" && -n "$make" && -n "$just" &&
+		"$override" -lt "$slot" && "$slot" -lt "$npm" && "$npm" -lt "$pytest" &&
+		"$pytest" -lt "$make" && "$make" -lt "$just" ]]; then
+		pass "$label: resolve step probes in order through just test"
+	else
+		fail "$label: resolve step must check flag, slot, package.json, pyproject, Makefile, then just test"
+	fi
+	has "$run" 'Run the resolved command' "$label: Step 5 runs the resolved command"
+	if grep -qF 'just ci' <<<"$resolve"$'\n'"$run" ||
+		grep -qE 'package\.json|pyproject\.toml|Makefile|[Jj]ustfile|just test|--test-cmd' <<<"$run"; then
+		fail "$label: probe list belongs in the resolve step and must exclude just ci"
+	else
+		pass "$label: Step 5 has no probes and neither step contains just ci"
+	fi
+}
+
+check_template() {
+	local label="$1" path="$2"
+	check_old_prose "$path" "$label dev-plan template"
+	has "$(cat "$path")" 'If no test command resolves for a phase, `/conduct` hands back to the user before spawning workers.' "$label: dev-plan template describes the handback"
+}
+
+check_mirror claude "$ROOT_DIR/plugins/skein/skills/conduct/SKILL.md"
+check_mirror codex "$ROOT_DIR/plugins/skein-codex/skills/conduct/SKILL.md"
+check_template claude "$ROOT_DIR/plugins/skein/skills/dev-plan/template.md"
+check_template codex "$ROOT_DIR/plugins/skein-codex/skills/dev-plan/template.md"
+check_template pi "$ROOT_DIR/plugins/skein-pi/skills/dev-plan/references/template.md"
+
+if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-conduct-skip-prose.sh'; then
+	pass "registered in justfile parity-tests"
+else
+	fail "tests/parity/test-conduct-skip-prose.sh is not registered in justfile parity-tests"
+fi
+
+echo "---"
+echo "Passed: $pass_count  Failed: $fail_count"
+[[ "$fail_count" -eq 0 ]]
