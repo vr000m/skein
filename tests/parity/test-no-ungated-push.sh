@@ -34,7 +34,13 @@ fail() {
 	fail_count=$((fail_count + 1))
 }
 
-PUSH_RE='git( +-C +[^ ]+)? +push'
+# A leading boundary keeps "digit push" out; the option group covers `git -C dir`,
+# `git -c k=v` and bare long options such as `git --no-pager`. `git stash push` is
+# not a push, so "stash" is deliberately not an option.
+PUSH_RE='(^|[^A-Za-z0-9_-])git( +-[Cc] +[^ ]+| +--[a-z=./-]+)* +push'
+# Code spawns git through argv arrays: `_git(["push", ...])`, `["git", "push"]`.
+# `["stash", "push"]` has "push" second, so it does not match.
+ARGV_PUSH_RE="\\[ *['\"]push['\"]|['\"]git['\"] *, *['\"]push['\"]"
 
 # count|path inventory of every file under plugins/ allowed to mention a push.
 ALLOWLIST=(
@@ -106,6 +112,12 @@ scan_tree() {
 			found=1
 		fi
 	done < <(cd "$root" && grep -rIoE "$PUSH_RE" plugins | cut -d: -f1 | sort | uniq -c | awk '{print $1, $2}')
+
+	while read -r count file; do
+		[[ -n "$file" ]] || continue
+		echo "VIOLATION $file: [non-markdown] $count argv-form push occurrence(s) in a non-Markdown file (zero tolerance)"
+		found=1
+	done < <(cd "$root" && grep -rIoE --exclude='*.md' "$ARGV_PUSH_RE" plugins | cut -d: -f1 | sort | uniq -c | awk '{print $1, $2}')
 
 	for entry in "${ALLOWLIST[@]}"; do
 		file="${entry#*|}"
@@ -242,6 +254,28 @@ f=plugins/skein-pi/lib/helper.ts
 mkdir -p "$(dirname "$d/$f")"
 printf 'exec("git push origin main");\n' >"$d/$f"
 expect_fail "push in a plugins/skein-pi/lib file" "$d" "$f" non-markdown
+
+d="$(fresh)"
+f=plugins/skein/skills/conduct/lib/helper.py
+mkdir -p "$(dirname "$d/$f")"
+printf '_git(["push", "-u", "origin", branch], root)\n' >"$d/$f"
+expect_fail "argv-form push in a .py file" "$d" "$f" non-markdown
+
+d="$(fresh)"
+f=plugins/skein-pi/lib/helper.ts
+mkdir -p "$(dirname "$d/$f")"
+printf 'spawn("git", ["push", "origin"]);\n' >"$d/$f"
+expect_fail "argv-form push in a plugins/skein-pi/lib file" "$d" "$f" non-markdown
+
+d="$(fresh)"
+f=plugins/skein/skills/release/SKILL.md
+echo 'Then run git -c advice.x=false push origin main.' >>"$d/$f"
+expect_fail "git -c option form push in $f" "$d" "$f" pinned-count
+
+d="$(fresh)"
+f=plugins/skein/skills/release/SKILL.md
+echo 'Then run git --no-pager push origin main.' >>"$d/$f"
+expect_fail "git --long-option form push in $f" "$d" "$f" pinned-count
 
 # 4. Invariant text.
 if grep -qF 'tests/parity/test-no-ungated-push.sh' "$ROOT_DIR/AGENTS.md"; then
