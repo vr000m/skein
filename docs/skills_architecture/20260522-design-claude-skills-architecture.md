@@ -58,7 +58,7 @@ Outputs partition by *persistence model*:
 - **HTML writes into a derived directory** — `plan-view` writes `docs/_plan_view/*.html` and `_fragments/*.html`. Drift-guarded by `plan-view-source-sha256` meta tags.
 - **State files under hidden dirs** — `.conduct/state-<plan-id>.json`, `.deep-review/latest-claude.json`, `.review-plan/*.json`, `.fan-out-state.json`, `_rich_manifest.json`. These are resume points and audit trails — not committed.
 - **Console-only reports** — `content-review`, `spec-compliance`, `rfc-finder` return structured findings to the conversation. No files written unless the user explicitly requests it.
-- **Git side effects** — `conduct` commits at phase boundaries (`conduct: phase <n> — <title>`); `fan-out` creates branches and worktrees, then merges; `update-docs` may commit when run with `--apply`; `release` pushes a git tag (`vX.Y.Z`) and creates/edits a GitHub release — the only skill that mutates state outside the repo itself.
+- **Git side effects** — `conduct` commits at phase boundaries (`conduct: phase <n> — <title>`); `fan-out` creates branches and worktrees, then merges, and never pushes before the gate (merge option 2 pushes the base branch, then each task branch, on explicit choice); `update-docs` may commit when run with `--apply`; `release` pushes a git tag (`vX.Y.Z`) and creates/edits a GitHub release — the only skill that mutates state outside the repo itself.
 
 The **review marker** `<!-- reviewed: YYYY-MM-DD @ <sha1> -->` is the single most-load-bearing cross-skill artefact: written by `review-plan`, consumed by `conduct` (refuses to run if absent or stale), referenced by `update-docs` (flags plans where code changed after the marker SHA).
 
