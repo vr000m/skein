@@ -309,13 +309,14 @@ Context lifecycle — what enters context at each step, and whether it clears or
 
 Per-phase completion tracked here so ticking a box during a run does not bust the review marker. Format: `- [ ] Phase <label>: <title>`.
 
-- [ ] Phase 1: fan-out never pushes before the gate
+- [x] Phase 1: fan-out never pushes before the gate
 - [ ] Phase 2: conduct resolves tests once and hands back before spawning
 - [ ] Phase 3: drift guard, AGENTS.md invariant, docs
 
 ## Findings
 
-- (append findings here as work proceeds)
+- Phase 1, `gh pr create` base behaviour: not exercised live (it would create a real PR). D8 rests on GitHub's API rejecting a PR whose base is absent from the remote; that is recalled, not observed here. The decision stands either way, because pushing an already-current base is a no-op.
+- Phase 1 Codex half was applied by `codex:rescue` (Codex CLI available, no fallback needed); the Claude half was aligned from the Codex text. `check-prompt-parity.sh` passes.
 
 ### Review Waivers
 

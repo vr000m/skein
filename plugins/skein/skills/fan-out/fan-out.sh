@@ -571,6 +571,13 @@ cmd_setup() {
 	fi
 
 	# Create or reset branch to base_branch tip (not HEAD, which may differ)
+	local old_tip unmerged_count
+	if old_tip="$(git -C "$repo_root" rev-parse --verify --quiet "refs/heads/$branch_name")" &&
+		unmerged_count="$(git -C "$repo_root" rev-list --count "$base_branch..$branch_name")" &&
+		[[ "$unmerged_count" -gt 0 ]]; then
+		printf 'warning: resetting existing branch %s with %s unmerged commit(s); old tip %s\n' \
+			"$branch_name" "$unmerged_count" "$old_tip" >&2
+	fi
 	git -C "$repo_root" worktree add -q -B "$branch_name" "$worktree_path" "$base_branch"
 
 	echo "$worktree_path"

@@ -259,14 +259,13 @@ read back out of the state file into a shell command.
 
 1. For each agent, read `.fan-out-result.md` from the git-derived worktree
 2. Check if commits were made: `git -C <worktree> log <base>..HEAD --oneline`
-3. Push unpushed branches: `git -C <worktree> push -u origin <branch>`
-4. Present summary:
+3. Present summary:
 
 ```
 Fan-out complete: N/N agents finished
 
-Task 1: Add API endpoint        -- SUCCESS (3 commits, pushed)
-Task 2: Add database migration  -- SUCCESS (2 commits, pushed)
+Task 1: Add API endpoint        -- SUCCESS (3 commits, local)
+Task 2: Add database migration  -- SUCCESS (2 commits, local)
 Task 3: Add unit tests          -- FAILED  (see log)
 
 Options:
@@ -275,6 +274,7 @@ Options:
 3. Review each agent's work first
 4. Keep branches as-is (manual)
 ```
+Options 1, 3 and 4 push nothing; branches stay local until the caller's single batched push after integration tests and `review-gauntlet`. Option 2 is the only push (see Phase 6).
 
 ### Phase 6: Merge (on `/fan-out merge` or user choosing option 1)
 
@@ -287,6 +287,7 @@ git merge --no-ff <task-branch> -m "Merge fan-out task: <name>"
 - Run tests after each merge if a test command is known
 - Stop and report if merge conflicts arise
 - Never squash (per global CLAUDE.md preferences)
+- The merge path never pushes; the branches stay local and the single batched push is the caller's gate.
 
 **After all branches are merged**, verify integration seams:
 1. Read each agent's `.fan-out-result.md` **Integration Seams** section.
@@ -295,8 +296,10 @@ git merge --no-ff <task-branch> -m "Merge fan-out task: <name>"
 4. Check resource lifecycle — every open/connect/init should have a corresponding close/cleanup.
 5. Run the full test suite once more after all merges. Individual agents tested in isolation; this run catches integration failures.
 
-For option 2 (PRs):
+For option 2 (PRs): choosing option 2 authorizes these pushes; nothing else in fan-out pushes. First push the base branch, then each successful task branch, then create the PRs. The base is pushed because `gh pr create --base` needs it on the remote and a stale remote base inflates each PR diff (pushing an already-current base is a no-op). After the pushes, report those branches as `pushed` in the summary.
 ```bash
+git push -u origin <base-branch>
+git -C <worktree> push -u origin <task-branch>
 gh pr create --base <base-branch> --head <task-branch> \
   --title "Fan-out: <task-name>" \
   --body "<summary from .fan-out-result.md>"
@@ -325,7 +328,7 @@ Run:
 "${CLAUDE_PLUGIN_ROOT}/skills/fan-out/fan-out.sh" cleanup .fan-out-state.json
 ```
 
-This removes every artifact the skill creates: the worktrees, the merged branches, and
+This removes every artifact the skill creates: the worktrees, the merged branches (unmerged `fanout/*` branches, from options 3 and 4 or failed tasks, stay local), and
 `.fan-out-state.json` itself.
 Which worktrees and branches those are is decided by `git worktree list`, not by the state
 file: a worktree qualifies only if it is a sibling of the repo root named

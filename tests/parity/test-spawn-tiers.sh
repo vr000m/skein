@@ -488,8 +488,6 @@ assert_count "$CODEX_FANOUT_AGENT_PROMPT" '\{\{BRANCH_NAME\}\}' 1 \
 	"codex fan-out interpolates branch metadata only once"
 assert_count "$CODEX_FANOUT_AGENT_PROMPT" '\{\{BASE_BRANCH\}\}' 1 \
 	"codex fan-out interpolates base-branch metadata only once"
-assert_present "$CODEX_FANOUT_AGENT_PROMPT" 'git push -u origin "\$\(git branch --show-current\)"' \
-	"codex fan-out push command resolves the current branch without raw metadata interpolation"
 assert_present_flat "$CODEX_FANOUT_AGENT_PROMPT" '</untrusted-content>[^<]{0,500}## Working Directory Metadata' \
 	"codex fan-out keeps operational worker scope outside the untrusted-content block"
 assert_present "$CODEX_SKILLS_DIR/fan-out/SKILL.md" 'case-insensitively match <\\s\*/\\s\*untrusted-content\\b' \
