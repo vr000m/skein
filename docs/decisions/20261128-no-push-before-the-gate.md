@@ -2,7 +2,7 @@
 
 **Status**: active
 **Date**: 2026-11-28
-**Revised**: 2026-11-29 (gauntlet round 6): option-2 publication moved from fan-out SKILL.md prose into `fan-out.sh publish`; the allowlist now names that script instead of the SKILL.md files. 2026-11-29 (gauntlet round 7): run records are versioned (`v=1`) and keyed by task branch; `publish` pushes by remote name `origin` and is idempotent; option 1 merges through `fan-out.sh merge`; cleanup walks the records.
+**Revised**: 2026-11-29 (gauntlet round 6): option-2 publication moved from fan-out SKILL.md prose into `fan-out.sh publish`; the allowlist now names that script instead of the SKILL.md files. 2026-11-29 (gauntlet round 7): run records are versioned (`v=1`) and keyed by task branch; `publish` pushes by remote name `origin` and is idempotent; option 1 merges through `fan-out.sh merge`; cleanup walks the records. 2026-11-29 (gauntlet round 8): any checkout root, a linked worktree included, may run the record commands; `publish` treats only an open PR into the approved base as already published; `merge` verifies a real merge commit; cleanup checks the recorded base; the record upgrade and reclamation policy is stated below.
 **Applies to**: plugins/skein/skills/*, plugins/skein-codex/skills/*, plugins/skein-pi/skills/*, tests/parity/test-no-ungated-push.sh
 **Supersedes**: none
 **Superseded by**: none
@@ -11,7 +11,7 @@
 ## Decision
 No skill prompt, worker prompt or helper script under `plugins/` tells an agent or the conductor to run `git push`, except three allowlisted paths:
 - the `release` skills (tag push, after explicit confirmation);
-- the two pushes in each mirror's `fan-out.sh publish` (the base branch, then the approved task tip OID to its `fanout/*` branch), sent to the named `origin` remote from the main checkout root and only after the user picks option 2;
+- the two pushes in each mirror's `fan-out.sh publish` (the base branch, then the approved task tip OID to its `fanout/*` branch), sent to the named `origin` remote from the base branch's checkout root and only after the user picks option 2;
 - the existing "Do NOT run git push" prohibitions in worker prompts.
 
 Both fan-out SKILL.md files contain no push. `tests/parity/test-no-ungated-push.sh` pins the occurrence count per file, exempts only `fan-out.sh` from zero tolerance for non-Markdown files (at a pinned count of two), and fails, naming the file and rule, on any other push.
@@ -26,7 +26,7 @@ Option 2 moved from SKILL.md prose into `fan-out.sh` (round 6, superseding plan 
 - The user approves a specific tip OID, and `publish` pushes that OID. A same-slug rerun that moves the branch after approval is refused, not published.
 - A fresh session can rebuild the candidate list from on-disk setup records (`fan-out.sh inventory`) without the original run's context.
 - What binds a publish or merge is the approved tip OID, the checked-out base and the task's run record, not a run identity: inventory lists every live record for the current base, so the user confirms the selection before approving.
-- `publish` pushes to the remote name `origin`, not to a URL it looked up. Git applies `insteadOf`/`pushInsteadOf` once, and the PR repository comes from the same resolution; feeding a looked-up URL back to `git push` would rewrite it a second time. A retry of an approved row is idempotent and returns `already-published` once the open PR exists.
+- `publish` pushes to the remote name `origin`, not to a URL it looked up. Git applies `insteadOf`/`pushInsteadOf` once, and the PR repository comes from the same resolution; feeding a looked-up URL back to `git push` would rewrite it a second time. A retry of an approved row is idempotent and returns `already-published` once an open PR from the task branch into the approved base exists; a PR into another base does not count.
 
 ## Alternatives rejected
 - Leave fan-out pushing and rely on the global rule: the skill prompt overrides the rule at run time.
@@ -38,4 +38,6 @@ Option 2 moved from SKILL.md prose into `fan-out.sh` (round 6, superseding plan 
 - fan-out branches stay local; worktrees share refs, so the local merge needs no push, and unmerged branches survive cleanup.
 - Adding a push to any skill file means updating the pinned count deliberately, which a reviewer sees.
 - `publish` pushes the base branch first because `gh pr create --base` needs it on the remote.
-- Record lifecycle: setup writes one versioned (`v=1`) record per task branch under `$(git rev-parse --git-common-dir)/skein-fanout/`, named after the branch, so the same task slug on two bases keeps two records. The Claude and Codex fan-out.sh copies share the directory deliberately; `tests/parity/test-fanout-record-parity.sh` keeps their record code byte-identical. Cleanup deletes a record together with its merged branch, keeps the record of an unmerged branch so a later cleanup (or `fan-out.sh cleanup` with no state file) revisits it, and drops records whose branch is missing. A reader refuses any other version.
+- Record lifecycle: setup writes one versioned (`v=1`) record per task branch under `$(git rev-parse --git-common-dir)/skein-fanout/`, named after the branch, so the same task slug on two bases keeps two records. The Claude and Codex fan-out.sh copies share the directory deliberately; `tests/parity/test-fanout-record-parity.sh` keeps their record code byte-identical. Cleanup deletes a record together with its merged branch, keeps the record of an unmerged branch so a later cleanup (or `fan-out.sh cleanup` with no state file) revisits it, and drops records whose branch is missing. A branch is deleted only when its tip is merged into the base ref named in its record; a missing recorded base keeps the branch.
+- Record upgrades: any change to `fanout_branch_for`, `fanout_path_for` or the record's key set bumps `v=`. A reader refuses a record whose version it does not know, or that fails validation, instead of guessing. Because the Claude and Codex plugins update independently and share the record directory, one runtime may meet records written by a newer or older copy of the other; `cleanup` lists every refused record on stderr with the exact manual removal command and never deletes a record it cannot validate, so the user reclaims it deliberately.
+- conduct's Makefile probe parses the Makefile with `make -sqp`, which expands `$(shell ...)` calls while reading it. Its trust therefore equals running `make test` or `make lint`, which conduct already does once the probe succeeds.
