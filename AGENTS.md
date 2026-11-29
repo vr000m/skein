@@ -19,7 +19,7 @@ just plugin-tests                # Plugin-level guards + skill-script guard suit
 just noqa-probe                  # Diagnostic (not a suite member): does ~/.claude/hooks/format-on-edit.sh strip `# noqa`? Hook is sync-computer-owned
 just lint-python                 # ruff format --check + ruff check (rule set = ruff 0.16.6 defaults; docs/ excluded, see ruff.toml)
 just lint                        # lint-python + lint-scripts
-just pytest-tests                # conduct + plan-view pytest suites, one invocation per skill per mirror
+just pytest-tests                # conduct + plan-view + fan-out pytest suites, one invocation per skill per mirror
 just pi-tests                    # Pi mirror suites (tests/pi): extension/package guards and the Pi release skill's prose pins
 just site-tests                  # skein.sh site guards: every skill on the site once, graph refs resolve, install commands match README, CSP-clean pages
 just site-build                  # site-tests + `wrangler deploy --dry-run` (validates the bundle, uploads nothing)
