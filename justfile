@@ -199,14 +199,16 @@ check-decisions:
 # Every linter: Python (ruff) and shell (shellcheck + shfmt + temp-path guard).
 lint: lint-python lint-scripts
 
-# conduct + plan-view pytest suites, one invocation per skill per mirror: every
-# tests/ dir ships its own conftest.py under the same module name, so a
-# combined run collides (ImportPathMismatchError).
+# conduct + plan-view + fan-out pytest suites, one invocation per skill per
+# mirror: every tests/ dir ships its own conftest.py or test module under the
+# same module name, so a combined run collides (ImportPathMismatchError).
 pytest-tests:
     uv run --with pytest pytest plugins/skein/skills/conduct -q
     uv run --with pytest pytest plugins/skein/skills/plan-view -q
+    uv run --with pytest pytest plugins/skein/skills/fan-out/tests/test_cadence.py -q
     uv run --with pytest pytest plugins/skein-codex/skills/conduct -q
     uv run --with pytest pytest plugins/skein-codex/skills/plan-view -q
+    uv run --with pytest pytest plugins/skein-codex/skills/fan-out/tests/test_cadence.py -q
 
 # Pi mirror suites (tests/pi): extension/package guards and the Pi release
 # skill's prose pins, which carry the valid-body predicate inline.

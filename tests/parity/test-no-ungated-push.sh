@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
 # test-no-ungated-push.sh — drift guard: no new `git push` can enter plugins/.
 #
-# Owns EVERY per-file push count (test-fanout-no-push.sh owns position and
-# wording only). Scans all files under plugins/ for `git push` and
-# `git -C <path> push` (occurrences, not lines; `git stash push` is not a push)
-# and requires:
+# Owns EVERY per-file push count (test-fanout-no-push.sh owns fan-out position
+# and wording). A push is PUSH_RE / ARGV_PUSH_RE from tests/parity/push-lib.sh,
+# counted as occurrences, not lines. Requires:
 #   - each file's occurrence count equals its pinned allowlist count; a file
 #     not on the allowlist must have zero;
-#   - zero push occurrences in non-Markdown files (.sh, .py, .js, lib files);
-#   - the six prompt files that carry a push only as a prohibition keep it on a
-#     "Do NOT run" line;
-#   - every fan-out SKILL.md push sits inside the "For option 2 (PRs)" paragraph.
-# Mutants run against scratch copies of plugins/ and must each fail naming the
-# mutated file and the rule. Also asserts AGENTS.md / CHANGELOG.md carry the
-# invariant text and that this script is registered in the justfile.
+#   - zero push occurrences in non-Markdown files (.sh, .py, .js, lib files),
+#     including argv-form pushes;
+#   - the four conduct worker prompts keep their push on a "Do NOT run" line.
+# A table pins what the two patterns match. Mutants run against scratch copies
+# of plugins/ and must each fail naming the mutated file and the rule. Also
+# asserts AGENTS.md / CHANGELOG.md carry the invariant text and that this
+# script is registered in the justfile.
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
 
@@ -21,6 +20,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+# shellcheck source=tests/parity/push-lib.sh
+. "$ROOT_DIR/tests/parity/push-lib.sh"
 pass_count=0
 fail_count=0
 
@@ -33,14 +34,6 @@ fail() {
 	echo "FAIL: $1"
 	fail_count=$((fail_count + 1))
 }
-
-# A leading boundary keeps "digit push" out; the option group covers `git -C dir`,
-# `git -c k=v` and bare long options such as `git --no-pager`. `git stash push` is
-# not a push, so "stash" is deliberately not an option.
-PUSH_RE='(^|[^A-Za-z0-9_-])git( +-[Cc] +[^ ]+| +--[a-z=./-]+)* +push'
-# Code spawns git through argv arrays: `_git(["push", ...])`, `["git", "push"]`.
-# `["stash", "push"]` has "push" second, so it does not match.
-ARGV_PUSH_RE="\\[ *['\"]push['\"]|['\"]git['\"] *, *['\"]push['\"]"
 
 # count|path inventory of every file under plugins/ allowed to mention a push.
 ALLOWLIST=(
@@ -59,13 +52,12 @@ ALLOWLIST=(
 	"15|plugins/skein-codex/skills/release/SKILL.md"
 	"1|plugins/skein-pi/skills/release/SKILL.md"
 )
+# The fan-out agent-prompt.md pair is checked by test-fanout-no-push.sh.
 PROHIBITION_ONLY=(
 	"plugins/skein/skills/conduct/implementer-prompt.md"
 	"plugins/skein/skills/conduct/test-writer-prompt.md"
-	"plugins/skein/skills/fan-out/agent-prompt.md"
 	"plugins/skein-codex/skills/conduct/implementer-prompt.md"
 	"plugins/skein-codex/skills/conduct/test-writer-prompt.md"
-	"plugins/skein-codex/skills/fan-out/agent-prompt.md"
 )
 FANOUT_SKILLS=(
 	"plugins/skein/skills/fan-out/SKILL.md"
@@ -95,7 +87,7 @@ in_list() {
 # scan_tree ROOT -> prints one "VIOLATION <file>: [rule] detail" line per
 # breach; exit status 1 when any were printed.
 scan_tree() {
-	local root="$1" found=0 count file expected line opt2_count total_count
+	local root="$1" found=0 count file expected line
 	local seen=()
 	while read -r count file; do
 		[[ -n "$file" ]] || continue
@@ -136,18 +128,66 @@ scan_tree() {
 			fi
 		done < <(grep -E "$PUSH_RE" "$root/$file" || true)
 	done
-
-	for file in "${FANOUT_SKILLS[@]}"; do
-		[[ -f "$root/$file" ]] || continue
-		total_count="$(grep -oE "$PUSH_RE" "$root/$file" | wc -l | tr -d ' ')"
-		opt2_count="$(awk '/^For option 2 \(PRs\)/{on=1} on && /^### /{exit} on{print}' "$root/$file" | grep -oE "$PUSH_RE" | wc -l | tr -d ' ')"
-		if [[ "$opt2_count" -ne "$total_count" ]]; then
-			echo "VIOLATION $file: [option2-paragraph] $total_count push occurrence(s), only $opt2_count inside the 'For option 2 (PRs)' paragraph"
-			found=1
-		fi
-	done
 	return "$found"
 }
+
+# 0. What the two patterns match. Each row: expected occurrence count, pattern
+# (shell|argv), input line.
+PATTERN_TABLE=(
+	"1|shell|git push origin main"
+	"1|shell|git"$'\t'"push origin main"
+	"1|shell|git  push"
+	"1|shell|git -C dir push"
+	"1|shell|git -C \"my repo\" push origin topic"
+	"1|shell|git -C 'my repo' push"
+	"1|shell|git"$'\t'"-C"$'\t'"dir"$'\t'"push"
+	"1|shell|git -c advice.x=false push"
+	"1|shell|git --no-pager push"
+	"1|shell|git --git-dir /x push"
+	"1|shell|git --git-dir=\"\$D\" push"
+	"1|shell|git --git-dir \"\$D\" push"
+	"1|shell|git --work-tree /x push"
+	"1|shell|git --namespace ns push"
+	"1|shell|git -C a -c b=c --no-pager push"
+	"1|shell|run \`git push\` now"
+	"1|shell|(git push)"
+	"2|shell|git push; git -C wt push"
+	"0|shell|git stash push -m scratch"
+	"0|shell|git --no-pager stash push"
+	"0|shell|git -C dir stash push"
+	"0|shell|digit push"
+	"0|shell|legit push"
+	"0|shell|git pull"
+	"0|shell|\`git -C <path>\` pushes"
+	"1|argv|_git([\"push\", \"-u\", \"origin\", branch], root)"
+	"1|argv|[\"git\", \"push\"]"
+	"1|argv|(\"git\", \"push\")"
+	"1|argv|spawn(\"git\", [\"push\", \"origin\"]);"
+	"1|argv|subprocess.run([\"git\", \"-C\", root, \"push\"])"
+	"1|argv|_git([\"-C\", wt, \"push\"])"
+	"1|argv|[\"git\", \"-C\", str(root), \"push\"]"
+	"1|argv|['git', '-c', 'a=b', 'push']"
+	"1|argv|[\"git\", \"--git-dir\", \"/x\", \"push\"]"
+	"1|argv|[\"git\", \"--work-tree=/x\", \"push\"]"
+	"1|argv|[\"git\", \"--no-pager\", \"push\"]"
+	"0|argv|[\"stash\", \"push\"]"
+	"0|argv|[\"git\", \"stash\", \"push\"]"
+	"0|argv|[\"git\", \"--no-pager\", \"stash\", \"push\"]"
+	"0|argv|[\"pull\"]"
+)
+for row in "${PATTERN_TABLE[@]}"; do
+	expected="${row%%|*}"
+	rest="${row#*|}"
+	kind="${rest%%|*}"
+	input="${rest#*|}"
+	if [[ "$kind" == argv ]]; then re="$ARGV_PUSH_RE"; else re="$PUSH_RE"; fi
+	got="$({ grep -oE "$re" <<<"$input" || true; } | wc -l | tr -d ' ')"
+	if [[ "$got" -eq "$expected" ]]; then
+		pass "pattern ($kind): $expected match(es) in: $input"
+	else
+		fail "pattern ($kind): expected $expected match(es), got $got in: $input"
+	fi
+done
 
 # 1. The real tree matches the pinned inventory.
 if out="$(scan_tree "$ROOT_DIR")"; then
@@ -221,12 +261,6 @@ for f in "${FANOUT_SKILLS[@]}"; do
 	d="$(fresh)"
 	echo 'git push origin main' >>"$d/$f"
 	expect_fail "second fan-out push outside option 2 in $f" "$d" "$f" pinned-count
-	# Same count, wrong place: move a push out of the option-2 paragraph.
-	d="$(fresh)"
-	grep -vF 'git push -u origin <base-branch>' "$d/$f" >"$d/$f.new"
-	mv "$d/$f.new" "$d/$f"
-	echo 'git push -u origin <base-branch>' >>"$d/$f"
-	expect_fail "push moved outside option 2 in $f" "$d" "$f" option2-paragraph
 done
 
 d="$(fresh)"
@@ -277,6 +311,42 @@ f=plugins/skein/skills/release/SKILL.md
 echo 'Then run git --no-pager push origin main.' >>"$d/$f"
 expect_fail "git --long-option form push in $f" "$d" "$f" pinned-count
 
+d="$(fresh)"
+f=plugins/skein/skills/review-gauntlet/SKILL.md
+printf 'Then run git\tpush origin main.\n' >>"$d/$f"
+expect_fail "tab-separated push in an unlisted skill file" "$d" "$f" unlisted-file
+
+d="$(fresh)"
+f=plugins/skein/skills/review-gauntlet/SKILL.md
+echo 'Then run git -C "my repo" push origin topic.' >>"$d/$f"
+expect_fail "quoted-path git -C push in an unlisted skill file" "$d" "$f" unlisted-file
+
+for form in 'git --work-tree /x push origin main' 'git --git-dir="$D" push origin main'; do
+	d="$(fresh)"
+	f=plugins/skein-codex/skills/release/SKILL.md
+	echo "Then run $form." >>"$d/$f"
+	expect_fail "separate or quoted long-option value ($form) in $f" "$d" "$f" pinned-count
+done
+
+for code in 'subprocess.run(["git", "-C", root, "push"])' '_git(["-C", wt, "push"])' 'run(["git", "--git-dir", "/x", "push"])'; do
+	d="$(fresh)"
+	f=plugins/skein/skills/conduct/lib/helper.py
+	mkdir -p "$(dirname "$d/$f")"
+	printf '%s\n' "$code" >"$d/$f"
+	expect_fail "argv push with options before push ($code) in a .py file" "$d" "$f" non-markdown
+done
+
+d="$(fresh)"
+printf '%s\n' 'git --no-pager stash push' >>"$d/plugins/skein/skills/conduct/SKILL.md"
+f=plugins/skein/skills/conduct/lib/helper.py
+mkdir -p "$(dirname "$d/$f")"
+printf '%s\n' '_git(["stash", "push"])' 'run(["git", "--no-pager", "stash", "push"])' >"$d/$f"
+if scan_tree "$d" >/dev/null; then
+	pass "positive control: option-form and argv-form stash pushes are not pushes"
+else
+	fail "positive control: option-form and argv-form stash pushes must not count as pushes"
+fi
+
 # 4. Invariant text.
 if grep -qF 'tests/parity/test-no-ungated-push.sh' "$ROOT_DIR/AGENTS.md"; then
 	pass "AGENTS.md names the guard path"
@@ -288,10 +358,11 @@ if grep -qF 'push only at a gate' "$ROOT_DIR/AGENTS.md"; then
 else
 	fail "AGENTS.md must contain the phrase 'push only at a gate'"
 fi
-if awk '/^## \[Unreleased\]/{on=1; next} on && /^## \[/{exit} on{print}' "$ROOT_DIR/CHANGELOG.md" | grep -qF -- '--no-tests'; then
-	pass "CHANGELOG.md [Unreleased] mentions --no-tests"
+# [Unreleased] or the release that ships it, so cutting the release keeps this green.
+if awk '/^## \[0\.13\.0\]/{exit} {print}' "$ROOT_DIR/CHANGELOG.md" | grep -qF -- '--no-tests'; then
+	pass "CHANGELOG.md mentions --no-tests above [0.13.0]"
 else
-	fail "CHANGELOG.md [Unreleased] must mention --no-tests"
+	fail "CHANGELOG.md must mention --no-tests in [Unreleased] or the release above [0.13.0]"
 fi
 
 # 5. Registration.

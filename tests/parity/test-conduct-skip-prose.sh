@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# test-conduct-skip-prose.sh — pin the conduct handback and test command prose.
+# test-conduct-skip-prose.sh — pin the conduct handback and test command prose,
+# the dev-plan Validation cmd wording and the README conduct row's harness scope.
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
 
@@ -123,12 +124,18 @@ check_mirror() {
 	else
 		pass "$label: Step 5 has no probes and neither step contains just ci"
 	fi
+	if grep -qF 'Runs after tests pass, before the boundary commit' "$skill"; then
+		fail "$label: Validation cmd slot omits the --no-tests skip path"
+	else
+		pass "$label: Validation cmd slot does not claim it runs only after passing tests"
+	fi
 }
 
 check_template() {
 	local label="$1" path="$2"
 	check_old_prose "$path" "$label dev-plan template"
 	has "$(cat "$path")" 'If no test command resolves for a phase, `/conduct` hands back to the user before spawning workers.' "$label: dev-plan template describes the handback"
+	has "$(cat "$path")" 'a check that runs after tests pass or after an explicit test skip the runner allows, before the boundary commit' "$label: dev-plan template Validation cmd covers an allowed test skip"
 }
 
 check_dev_plan_skill() {
@@ -140,6 +147,7 @@ check_dev_plan_skill() {
 		pass "$label dev-plan SKILL.md: no degraded-mode warning promised"
 	fi
 	has "$(cat "$path")" 'If no test command resolves for a phase, `/conduct` hands back to the user before spawning workers.' "$label: dev-plan SKILL.md describes the handback"
+	has "$(cat "$path")" 'after tests pass or are explicitly skipped under `--no-tests`' "$label: dev-plan SKILL.md Validation cmd covers --no-tests"
 }
 
 check_mirror claude "$ROOT_DIR/plugins/skein/skills/conduct/SKILL.md"
@@ -149,6 +157,12 @@ check_dev_plan_skill codex "$ROOT_DIR/plugins/skein-codex/skills/dev-plan/SKILL.
 check_template claude "$ROOT_DIR/plugins/skein/skills/dev-plan/template.md"
 check_template codex "$ROOT_DIR/plugins/skein-codex/skills/dev-plan/template.md"
 check_template pi "$ROOT_DIR/plugins/skein-pi/skills/dev-plan/references/template.md"
+
+# README conduct row: --test-cmd/--no-tests and the no-command handback are
+# Claude and Codex only (Pi conduct is unchanged, D4).
+conduct_row="$(grep -E '^\| conduct \|' "$ROOT_DIR/README.md" || true)"
+has "$conduct_row" 'on Claude and Codex, hands back before spawning when no test command resolves' "README conduct row scopes the handback to Claude and Codex"
+has "$conduct_row" 'Pi has neither flag' "README conduct row says Pi lacks --test-cmd and --no-tests"
 
 if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-conduct-skip-prose.sh'; then
 	pass "registered in justfile parity-tests"
