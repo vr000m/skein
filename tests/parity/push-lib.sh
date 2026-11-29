@@ -3,13 +3,19 @@
 # region, shared by the push parity tests. Sourced, not executed.
 #   tests/parity/test-no-ungated-push.sh  owns every per-file count;
 #   tests/parity/test-fanout-no-push.sh   owns fan-out position and wording.
+# Threat model: honest drift (a contributor adding a push in ordinary shell,
+# Python or prose), not adversarial evasion; no lexical guard can be complete
+# against deliberate obfuscation. The patterns are frozen at the forms below.
+# Change them only to fix a miss or false match on one of those forms.
 # shellcheck disable=SC2034  # consumed by the sourcing scripts
 
 _push_ws='[[:blank:]]+'
 # An option value: an unquoted run, backslash-escaped characters (`path\ x`)
 # or quoted strings that may hold blanks. Backticks end a value so a Markdown
-# code span cannot carry one into prose.
-_push_val="([^[:space:]\"'\`\\]|\\\\.|\"[^\"]*\"|'[^']*')+"
+# code span cannot carry one into prose. The bracket holds the backslash twice:
+# grep reads both literally and awk reads one escaped backslash, so the same
+# string excludes exactly a backslash in both.
+_push_val="([^[:space:]\"'\`\\\\]|\\\\.|\"[^\"]*\"|'[^']*')+"
 # Value-taking global options take a separate or attached value (`-C dir`,
 # `-Cdir`, `-C"$dir"`); any other option is a flag or carries its value after
 # "=", so `git --no-pager stash push` is no push.
@@ -38,25 +44,42 @@ ARGV_PUSH_RE="(${_argv_start})((${_argv_opt})${_argv_sep})*${_argv_q}push${_argv
 # A push split across lines is still a push. A line joins the next with a space
 # when it ends in a backslash (shell continuation), in "(", "[" or "," (an argv
 # list written one element per line), or in `git` plus options (`git \n push`).
+# The joiner also puts a space after each unescaped ";", "&" or "|": a match
+# consumes the character after "push", so in `git push;git push` the second git
+# would otherwise have no leading boundary.
 _GIT_PREFIX_RE="(^|[^A-Za-z0-9_-])git(${_push_ws}(${_push_opt}))*[[:blank:]]*$"
 # shellcheck disable=SC2016  # awk program text, not shell expansions
 _join_awk='
 	function flush() { if (held != "") print held > out; held = "" }
+	function spaced(s,   r, i, c, n, esc) {
+		if (s !~ /[;&|]/) return s
+		if (index(s, "\\") == 0) { gsub(/[;&|]/, "& ", s); return s }
+		r = ""; esc = 0; n = length(s)
+		for (i = 1; i <= n; i++) {
+			c = substr(s, i, 1); r = r c
+			if (esc) esc = 0
+			else if (c == "\\") esc = 1
+			else if (c == ";" || c == "&" || c == "|") r = r " "
+		}
+		return r
+	}
 	FNR == 1 {
 		flush()
 		if (dest == "") out = "/dev/stdout"
 		else { if (out != "") close(out); out = dest "/" FILENAME }
 	}
-	{ line = (held == "" ? $0 : held " " $0); held = "" }
+	{ cur = spaced($0); line = (held == "" ? cur : held " " cur); held = "" }
 	line ~ /\\$/ { held = substr(line, 1, length(line) - 1) " "; next }
-	line ~ /[(,[][[:blank:]]*$/ || line ~ prefix { held = line; next }
+	line ~ /[(,[][[:blank:]]*$/ || line ~ ENVIRON["_push_prefix"] { held = line; next }
 	{ print line > out }
 	END { flush() }
 '
 
+# The prefix regex reaches awk through the environment: `awk -v` would process
+# its backslash escapes and turn `\\.` (an escaped character) into `\.`.
 # join_lines -> stdin with continuations joined.
 join_lines() {
-	awk -v dest= -v prefix="$_GIT_PREFIX_RE" "$_join_awk"
+	_push_prefix="$_GIT_PREFIX_RE" awk -v dest= "$_join_awk"
 }
 
 # join_tree SRC DEST DIR -> copy every text file under SRC/DIR to DEST/DIR with
@@ -64,7 +87,7 @@ join_lines() {
 join_tree() {
 	local src="$1" dest="$2" dir="$3"
 	(cd "$src" && find "$dir" -type d -print0) | (cd "$dest" && xargs -0 mkdir -p)
-	(cd "$src" && grep -rIl --null '' "$dir" | xargs -0 awk -v dest="$dest" -v prefix="$_GIT_PREFIX_RE" "$_join_awk")
+	(cd "$src" && grep -rIl --null '' "$dir" | _push_prefix="$_GIT_PREFIX_RE" xargs -0 awk -v dest="$dest" "$_join_awk")
 }
 
 # option2_region FILE -> the "For option 2 (PRs)" paragraph and the code blocks

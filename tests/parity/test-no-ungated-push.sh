@@ -238,6 +238,13 @@ JOIN_TABLE=(
 	'0|shell|legit\npush'
 	'0|shell|git status\npush notes'
 	'0|shell|git pull \\\n  origin'
+	'1|shell|git -C path\\ with\\ spaces\npush origin'
+	'0|shell|git -C path\\ with\\ spaces\nstash push'
+	'2|shell|git push;git push'
+	'2|shell|git push&&git push'
+	'2|shell|git push||git push'
+	'2|shell|git push|git push'
+	'1|shell|git -C a\\;b push'
 	'1|argv|subprocess.run(\n    [\n        "git",\n        "push",\n    ]\n)'
 	'1|argv|_git(\n    ["-C", wt,\n     "push"]\n)'
 	'1|argv|["git",\n "push"]'
@@ -306,7 +313,7 @@ expect_fail() {
 # append_push_to_first_line ROOT FILE: add a second push to a line that already has one.
 append_push_to_first_line() {
 	local f="$1/$2"
-	awk -v re="$PUSH_RE" '!done && $0 ~ re { print $0 " git push origin extra"; done = 1; next } { print }' "$f" >"$f.new"
+	re="$PUSH_RE" awk '!done && $0 ~ ENVIRON["re"] { print $0 " git push origin extra"; done = 1; next } { print }' "$f" >"$f.new"
 	mv "$f.new" "$f"
 }
 
@@ -436,6 +443,18 @@ d="$(fresh)"
 f=plugins/skein/skills/review-gauntlet/SKILL.md
 printf '%s\n' 'Then run git -C path\ with\ spaces push origin topic.' >>"$d/$f"
 expect_fail "escaped-space git -C push in an unlisted skill file" "$d" "$f" unlisted-file
+
+d="$(fresh)"
+f=plugins/skein/skills/review-gauntlet/SKILL.md
+printf '%s\n' 'Then run git -C path\ with\ spaces' 'push origin topic.' >>"$d/$f"
+expect_fail "escaped-space git -C push split across lines in an unlisted skill file" "$d" "$f" unlisted-file
+
+for f in "${FANOUT_SKILLS[@]}"; do
+	d="$(fresh)"
+	awk '!done && sub(/^git push --no-follow-tags/, "git push;git push --no-follow-tags") { done = 1 } { print }' "$d/$f" >"$d/$f.new"
+	mv "$d/$f.new" "$d/$f"
+	expect_fail "adjacent push after ';' on the option-2 base push line of $f" "$d" "$f" pinned-count
+done
 
 d="$(fresh)"
 printf '%s\n' 'The worker never git pushes; git pushd is a shell builtin.' >>"$d/plugins/skein/skills/review-gauntlet/SKILL.md"
