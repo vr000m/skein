@@ -8,9 +8,10 @@ Detection priority (workflows intentionally dropped — not locally executable
 without external tooling like ``act``):
 
   1. ``just ci``           — local ``justfile``/``Justfile`` with an active ``ci``
-                             recipe callable without arguments (``just --dump``).
+                             recipe callable without arguments or confirmation,
+                             including through its dependencies (``just --dump``).
   2. ``make ci``           — ``Makefile`` with a ``ci:`` target.
-  3. ``npm run ci``        — ``package.json`` with a ``"ci"`` script entry.
+  3. ``npm run ci``        — ``package.json`` with a nonempty ``scripts.ci``.
   4. ``cargo test --all``  — ``Cargo.toml`` present at the repo root.
 
 Returns ``(kind, cmd)`` for the first match, or ``None`` if no entrypoint can
@@ -39,14 +40,27 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
             check=True,
             timeout=5,
         )
-        entry = json.loads(parsed.stdout)["recipes"][recipe]
-        if any("confirm" in attribute for attribute in entry["attributes"]):
-            return False
-        return all(
+        recipes = json.loads(parsed.stdout)["recipes"]
+        if not all(
             parameter["default"] is not None
             or (parameter["kind"] == "star" and not parameter.get("min"))
-            for parameter in entry["parameters"]
-        )
+            for parameter in recipes[recipe]["parameters"]
+        ):
+            return False
+        # A dependency's [confirm] prompts before the recipe runs, so walk the
+        # dependency graph; the visited set keeps a cyclic dump from looping.
+        pending = [recipe]
+        visited = set()
+        while pending:
+            name = pending.pop()
+            if name in visited:
+                continue
+            visited.add(name)
+            entry = recipes[name]
+            if any("confirm" in attribute for attribute in entry["attributes"]):
+                return False
+            pending.extend(dep["recipe"] for dep in entry["dependencies"])
+        return True
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return False
 
@@ -66,15 +80,16 @@ def _makefile_has_ci(path: Path) -> bool:
     return False
 
 
-def _package_json_has_ci(path: Path) -> bool:
+def package_json_has_script(path: Path, name: str) -> bool:
+    """Check for a nonempty command in npm's top-level scripts object."""
     try:
-        text = path.read_text()
-    except OSError:
+        # utf-8-sig: npm strips a leading byte order mark before parsing.
+        package = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
         return False
-    # Substring probe matches the conductor's existing detection style for
-    # ``scripts.test`` / ``scripts.lint`` — avoids a hard json-parse dependency
-    # on partially-valid files.
-    return '"scripts"' in text and '"ci"' in text
+    scripts = package.get("scripts") if isinstance(package, dict) else None
+    command = scripts.get(name) if isinstance(scripts, dict) else None
+    return isinstance(command, str) and bool(command)
 
 
 def detect_ci_entrypoint(repo_root: Path) -> tuple[str, str] | None:
@@ -90,8 +105,7 @@ def detect_ci_entrypoint(repo_root: Path) -> tuple[str, str] | None:
     if makefile.exists() and _makefile_has_ci(makefile):
         return ("make", "make ci")
 
-    pkg = repo_root / "package.json"
-    if pkg.exists() and _package_json_has_ci(pkg):
+    if package_json_has_script(repo_root / "package.json", "ci"):
         return ("npm", "npm run ci")
 
     if (repo_root / "Cargo.toml").exists():

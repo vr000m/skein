@@ -11,7 +11,7 @@ Here we factor the loop into a function with three injectable seams:
   request describing what role to spawn and the rendered prompt context;
   returns the raw text the subagent would have printed (must end in a fenced
   ```json block per the schema in implementer-prompt.md / test-writer-prompt.md).
-- ``test_runner_fn(cmd, timeout) -> TestResult`` — defaults to ``runner.run_tests``;
+- ``test_runner_fn(cmd, timeout, cwd) -> TestResult`` — defaults to ``runner.run_tests``;
   tests can inject scripted results without spawning subprocesses.
 - ``lint_check_fn() -> Optional[str]`` — defaults to no-op; tests inject a stub
   that returns a diagnostic string when a pre-existing lint failure is seeded.
@@ -37,7 +37,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
-from ci_parity import detect_ci_entrypoint, justfile_has_recipe
+from ci_parity import (
+    detect_ci_entrypoint,
+    justfile_has_recipe,
+    package_json_has_script,
+)
 from fileutil import (
     atomic_write_result_file as _atomic_write_result_file,
 )
@@ -174,7 +178,7 @@ class CIParitySpawnRequest:
 
 
 SpawnFn = Callable[[SpawnRequest], str]
-TestRunnerFn = Callable[[str, float], TestResult]
+TestRunnerFn = Callable[[str, float, Path], TestResult]
 LintCheckFn = Callable[[], str | None]
 HandbackFn = Callable[[dict], None]
 CIParitySpawnFn = Callable[[CIParitySpawnRequest], str]
@@ -1493,16 +1497,7 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
     Returns ``None`` if none match; the caller hands back before spawning
     unless ``--no-tests`` is set.
     """
-    try:
-        package = json.loads((repo_root / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        package = None
-    scripts = package.get("scripts") if isinstance(package, dict) else None
-    if (
-        isinstance(scripts, dict)
-        and isinstance(scripts.get("test"), str)
-        and scripts["test"]
-    ):
+    if package_json_has_script(repo_root / "package.json", "test"):
         return "npm test"
 
     pyproject = repo_root / "pyproject.toml"
@@ -1526,7 +1521,7 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
                 return "make test"
 
     if justfile_has_recipe(repo_root, "test"):
-        return f"cd {shlex.quote(str(repo_root.resolve()))} && just test"
+        return "just test"
     return None
 
 
@@ -1559,7 +1554,9 @@ def _run_validation_if_present(
     """
     if not phase.validation_command:
         return None
-    vresult = opts.test_runner(phase.validation_command, opts.test_timeout)
+    vresult = opts.test_runner(
+        phase.validation_command, opts.test_timeout, opts.repo_root
+    )
     if vresult.returncode != 0 or vresult.timed_out:
         state["status"] = "awaiting_user"
         state["blocker"] = f"Phase {phase.label} validation failed"
@@ -1726,7 +1723,7 @@ def _run_phase(
         # Step 5: run tests (or skip them under --no-tests when no command
         # resolved at phase start).
         result = (
-            opts.test_runner(test_cmd, opts.test_timeout)
+            opts.test_runner(test_cmd, opts.test_timeout, opts.repo_root)
             if test_cmd is not None
             else None
         )
@@ -2196,7 +2193,7 @@ def _retry_after_hook_failure(
             respawn_role = "implementer"
 
         if test_cmd is not None:
-            result = opts.test_runner(test_cmd, opts.test_timeout)
+            result = opts.test_runner(test_cmd, opts.test_timeout, opts.repo_root)
             if result.returncode != 0 or result.timed_out:
                 failing_tests = _extract_failing_tests_from_output(result.output)
                 signature = iteration_signature(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from runner import run_tests
 
 
@@ -37,3 +39,14 @@ def test_run_tests_shell_features_work():
     assert result.returncode == 0
     assert "HELLO" in result.output
     assert "done" in result.output
+
+
+def test_run_tests_uses_explicit_cwd_or_inherits_it(tmp_path, monkeypatch):
+    root = tmp_path / "repo with 'quotes'"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+
+    assert run_tests("pwd -P", cwd=root).output.strip() == str(root.resolve())
+    assert run_tests("pwd -P").output.strip() == str(nested.resolve())
+    assert Path.cwd() == nested.resolve()
