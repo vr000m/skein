@@ -171,7 +171,7 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 	}
 
 	# Same count, wrong place: the base push leaves option 2 for the file end.
-	base_push='git push origin "refs/heads/$base_branch:refs/heads/$base_branch"'
+	base_push='git push --no-follow-tags --recurse-submodules=no origin "refs/heads/$base_branch:refs/heads/$base_branch"'
 	grep -qF "$base_push" "$clean/SKILL.md" || fail "$label: option 2 lacks the base push line $base_push"
 	d="$(fresh)"
 	grep -vF "$base_push" "$d/SKILL.md" >"$d/SKILL.md.new"

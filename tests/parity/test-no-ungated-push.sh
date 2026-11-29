@@ -175,6 +175,14 @@ PATTERN_TABLE=(
 	"0|shell|legit push"
 	"0|shell|git pull"
 	"0|shell|\`git -C <path>\` pushes"
+	"0|shell|the worker never git pushes"
+	"0|shell|git pushd"
+	"0|shell|git push-notes"
+	"0|shell|git -C dir \"push\"x"
+	"1|shell|git push, then stop"
+	"1|shell|git -C path\\ with\\ spaces push origin topic"
+	"1|shell|git -C\\ dir push"
+	"0|shell|git -C path\\ with\\ spaces stash push"
 	"1|argv|_git([\"push\", \"-u\", \"origin\", branch], root)"
 	"1|argv|[\"git\", \"push\"]"
 	"1|argv|(\"git\", \"push\")"
@@ -191,6 +199,14 @@ PATTERN_TABLE=(
 	"0|argv|[\"git\", \"stash\", \"push\"]"
 	"0|argv|[\"git\", \"--no-pager\", \"stash\", \"push\"]"
 	"0|argv|[\"pull\"]"
+	"0|argv|events.append(\"push\")"
+	"0|argv|sub.add_parser(\"push\", help=x)"
+	"0|argv|MODES = (\"push\", \"pull\")"
+	"0|argv|digit([\"push\"])"
+	"0|argv|[\"push\", \"origin\"]"
+	"1|argv|run_git([\"push\"])"
+	"1|argv|self._git([\"push\", \"origin\"])"
+	"1|argv|git_run(\"push\", \"origin\")"
 )
 for row in "${PATTERN_TABLE[@]}"; do
 	expected="${row%%|*}"
@@ -415,6 +431,22 @@ for code in 'subprocess.run(["git", "-C", root, "push"])' '_git(["-C", wt, "push
 	printf '%s\n' "$code" >"$d/$f"
 	expect_fail "argv push with options before push ($code) in a .py file" "$d" "$f" non-markdown
 done
+
+d="$(fresh)"
+f=plugins/skein/skills/review-gauntlet/SKILL.md
+printf '%s\n' 'Then run git -C path\ with\ spaces push origin topic.' >>"$d/$f"
+expect_fail "escaped-space git -C push in an unlisted skill file" "$d" "$f" unlisted-file
+
+d="$(fresh)"
+printf '%s\n' 'The worker never git pushes; git pushd is a shell builtin.' >>"$d/plugins/skein/skills/review-gauntlet/SKILL.md"
+f=plugins/skein/skills/conduct/lib/helper.py
+mkdir -p "$(dirname "$d/$f")"
+printf '%s\n' 'events.append("push")' 'sub.add_parser("push", help=x)' 'MODES = ("push", "pull")' >"$d/$f"
+if scan_tree "$d" >/dev/null; then
+	pass "positive control: push-like prose and non-git \"push\" calls are not pushes"
+else
+	fail "positive control: 'git pushes', 'git pushd' and non-git (\"push\", ...) calls must not count as pushes"
+fi
 
 d="$(fresh)"
 printf '%s\n' 'git --no-pager stash push' >>"$d/plugins/skein/skills/conduct/SKILL.md"

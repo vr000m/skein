@@ -6,28 +6,34 @@
 # shellcheck disable=SC2034  # consumed by the sourcing scripts
 
 _push_ws='[[:blank:]]+'
-# An option value: an unquoted run or quoted strings that may hold blanks.
-# Backticks end a value so a Markdown code span cannot carry one into prose.
-_push_val="([^[:space:]\"'\`]|\"[^\"]*\"|'[^']*')+"
+# An option value: an unquoted run, backslash-escaped characters (`path\ x`)
+# or quoted strings that may hold blanks. Backticks end a value so a Markdown
+# code span cannot carry one into prose.
+_push_val="([^[:space:]\"'\`\\]|\\\\.|\"[^\"]*\"|'[^']*')+"
 # Value-taking global options take a separate or attached value (`-C dir`,
 # `-Cdir`, `-C"$dir"`); any other option is a flag or carries its value after
 # "=", so `git --no-pager stash push` is no push.
 _push_opt="-[Cc](${_push_ws})?${_push_val}|--(git-dir|work-tree|namespace|config-env)(=|${_push_ws})${_push_val}|--[A-Za-z][A-Za-z-]*(=${_push_val})?|-[A-Za-z]"
 # The shell removes quotes around a word, so `git "push"` and `git 'push'` run
-# the push subcommand too.
-_push_sub="(push|\"push\"|'push')"
+# the push subcommand too. The trailing boundary keeps "git pushes", "git pushd"
+# and `git "push"x` (the word pushx) out.
+_push_sub="(push|\"push\"|'push')(\$|[^A-Za-z0-9_-])"
 # The leading boundary keeps "digit push" and "legit push" out; "stash" is not an
 # option, so `git stash push` does not match.
 PUSH_RE="(^|[^A-Za-z0-9_-])git(${_push_ws}(${_push_opt}))*${_push_ws}${_push_sub}"
 
 # Code spawns git through argv lists: `_git(["push", ...])`, `["git", "push"]`,
-# `["git", "-C", root, "push"]`, `_git(["-C", wt, "push"])`. The list either
-# starts at "git" or at the bracket, then holds only options before "push".
+# `["git", "-C", root, "push"]`, `_git(["-C", wt, "push"])`. The list starts
+# at a "git" element or at the argument list of a git-named callee (`git(`,
+# `_git(`, `run_git(`, `git_run(`), then holds only options before "push", so
+# `events.append("push")` and `MODES = ("push", "pull")` are no pushes.
 _argv_q="['\"]"
 _argv_sep='[[:space:]]*,[[:space:]]*'
+_argv_list='(\[[[:space:]]*)?'
 _argv_elem="(f?\"[^\"]*\"|f?'[^']*'|[A-Za-z_][A-Za-z0-9_.]*([(][^()]*[)])?)"
 _argv_opt="${_argv_q}(-[Cc]|--(git-dir|work-tree|namespace|config-env))${_argv_q}${_argv_sep}${_argv_elem}|${_argv_q}-[^'\"]*${_argv_q}"
-ARGV_PUSH_RE="(${_argv_q}git${_argv_q}${_argv_sep}|(\\[|[(])[[:space:]]*)((${_argv_opt})${_argv_sep})*${_argv_q}push${_argv_q}"
+_argv_start="${_argv_q}git${_argv_q}${_argv_sep}${_argv_list}|(^|[^A-Za-z0-9])git(_[A-Za-z0-9_]*)?[(][[:space:]]*${_argv_list}"
+ARGV_PUSH_RE="(${_argv_start})((${_argv_opt})${_argv_sep})*${_argv_q}push${_argv_q}"
 
 # A push split across lines is still a push. A line joins the next with a space
 # when it ends in a backslash (shell continuation), in "(", "[" or "," (an argv
