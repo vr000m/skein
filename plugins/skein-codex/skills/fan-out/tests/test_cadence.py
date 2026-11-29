@@ -37,48 +37,110 @@ def test_option_two_commands_exclude_unrelated_blocks_before_next_heading(tmp_pa
     assert option_two_commands(skill) == "first\nsecond"
 
 
-@pytest.mark.parametrize(
-    ("base_ok", "task_ok", "pr_ok"), itertools.product((False, True), repeat=3)
-)
-def test_option_two_publication_requires_each_previous_step(base_ok, task_ok, pr_ok):
-    commands = option_two_commands(SKILL / "SKILL.md")
-    stubs = """
+ORIGIN_URL = "git@github.example:fork/project.git"
+ORIGIN_REPO = "github.example/fork/project"
+LOOKUP = ["git", "remote", "get-url", "--push", "--all", "origin"]
+REPO_VIEW = [
+    "gh",
+    "repo",
+    "view",
+    "--json",
+    "url",
+    "--jq",
+    '.url | sub("^https?://"; "")',
+    "--",
+    ORIGIN_URL,
+]
+PUSH_SUBCOMMAND = "push"
+BASE_PUSH_ARGS = [PUSH_SUBCOMMAND, "origin", "refs/heads/base:refs/heads/base"]
+TITLE = "Task with 'quotes', `backticks` and $literal text"
+
+
+def run_option_two(tmp_path, worktree, **overrides):
+    stubs = r"""
+trace() { printf '%s\0' "$@" >> "$TRACE"; printf '\n' >> "$TRACE"; }
 git() {
+    trace git "$@"
     if [[ "$1" == "-C" ]]; then
-        echo task
-        return "$TASK_STATUS"
+        if [[ "$3" == "remote" ]]; then
+            printf '%s\n' "$TASK_URL"
+        else
+            return "$TASK_STATUS"
+        fi
+    elif [[ "$1" == "remote" ]]; then
+        printf '%s\n' "$ORIGIN_URL"
+        return "$URL_STATUS"
+    else
+        return "$BASE_STATUS"
     fi
-    echo base
-    printf '<%s>\\n' "$@" >&2
-    return "$BASE_STATUS"
 }
 gh() {
-    echo pr
+    trace gh "$@"
+    if [[ "$1" == "repo" ]]; then
+        printf '%s\n' "$ORIGIN_REPO"
+        return "$VIEW_STATUS"
+    fi
     return "$PR_STATUS"
 }
 """
+    trace = tmp_path / "trace"
     result = subprocess.run(
-        ["bash", "-c", stubs + commands],
+        ["bash", "-c", stubs + option_two_commands(SKILL / "SKILL.md")],
         env={
             **os.environ,
+            "TRACE": str(trace),
             "base_branch": "base",
-            "task_branch": "task",
-            "worktree": "worktree",
-            "task_name": "Task",
-            "BASE_STATUS": "0" if base_ok else "11",
-            "TASK_STATUS": "0" if task_ok else "12",
-            "PR_STATUS": "0" if pr_ok else "13",
+            "task_branch": TASK_BRANCH,
+            "worktree": str(worktree),
+            "task_name": TITLE,
+            "GH_REPO": "github.example/upstream/project",
+            "ORIGIN_URL": ORIGIN_URL,
+            "ORIGIN_REPO": ORIGIN_REPO,
+            "TASK_URL": ORIGIN_URL,
+            "URL_STATUS": "0",
+            "VIEW_STATUS": "0",
+            "BASE_STATUS": "0",
+            "TASK_STATUS": "0",
+            "PR_STATUS": "0",
+            **overrides,
         },
         capture_output=True,
         text=True,
         check=False,
+        timeout=5,
     )
-    assert result.stderr.splitlines() == ["<push>", "<origin>", "<base>"]
-    assert result.stdout.splitlines() == [
-        "base",
-        *(["task"] if base_ok else []),
-        *(["pr"] if base_ok and task_ok else []),
-    ]
+    calls = [call.split("\0") for call in trace.read_text().split("\0\n") if call]
+    return result, calls
+
+
+@pytest.mark.parametrize(
+    ("base_ok", "task_ok", "pr_ok"), itertools.product((False, True), repeat=3)
+)
+def test_option_two_publication_requires_each_previous_step(
+    tmp_path, base_ok, task_ok, pr_ok
+):
+    worktree = tmp_path / "task with spaces"
+    result, calls = run_option_two(
+        tmp_path,
+        worktree,
+        BASE_STATUS="0" if base_ok else "11",
+        TASK_STATUS="0" if task_ok else "12",
+        PR_STATUS="0" if pr_ok else "13",
+    )
+    assert calls[:3] == [LOOKUP, REPO_VIEW, ["git", *BASE_PUSH_ARGS]]
+    task_ref = f"refs/heads/{TASK_BRANCH}"
+    task_push_args = [PUSH_SUBCOMMAND, "-u", "origin", f"{task_ref}:{task_ref}"]
+    assert calls[3:5] == (
+        [
+            ["git", "-C", str(worktree), *LOOKUP[1:]],
+            ["git", "-C", str(worktree), *task_push_args],
+        ]
+        if base_ok
+        else []
+    )
+    assert [call[:3] for call in calls[5:]] == (
+        [["gh", "pr", "create"]] if base_ok and task_ok else []
+    )
     assert result.returncode == next(
         (
             status
@@ -89,41 +151,85 @@ gh() {
     )
 
 
-def test_option_two_pr_passes_title_and_report_path_as_single_arguments(tmp_path):
+@pytest.mark.parametrize(
+    ("overrides", "steps"),
+    [
+        ({"URL_STATUS": "10"}, 1),
+        ({"ORIGIN_URL": ""}, 1),
+        ({"ORIGIN_URL": f"{ORIGIN_URL}\nhttps://other.example/fork/project"}, 1),
+        ({"VIEW_STATUS": "10"}, 2),
+        ({"ORIGIN_REPO": ""}, 2),
+        ({"TASK_URL": ""}, 4),
+        ({"TASK_URL": "https://other.example/fork/project"}, 4),
+    ],
+    ids=[
+        "no-origin",
+        "empty-url",
+        "multiple-urls",
+        "lookup-failed",
+        "empty-repo",
+        "missing-task-origin",
+        "different-task-origin",
+    ],
+)
+def test_option_two_requires_one_matching_push_destination(tmp_path, overrides, steps):
+    worktree = tmp_path / "task"
+    result, calls = run_option_two(tmp_path, worktree, **overrides)
+    expected = [LOOKUP, REPO_VIEW, ["git", *BASE_PUSH_ARGS]]
+    expected.append(["git", "-C", str(worktree), *LOOKUP[1:]])
+    assert calls == expected[:steps]
+    assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "report_kind",
+    ["file", "missing", "directory", "fifo", "link", "dangling", "worktree-link"],
+)
+def test_option_two_pins_pr_repo_and_only_publishes_regular_local_report(
+    tmp_path, report_kind
+):
     worktree = tmp_path / "task with spaces"
-    worktree.mkdir()
     report = worktree / ".fan-out-result.md"
-    report.write_text("Worker report with `backticks` and $literal text\n")
-    title = "Task with 'quotes', `backticks` and $literal text"
-    stubs = """
-git() { return 0; }
-gh() { printf '%s\\0' "$@"; }
-"""
-    result = subprocess.run(
-        ["bash", "-c", stubs + option_two_commands(SKILL / "SKILL.md")],
-        env={
-            **os.environ,
-            "base_branch": "base",
-            "task_branch": "task",
-            "worktree": str(worktree),
-            "task_name": title,
-        },
-        capture_output=True,
-        text=True,
-        check=True,
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / report.name).write_text("Outside the worker tree\n")
+    if report_kind == "worktree-link":
+        worktree.symlink_to(outside, target_is_directory=True)
+    else:
+        worktree.mkdir()
+        if report_kind == "file":
+            report.write_text("Worker report with `backticks` and $literal text\n")
+        elif report_kind == "directory":
+            report.mkdir()
+        elif report_kind == "fifo":
+            os.mkfifo(report)
+        elif report_kind in {"link", "dangling"}:
+            report.symlink_to(
+                outside / (report.name if report_kind == "link" else "missing")
+            )
+
+    result, calls = run_option_two(tmp_path, worktree)
+    assert result.returncode == 0
+    body = (
+        ["--body-file", str(report)]
+        if report_kind == "file"
+        else ["--body", "Fan-out task report omitted."]
     )
-    assert result.stdout.removesuffix("\0").split("\0") == [
+    assert calls[-1] == [
+        "gh",
         "pr",
         "create",
+        "--repo",
+        ORIGIN_REPO,
         "--base",
         "base",
         "--head",
-        "task",
+        TASK_BRANCH,
         "--title",
-        f"Fan-out: {title}",
-        "--body-file",
-        str(report),
+        f"Fan-out: {TITLE}",
+        *body,
     ]
+    assert ("Omitted the worker report" in result.stderr) == (report_kind != "file")
 
 
 def git(repo, *args):

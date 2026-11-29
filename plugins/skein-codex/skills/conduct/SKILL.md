@@ -1,7 +1,7 @@
 ---
 name: conduct
 description: Walks a reviewed dev-plan phase by phase and delegates each phase's implementation, testing, and fix loop to clean-context subagents. Main Codex stays in a conductor role so context does not exhaust during multi-phase execution. Use when the user says "step through plan", "walk phases", "delegate phase implementation", "conduct plan", "run the plan", or invokes this skill directly with a dev-plan path.
-argument-hint: "[path/to/plan.md] [--resume] [--status] [--pause-phase] [--abort-run] [--test-cmd CMD] [--no-tests] [--test-timeout SECS] [--max-iterations N] [--autonomous] [--max-phases N] [--run-ci-parity] [--ci-cmd CMD] [--skip-ci-parity]"
+argument-hint: "[path/to/plan.md] [--resume] [--status] [--pause-phase] [--abort-run] [--test-cmd CMD] [--no-tests] [--test-timeout SECS] [--max-iterations N] [--max-iterations-ceiling N] [--stall-threshold N] [--no-progress-detection] [--autonomous] [--max-phases N] [--run-ci-parity] [--ci-cmd CMD] [--skip-ci-parity]"
 ---
 
 # Conduct: Phased Delegation for Linear Implementation
@@ -25,7 +25,7 @@ Helper modules for preflight and state handling:
 - `schema.py` — last-fenced-block extraction + role-specific report validation (raises `SchemaError`). Stdlib only.
 - `runner.py` — test-command subprocess wrapper with portable wall-clock timeout via a dedicated subprocess session plus explicit process-group termination. Returns `TestResult(returncode, output, timed_out, duration_seconds)`.
 - `progress.py` — fix-loop progress signatures. It probes `git diff --cached --stat -w` once per process and falls back to sorted `--name-only` canonicalisation with a one-shot warning if local git rejects that flag combination.
-- `ci_parity.py` — local CI entrypoint detection for the end-of-plan parity gate. Detection priority: `just ci`, `make ci`, `npm run ci`, `cargo test --all`; workflow files are intentionally not detected.
+- `ci_parity.py` — local CI entrypoint detection for the end-of-plan parity gate, with shared Just and npm probes for phase-test resolution. Detection priority: `just ci`, `make ci`, `npm run ci`, `cargo test --all`; workflow files are intentionally not detected.
 
 Deterministic tests under `tests/` (run via `uvx pytest plugins/skein-codex/skills/conduct/tests/ -v && bash plugins/skein-codex/skills/conduct/tests/test_skill_spawn_grep.sh`).
 
@@ -178,10 +178,10 @@ Resolve once per phase before spawning either worker. Use the first match:
 1. Use the `--test-cmd CMD` override if supplied.
 2. Use the phase's `**Test command:**` slot if present.
 3. Probe repo defaults in this order:
-   - `package.json` with a `scripts.test` entry → `npm test`. Parse JSON and require a nonempty string in the top-level `scripts` object.
+   - `package.json` with a `scripts.test` entry → `npm test`. Parse JSON as UTF-8 with an optional leading BOM and require a nonempty string in the top-level `scripts` object.
    - `pyproject.toml` with `[tool.pytest.ini_options]` → `uvx pytest`.
    - `Makefile` with a column-zero `test:` target → `make test`.
-   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. The recipe must appear under `recipes.test` and have no `confirm` attribute. Each entry in its `parameters` must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe. Resolve the command as `cd <shell-quoted-absolute-repo-root> && just test` so it runs the recipe that was inspected.
+   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. The recipe must appear under `recipes.test`. Reject it if it or any recipe reachable through its `dependencies` has a `confirm` attribute. Visit each recipe at most once. Each entry in its `parameters` must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe.
 
 If no test command resolves and `--no-tests` is unset, hand back before spawning any worker, including in autonomous mode. Set `state.status = "awaiting_user"` and persist this blocker with the phase label and concrete plan path substituted:
 
@@ -230,7 +230,7 @@ Each subagent returns a final fenced ` ```json ` block. Parse rules:
 
 ### Step 5 — Run tests
 
-Run the resolved command via `runner.run_tests(cmd, timeout=<secs>)` (`--test-timeout`, default 300). The runner starts the test command in its own subprocess session and, on timeout, terminates the full process group so behaviour is identical on Linux and macOS without depending on GNU coreutils `timeout`. On timeout the runner kills the process group, sets `timed_out = True`, and the conductor treats the result as a fix-loop failure with the killed-by-timeout note appended to the captured output.
+Run the resolved command via `runner.run_tests(cmd, timeout=<secs>, cwd=repo_root)` (`--test-timeout`, default 300). The runner starts the test command in its own subprocess session and, on timeout, terminates the full process group so behaviour is identical on Linux and macOS without depending on GNU coreutils `timeout`. On timeout the runner kills the process group, sets `timed_out = True`, and the conductor treats the result as a fix-loop failure with the killed-by-timeout note appended to the captured output.
 
 On non-zero exit → Step 6. On zero exit → Step 5b (if a validation command is present), else Step 7.
 

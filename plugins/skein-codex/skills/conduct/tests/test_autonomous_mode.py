@@ -153,7 +153,7 @@ class StubTestRunner:
     queue: list[_TestResult] = field(default_factory=list)
     calls: list[tuple[str, float]] = field(default_factory=list)
 
-    def __call__(self, cmd: str, timeout: float) -> _TestResult:
+    def __call__(self, cmd: str, timeout: float, cwd: Path) -> _TestResult:
         self.calls.append((cmd, timeout))
         if not self.queue:
             raise AssertionError(f"test runner exhausted (cmd={cmd!r})")

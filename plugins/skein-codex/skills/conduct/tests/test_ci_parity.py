@@ -144,7 +144,7 @@ class StubTestRunner:
     queue: list[_TestResult] = field(default_factory=list)
     calls: list[tuple[str, float]] = field(default_factory=list)
 
-    def __call__(self, cmd: str, timeout: float) -> _TestResult:
+    def __call__(self, cmd: str, timeout: float, cwd: Path) -> _TestResult:
         self.calls.append((cmd, timeout))
         if not self.queue:
             raise AssertionError(f"test runner exhausted (cmd={cmd!r})")
@@ -295,6 +295,37 @@ def test_detect_ci_entrypoint_priority_and_empty(tmp_path: Path) -> None:
     assert detect_ci_entrypoint(tmp_path) is None
 
 
+@pytest.mark.parametrize(
+    ("package", "accepted"),
+    [
+        (b'{"scripts":{"ci":"verify","test":"check"}}', True),
+        (b'\xef\xbb\xbf{"scripts":{"ci":"verify","test":"check"}}', True),
+        (rb'{"scripts":{"c\u0069":"verify","t\u0065st":"check"}}', True),
+        (b'{"scripts":{},"config":{"ci":"verify","test":"check"}}', False),
+        (b'{"config":{"scripts":{"ci":"verify","test":"check"}}}', False),
+        (b'{"scripts":["ci","test"]}', False),
+        (b'{"scripts":{"ci":false,"test":false}}', False),
+        (b'{"scripts":{"ci":"","test":""}}', False),
+        (b'{"scripts":{"ci":"verify","test":"check"}', False),
+        (b'["scripts","ci","test"]', False),
+        (b'\xff{"scripts":{"ci":"verify","test":"check"}}', False),
+    ],
+)
+def test_npm_entrypoints_use_the_same_package_json_contract(
+    tmp_path, package, accepted
+):
+    from conduct.ci_parity import detect_ci_entrypoint
+
+    (tmp_path / "package.json").write_bytes(package)
+    (tmp_path / "Cargo.toml").touch()
+    assert detect_ci_entrypoint(tmp_path) == (
+        ("npm", "npm run ci") if accepted else ("cargo", "cargo test --all")
+    )
+    assert conductor._repo_default_test_cmd(tmp_path) == (
+        "npm test" if accepted else None
+    )
+
+
 def test_detect_ci_entrypoint_ignores_indented_targets(tmp_path: Path) -> None:
     from conduct.ci_parity import detect_ci_entrypoint
 
@@ -340,6 +371,61 @@ def test_just_probe_never_evaluates_defaults_or_runs_recipes(tmp_path: Path) -> 
     (tmp_path / "justfile").write_text("ci arg=`touch evaluated`:\n  touch ran\n")
     assert detect_ci_entrypoint(tmp_path) == ("just", "just ci")
     assert list(tmp_path.iterdir()) == [tmp_path / "justfile"]
+
+
+@pytest.mark.parametrize(
+    ("graph", "accepted"),
+    [
+        ("[confirm]\n{root}:", False),
+        ("{root}: build\n[confirm]\nbuild:", False),
+        ('{root}: (build "qa")\nbuild mode: && check\n[confirm]\ncheck:', False),
+        ("{root}: build\nbuild: {root}", False),
+        ("{root}: build check\nmake-src:\nbuild: make-src\ncheck: make-src", True),
+        ("{root}: build\nbuild:\n[confirm]\nunrelated:", True),
+    ],
+    ids=["direct", "dependency", "transitive-post", "cycle", "diamond", "unreachable"],
+)
+def test_just_entrypoints_reject_reachable_confirmations(tmp_path, graph, accepted):
+    from conduct.ci_parity import detect_ci_entrypoint
+
+    justfile = tmp_path / "justfile"
+    justfile.write_text(graph.format(root="ci") + "\n")
+    assert detect_ci_entrypoint(tmp_path) == (("just", "just ci") if accepted else None)
+    justfile.write_text(graph.format(root="test") + "\n")
+    assert conductor._repo_default_test_cmd(tmp_path) == (
+        "just test" if accepted else None
+    )
+
+
+def test_just_probe_visits_each_dump_entry_at_most_once(tmp_path, monkeypatch):
+    from conduct import ci_parity
+
+    class Once(list):
+        def __iter__(self):
+            assert not getattr(self, "visited", False)
+            self.visited = True
+            return super().__iter__()
+
+    (tmp_path / "justfile").touch()
+    recipes = {
+        "test": {
+            "parameters": [],
+            "attributes": [],
+            "dependencies": Once([{"recipe": "a"}]),
+        },
+        "a": {
+            "attributes": [],
+            "dependencies": [{"recipe": "prompt"}, {"recipe": "test"}],
+        },
+        "prompt": {"attributes": [{"confirm": None}], "dependencies": []},
+    }
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=""),
+    )
+    monkeypatch.setattr(ci_parity.json, "loads", lambda _: {"recipes": recipes})
+    assert not ci_parity.justfile_has_recipe(tmp_path, "test")
 
 
 def test_ci_entrypoint_falls_back_when_just_is_unavailable(tmp_path, monkeypatch):

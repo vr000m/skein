@@ -24,7 +24,6 @@ Subagent replies are scripted by ``StubSpawner`` per (role, iteration).
 from __future__ import annotations
 
 import ast
-import itertools
 import json
 import os
 import re
@@ -318,9 +317,13 @@ class StubTestRunner:
 
     queue: list[_TestResult] = field(default_factory=list)
     calls: list[tuple[str, float]] = field(default_factory=list)
+    working_dirs: list[Path | None] = field(default_factory=list)
 
-    def __call__(self, cmd: str, timeout: float) -> _TestResult:
+    def __call__(
+        self, cmd: str, timeout: float, cwd: Path | None = None
+    ) -> _TestResult:
         self.calls.append((cmd, timeout))
+        self.working_dirs.append(cwd)
         if not self.queue:
             raise AssertionError(f"test runner exhausted (cmd={cmd!r})")
         return self.queue.pop(0)
@@ -959,30 +962,38 @@ def test_resume_option_cases_cover_dataclass_and_cli_contract():
 
     skill = Path(conductor.__file__).with_name("SKILL.md").read_text()
     documented = set(re.findall(r"^\| `(--[a-z-]+)[ `]", skill, re.MULTILINE))
+    hint = next(
+        line for line in skill.splitlines() if line.startswith("argument-hint:")
+    )
     action_flags = {"--resume", "--status", "--pause-phase", "--abort-run"}
     assert documented == action_flags | {args[0] for _, _, args in RESUME_OPTION_CASES}
+    assert set(re.findall(r"--[a-z-]+", hint)) == documented
 
 
-def test_resume_round_trips_every_default_and_nondefault_option_combination(tmp_path):
+@pytest.mark.parametrize(
+    "selected",
+    [[], RESUME_OPTION_CASES, *([case] for case in RESUME_OPTION_CASES)],
+    ids=["all-off", "all-on", *(args[0] for _, _, args in RESUME_OPTION_CASES)],
+)
+def test_resume_round_trips_default_and_nondefault_options(tmp_path, selected):
     plan = tmp_path / "plan with 'quotes'.md"
-    for choices in itertools.product((False, True), repeat=len(RESUME_OPTION_CASES)):
-        selected = [
-            case
-            for case, enabled in zip(RESUME_OPTION_CASES, choices, strict=True)
-            if enabled
-        ]
-        opts = ConductOptions(
-            plan,
-            tmp_path,
-            lambda req: "",
-            **{name: value for name, value, _ in selected},
-        )
-        assert shlex.split(conductor._resume_command(opts)) == [
-            "/conduct",
-            "--resume",
-            str(plan),
-            *(arg for _, _, args in selected for arg in args),
-        ]
+    opts = ConductOptions(
+        plan,
+        tmp_path,
+        lambda req: "",
+        **{name: value for name, value, _ in selected},
+    )
+    argv = shlex.split(conductor._resume_command(opts))
+    assert argv[:3] == ["/conduct", "--resume", str(plan)]
+    flags = []
+    for arg in argv[3:]:
+        if arg.startswith("--"):
+            flags.append([arg])
+        else:
+            assert flags
+            flags[-1].append(arg)
+    assert len(flags) == len(selected)
+    assert {tuple(flag) for flag in flags} == {tuple(args) for _, _, args in selected}
 
 
 def _assert_skipped_trailers(repo: Path, plan: Path) -> None:
@@ -1223,6 +1234,7 @@ def test_hook_retry_reuses_skipped_status_after_worker_adds_test_defaults(
     assert runner.calls == (
         [("python scripts/validate.py", 300.0)] * 2 if validation else []
     )
+    assert runner.working_dirs == ([repo, repo] if validation else [])
     assert _git(
         ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], repo
     ).stdout.splitlines() == ["Makefile", "justfile"]
@@ -1292,7 +1304,21 @@ def test_advisory_and_phase_share_test_command_resolution(
     ) == advises
 
 
-def test_precommit_hook_failure_routes_to_fix_loop(repo):
+@pytest.mark.parametrize(
+    ("filename", "contents", "override", "command"),
+    [
+        (None, None, "override-test", "override-test"),
+        (None, None, None, "true"),
+        ("package.json", '{"scripts":{"test":"verify"}}', None, "npm test"),
+        ("pyproject.toml", "[tool.pytest.ini_options]\n", None, "uvx pytest"),
+        ("Makefile", "test:\n\ttrue\n", None, "make test"),
+        ("justfile", "test:\n  true\n", None, "just test"),
+    ],
+    ids=["override", "slot", "npm", "pytest", "make", "just"],
+)
+def test_precommit_hook_failure_routes_to_fix_loop(
+    repo, monkeypatch, filename, contents, override, command
+):
     """Install a hook that fails the first commit attempt and passes the second.
 
     The conductor must treat the first failure as a fix-loop iteration (not a
@@ -1319,7 +1345,12 @@ def test_precommit_hook_failure_routes_to_fix_loop(repo):
     )
     hook.chmod(0o755)
 
-    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    nested = repo / "nested"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    if filename:
+        (repo / filename).write_text(contents)
+    plan = _scratch_plan(repo, PLAN_NO_TEST_CMD if filename else PLAN_ONE_PHASE)
     spawner = StubSpawner(repo)
 
     def attempt(req, r):
@@ -1333,11 +1364,18 @@ def test_precommit_hook_failure_routes_to_fix_loop(repo):
 
     result = conduct(
         ConductOptions(
-            plan_path=plan, repo_root=repo, spawn=spawner, test_runner=runner
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=runner,
+            test_cmd_override=override,
         )
     )
     assert result.status == "awaiting_user"
     assert result.state["iteration_count"] == 1
+    assert runner.calls == [(command, 300.0)] * 2
+    assert runner.working_dirs == [repo, repo]
+    assert Path.cwd() == nested.resolve()
     log = _git(["log", "--oneline"], repo).stdout
     assert "phase 1" in log
     impl_calls = [c for c in spawner.calls if c.role == "implementer"]
@@ -2144,10 +2182,7 @@ def test_repo_default_test_cmd_probe_order_prefers_package_json(tmp_path):
     (tmp_path / "pyproject.toml").unlink()
     assert _repo_default_test_cmd(tmp_path) == "make test"
     (tmp_path / "Makefile").unlink()
-    assert (
-        _repo_default_test_cmd(tmp_path)
-        == f"cd {shlex.quote(str(tmp_path.resolve()))} && just test"
-    )
+    assert _repo_default_test_cmd(tmp_path) == "just test"
 
 
 @pytest.mark.parametrize(
@@ -2189,10 +2224,7 @@ def test_repo_default_test_command_resolution_matrix(
                 (has_test_script, "npm test"),
                 (pyproject, "uvx pytest"),
                 (make, "make test"),
-                (
-                    recipe == "test:\n  @echo root",
-                    f"cd {shlex.quote(str(tmp_path.resolve()))} && just test",
-                ),
+                (recipe == "test:\n  @echo root", "just test"),
             )
             if present
         ),
@@ -2218,7 +2250,7 @@ def test_repo_default_just_runs_the_recipe_it_probed_from_nested_cwd(
     cmd = _repo_default_test_cmd(root)
     if root_recipe:
         assert cmd is not None
-        result = conductor.run_tests(cmd, timeout=5)
+        result = conductor.run_tests(cmd, timeout=5, cwd=root)
         assert result.returncode == 0
         assert result.output.strip() == "root"
     else:
@@ -2256,8 +2288,6 @@ def test_repo_default_test_cmd_recognizes_callable_just_recipe(
     tmp_path, filename, contents, expected
 ):
     (tmp_path / filename).write_text(f"{contents}\n")
-    if expected is not None:
-        expected = f"cd {shlex.quote(str(tmp_path.resolve()))} && {expected}"
     assert _repo_default_test_cmd(tmp_path) == expected
 
 
@@ -2276,9 +2306,8 @@ def test_phase_with_justfile_only_uses_test_recipe_or_hands_back(repo, recipe):
     result = conduct(ConductOptions(plan, repo, spawner, runner))
     assert result.status == "awaiting_user"
     if recipe == "test":
-        assert runner.calls == [
-            (f"cd {shlex.quote(str(repo.resolve()))} && just test", 300.0)
-        ]
+        assert runner.calls == [("just test", 300.0)]
+        assert runner.working_dirs == [repo]
         assert result.state["completed_phases"][0]["tests"] == "passed"
     else:
         assert spawner.calls == runner.calls == []

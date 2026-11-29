@@ -39,7 +39,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from .ci_parity import detect_ci_entrypoint, justfile_has_recipe
+from .ci_parity import (
+    detect_ci_entrypoint,
+    justfile_has_recipe,
+    package_json_has_script,
+)
 from .fileutil import (
     InvalidPlanIdError,
     atomic_write_result_file,
@@ -105,7 +109,7 @@ class CIParitySpawnRequest:
 
 
 SpawnFn = Callable[[SpawnRequest], str]
-TestRunnerFn = Callable[[str, float], TestResult]
+TestRunnerFn = Callable[[str, float, Path], TestResult]
 LintCheckFn = Callable[[], str | None]
 HandbackFn = Callable[[dict], None]
 CIParitySpawnFn = Callable[[CIParitySpawnRequest], str]
@@ -1252,7 +1256,9 @@ def _run_validation_if_present(
 ) -> ConductResult | None:
     if not phase.validation_command:
         return None
-    validation = opts.test_runner(phase.validation_command, opts.test_timeout)
+    validation = opts.test_runner(
+        phase.validation_command, opts.test_timeout, opts.repo_root
+    )
     if validation.returncode != 0 or validation.timed_out:
         state["status"] = "awaiting_user"
         state["blocker"] = f"Phase {phase.label} validation failed"
@@ -1344,16 +1350,7 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
       4. ``justfile`` or ``Justfile`` with a callable ``test`` recipe and ``just``
          on PATH → ``just test`` from the repository root.
     """
-    try:
-        package = json.loads((repo_root / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        package = None
-    scripts = package.get("scripts") if isinstance(package, dict) else None
-    if (
-        isinstance(scripts, dict)
-        and isinstance(scripts.get("test"), str)
-        and scripts["test"]
-    ):
+    if package_json_has_script(repo_root / "package.json", "test"):
         return "npm test"
 
     pyproject = repo_root / "pyproject.toml"
@@ -1376,7 +1373,7 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
                 return "make test"
 
     if justfile_has_recipe(repo_root, "test"):
-        return f"cd {shlex.quote(str(repo_root.resolve()))} && just test"
+        return "just test"
     return None
 
 
@@ -1603,7 +1600,7 @@ def _run_phase(
 
         # Step 5: run tests.
         result = (
-            opts.test_runner(test_cmd, opts.test_timeout)
+            opts.test_runner(test_cmd, opts.test_timeout, opts.repo_root)
             if test_cmd is not None
             else None
         )
@@ -2092,7 +2089,7 @@ def _retry_after_hook_failure(
 
         # Tests
         if test_cmd is not None:
-            result = opts.test_runner(test_cmd, opts.test_timeout)
+            result = opts.test_runner(test_cmd, opts.test_timeout, opts.repo_root)
             if result.returncode != 0 or result.timed_out:
                 signature = iteration_signature(
                     _extract_failing_tests_from_output(result.output),

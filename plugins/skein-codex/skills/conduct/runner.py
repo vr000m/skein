@@ -21,6 +21,7 @@ import signal
 import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass
@@ -31,11 +32,14 @@ class TestResult:
     duration_seconds: float
 
 
-def run_tests(command: str, timeout: float = 300.0) -> TestResult:
+def run_tests(
+    command: str, timeout: float = 300.0, cwd: Path | None = None
+) -> TestResult:
     """Run ``command`` via the shell, enforce wall clock, return a TestResult.
 
     The command runs through ``/bin/sh -c`` so phase Test command slots that
     rely on shell features (pipes, `&&`, env vars) keep working.
+    With no cwd, the subprocess inherits the caller's working directory.
     """
     import time
 
@@ -43,6 +47,7 @@ def run_tests(command: str, timeout: float = 300.0) -> TestResult:
     try:
         proc = subprocess.Popen(
             command,
+            cwd=cwd,
             shell=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

@@ -304,17 +304,37 @@ git merge --no-ff <task-branch> -m "Merge fan-out task: <name>"
 4. Check resource lifecycle — every open/connect/init should have a corresponding close/cleanup.
 5. Run the full test suite once more after all merges. Individual agents tested in isolation; this run catches integration failures.
 
-For option 2 (PRs): choosing option 2 authorizes these pushes; nothing else in fan-out pushes. Set `base_branch` to the resolved base. Bind shell variables in these blocks via the subprocess environment or as individually shell-quoted arguments. Push the base branch once. The base is pushed because `gh pr create --base` needs it on the remote and a stale remote base inflates each PR diff (pushing an already-current base is a no-op). If the base push fails, report the failure and stop option 2.
+For option 2 (PRs): choosing option 2 authorizes these pushes. Set `base_branch` to the resolved base. Bind shell variables via the subprocess environment or as individually shell-quoted arguments. Resolve the repository from `origin`'s single push URL and push the base branch once. A stale remote base inflates each PR diff, and an absent base prevents PR creation. Pushing an already-current base is a no-op. If repository resolution or the base push fails, report the failure and stop option 2.
 ```bash
-git push origin "$base_branch" || exit $?
+origin_url=$(git remote get-url --push --all origin) || exit $?
+case "$origin_url" in
+  ''|*$'\n'*)
+    printf '%s\n' 'Option 2 requires exactly one origin push URL.' >&2
+    exit 1
+    ;;
+esac
+origin_repo=$(gh repo view --json url --jq '.url | sub("^https?://"; "")' -- "$origin_url") || exit $?
+[ -n "$origin_repo" ] || exit 1
+git push origin "refs/heads/$base_branch:refs/heads/$base_branch" || exit $?
 ```
 
-After the base push succeeds, run this block for each successful task. Set `task_branch` and `worktree` from Phase 5 and `task_name` from the plan. Pass the worktree's `.fan-out-result.md` by filename. Report a branch as `pushed` only after its own push succeeds. Report any task push or PR creation failure.
+After the base push succeeds, retain `origin_url` and `origin_repo` as data and run this block for each successful task. Set `task_branch` and `worktree` from Phase 5 and `task_name` from the plan. The task's push URL must match the base's. Report a branch as `pushed` only after its own push succeeds. Report any task push or PR creation failure. If the report is missing or unsafe, report that it was omitted and use the fixed body.
 ```bash
-git -C "$worktree" push -u origin "$task_branch" &&
-gh pr create --base "$base_branch" --head "$task_branch" \
-  --title "Fan-out: $task_name" \
-  --body-file "$worktree/.fan-out-result.md"
+task_url=$(git -C "$worktree" remote get-url --push --all origin) || exit $?
+if [ "$task_url" != "$origin_url" ]; then
+  printf '%s\n' 'Task origin push URL differs from the base origin push URL.' >&2
+  exit 1
+fi
+git -C "$worktree" push -u origin "refs/heads/$task_branch:refs/heads/$task_branch" || exit $?
+report="$worktree/.fan-out-result.md"
+if [ ! -L "$worktree" ] && [ -f "$report" ] && [ ! -L "$report" ]; then
+  body_args=(--body-file "$report")
+else
+  printf '%s\n' 'Omitted the worker report because it is missing or unsafe.' >&2
+  body_args=(--body 'Fan-out task report omitted.')
+fi
+gh pr create --repo "$origin_repo" --base "$base_branch" --head "$task_branch" \
+  --title "Fan-out: $task_name" "${body_args[@]}"
 ```
 
 ### Review Gauntlet Auto-Chain
