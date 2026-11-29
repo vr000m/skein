@@ -216,7 +216,7 @@ On non-zero exit → Step 6. On zero exit → Step 5b (if a validation command i
 
 If the phase declares a `**Validation cmd:**` slot, run it via the same `runner.run_tests` subprocess wrapper after tests pass or are skipped under `--no-tests`. Semantics differ from Step 5 in two ways:
 
-1. **No fix loop on failure.** A non-zero exit or timeout sets `state.status = "awaiting_user"` with `state.blocker = "Phase <label> validation failed"`, persists the last 2000 bytes of output as the diagnostic, and hands back. The user inspects the output and decides whether to patch the plan, re-invoke with `--resume`, or abort. A failing validation typically means the live-data or external-service behaviour being exercised cannot be fixed by respawning the implementer (e.g. a reprocess-and-diff check against a real database).
+1. **No fix loop on failure.** A non-zero exit or timeout sets `state.status = "awaiting_user"` with `state.blocker = "Phase <label> validation failed"`, persists the blocker state, and hands back with the Step 9 resume command and the last 2000 bytes of output as the diagnostic. The user inspects the output and decides whether to patch the plan, re-invoke with `--resume`, or abort. A failing validation typically means the live-data or external-service behaviour being exercised cannot be fixed by respawning the implementer (e.g. a reprocess-and-diff check against a real database).
 2. **No subagent spawn.** Validation is a direct subprocess, not an Agent call. It shares the `Test command:` trust boundary — the plan author is authorising what gets executed.
 
 On zero exit, append `"validation passed"` to the phase warnings and continue to Step 7.
@@ -277,7 +277,7 @@ Proceed once tests have passed or been skipped under `--no-tests` and any declar
 
 Step 9 has two branches. Step 9a is the success transition (continue under autonomous mode, or hand back under legacy mode). Step 9b is the hard-stop handback that fires regardless of `--autonomous`.
 
-Build every suggested resume command with `/conduct`, `--resume`, the plan path and the invocation's non-default run options from the CLI table. Shell-quote the plan path and option values. Include `--no-tests`, `--test-cmd` and `--autonomous` when supplied. Apply the same rule for CI-parity handbacks. For the missing CI result handback, add `--skip-ci-parity` once. For the missing test command handback, append the suggested action flag from Step 2b when applicable.
+Build every suggested conduct command from `/conduct`, the action flag when needed, and the plan path. Shell-quote the plan path and option values. For `--resume`, carry the invocation's non-default run options from the CLI table, including `--no-tests`, `--test-cmd` and `--autonomous` when supplied. Apply the same rule for validation failures and CI-parity handbacks. For the missing CI result handback, add `--skip-ci-parity` once. For the missing test command handback, append the suggested action flag from Step 2b when applicable. For `--abort-run`, use only the action and plan path.
 
 #### Step 9a — Phase success transition (autonomous-aware)
 

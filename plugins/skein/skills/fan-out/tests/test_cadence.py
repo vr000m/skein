@@ -52,7 +52,8 @@ REPO_VIEW = [
     ORIGIN_URL,
 ]
 PUSH_SUBCOMMAND = "push"
-BASE_PUSH_ARGS = [PUSH_SUBCOMMAND, "origin", "refs/heads/base:refs/heads/base"]
+BRANCH_ONLY_ARGS = [PUSH_SUBCOMMAND, "--no-follow-tags", "--recurse-submodules=no"]
+BASE_PUSH_ARGS = [*BRANCH_ONLY_ARGS, "origin", "refs/heads/base:refs/heads/base"]
 TITLE = "Task with 'quotes', `backticks` and $literal text"
 
 
@@ -129,7 +130,7 @@ def test_option_two_publication_requires_each_previous_step(
     )
     assert calls[:3] == [LOOKUP, REPO_VIEW, ["git", *BASE_PUSH_ARGS]]
     task_ref = f"refs/heads/{TASK_BRANCH}"
-    task_push_args = [PUSH_SUBCOMMAND, "-u", "origin", f"{task_ref}:{task_ref}"]
+    task_push_args = [*BRANCH_ONLY_ARGS, "-u", "origin", f"{task_ref}:{task_ref}"]
     assert calls[3:5] == (
         [
             ["git", "-C", str(worktree), *LOOKUP[1:]],
@@ -296,6 +297,7 @@ def test_cleanup_uses_checked_out_base_regardless_of_tracking(repo, upstream, me
     if upstream:
         git(repo, "branch", "upstream", tip if upstream == "at-tip" else base)
         git(repo, "branch", "--set-upstream-to=upstream", TASK_BRANCH)
+    git(repo, "config", f"branch.{TASK_BRANCH}.description", "task description")
     if merged:
         git(repo, "merge", "--ff-only", f"refs/heads/{TASK_BRANCH}")
     state = repo / ".fan-out-state.json"
@@ -309,5 +311,83 @@ def test_cleanup_uses_checked_out_base_regardless_of_tracking(repo, upstream, me
     )
 
     assert git(repo, "branch", "--list", TASK_BRANCH) == ("" if merged else TASK_BRANCH)
+    branch_config = git(repo, "config", "--local", "--list").splitlines()
+    assert any(line.startswith(f"branch.{TASK_BRANCH}.") for line in branch_config) is (
+        not merged
+    )
     assert not worktree.exists()
     assert not state.exists()
+
+
+@pytest.mark.parametrize("change", ["advance", "delete", "swap-during-check"])
+def test_cleanup_compares_tip_at_delete(repo, change):
+    worktree = Path(setup(repo).stdout.strip())
+    git(worktree, "commit", "--allow-empty", "-qm", "unmerged")
+    unmerged = git(worktree, "rev-parse", "HEAD")
+    base = git(repo, "rev-parse", "HEAD")
+    if change != "swap-during-check":
+        git(worktree, "reset", "--hard", base)
+    git(repo, "config", f"branch.{TASK_BRANCH}.description", "task description")
+    state = repo / ".fan-out-state.json"
+    state.write_text(json.dumps({"repo_root": str(repo), "agents": []}))
+    race = r"""
+git() {
+    if [[ "${3-} ${4-}" != "merge-base --is-ancestor" ]]; then
+        command git "$@"
+    elif [[ "$CHANGE" == swap-during-check ]]; then
+        command git -C "$2" update-ref "$TASK_REF" "$BASE" || return $?
+        local result=0
+        command git "$@" || result=$?
+        command git -C "$2" update-ref "$TASK_REF" "$UNMERGED" || return $?
+        return "$result"
+    else
+        command git "$@" || return $?
+        if [[ "$CHANGE" == advance ]]; then
+            command git -C "$2" update-ref "$TASK_REF" "$UNMERGED"
+        else
+            command git -C "$2" update-ref -d "$TASK_REF"
+        fi
+    fi
+}
+export -f git
+bash "$1" cleanup "$2"
+[[ ! -e "$2" ]] || exit 1
+if [[ "$CHANGE" != delete ]]; then
+    [[ "$(command git -C "$REPO" rev-parse --verify "$TASK_REF")" == "$UNMERGED" ]] || exit 1
+else
+    ! command git -C "$REPO" show-ref --verify --quiet "$TASK_REF" || exit 1
+fi
+[[ "$(command git -C "$REPO" config "branch.${TASK_REF#refs/heads/}.description")" == 'task description' ]]
+"""
+    result = subprocess.run(
+        ["bash", "-ec", race, "bash", SKILL / "fan-out.sh", state],
+        env={
+            **os.environ,
+            "CHANGE": change,
+            "REPO": str(repo),
+            "TASK_REF": f"refs/heads/{TASK_BRANCH}",
+            "BASE": base,
+            "UNMERGED": unmerged,
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_cleanup_keeps_branch_when_worktree_removal_fails(repo):
+    worktree = Path(setup(repo).stdout.strip())
+    git(repo, "worktree", "lock", str(worktree))
+    state = repo / ".fan-out-state.json"
+    state.write_text(json.dumps({"repo_root": str(repo), "agents": []}))
+
+    subprocess.run(
+        ["bash", str(SKILL / "fan-out.sh"), "cleanup", state],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert git(worktree, "symbolic-ref", "HEAD") == f"refs/heads/{TASK_BRANCH}"
+    assert git(worktree, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")

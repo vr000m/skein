@@ -932,28 +932,35 @@ PYEOF
 		echo "WARNING: state file names a worktree git does not attribute to fan-out; left alone: $named" >&2
 	done <<<"$named_worktrees"
 
-	# Drop stale registrations FIRST. A worktree whose directory was deleted by
-	# hand is still registered, and git refuses to delete a branch it thinks
-	# is checked out somewhere, so without this the very case the state-file
-	# fallback used to cover would leave the branch behind. Safe here because
-	# $owned_map was read above and nothing below re-reads the listing.
+	# Drop stale registrations before checking whether branches are checked out.
+	# The ownership snapshot above still covers branches from pruned worktrees.
 	git -C "$repo_root" worktree prune 2>/dev/null || true
 
 	# Remove worktrees and branches
-	local worktree branch
+	local worktree branch branch_ref tip checkout
 	while IFS=$'\t' read -r worktree branch; do
 		[[ -n "$worktree" && -n "$branch" ]] || continue
 		if [[ -d "$worktree" ]]; then
 			echo "Removing worktree: $worktree"
 			git -C "$repo_root" worktree remove "$worktree" --force 2>/dev/null || true
 		fi
-		# branch -d checks the upstream when one exists, even after a local merge.
-		if git -C "$repo_root" merge-base --is-ancestor "refs/heads/$branch" HEAD; then
-			echo "Removing branch: $branch"
-			git -C "$repo_root" branch -D -- "$branch" ||
-				echo "  Branch $branch could not be removed" >&2
-		else
+		branch_ref="refs/heads/$branch"
+		if ! tip="$(git -C "$repo_root" rev-parse --verify "$branch_ref" 2>/dev/null)" ||
+			! git -C "$repo_root" merge-base --is-ancestor "$tip" HEAD; then
 			echo "  Keeping branch $branch: its tip is not known to be merged into the checked-out base" >&2
+			continue
+		fi
+		# Preserve the checked-out guard from branch deletion: update-ref only locks the ref.
+		if ! checkout="$(git -C "$repo_root" branch --list --format='%(worktreepath)' -- "$branch")" ||
+			[[ -n "$checkout" ]]; then
+			echo "  Keeping branch $branch: could not verify it is free of worktrees" >&2
+			continue
+		fi
+		if git -C "$repo_root" update-ref --no-deref -d "$branch_ref" "$tip"; then
+			echo "Removed branch: $branch"
+			git -C "$repo_root" config --local --remove-section "branch.$branch" 2>/dev/null || true
+		else
+			echo "  Branch $branch could not be removed" >&2
 		fi
 	done <<<"$owned"
 

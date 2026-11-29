@@ -1,4 +1,4 @@
-"""CI parity entrypoint detection (stdlib only).
+"""CI parity entrypoint detection and shared repo probes (stdlib only).
 
 Phase 3 of the autonomous-mode plan: at end-of-plan, the conductor dispatches a
 CI-parity worker that runs whatever the repo treats as "CI" locally. This
@@ -65,19 +65,17 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
         return False
 
 
-def _makefile_has_ci(path: Path) -> bool:
+def makefile_has_target(path: Path, target: str) -> bool:
     try:
         text = path.read_text()
     except OSError:
         return False
-    for line in text.splitlines():
-        # Make targets sit at column zero; recipe bodies are tab-indented.
-        # Restricting to column zero prevents matching ``ci:`` inside a
-        # ``define``/``endef`` block, a here-doc, or any other indented
-        # context where the literal would not be a real CI target.
-        if line.startswith(("ci:", "ci :")):
-            return True
-    return False
+    # Make targets sit at column zero; recipe bodies are tab-indented.
+    # Restricting to column zero prevents matching a target name inside a
+    # ``define``/``endef`` block, a here-doc, or any other indented
+    # context where the literal would not be a real target.
+    prefixes = (f"{target}:", f"{target} :")
+    return any(line.startswith(prefixes) for line in text.splitlines())
 
 
 def package_json_has_script(path: Path, name: str) -> bool:
@@ -101,8 +99,7 @@ def detect_ci_entrypoint(repo_root: Path) -> tuple[str, str] | None:
     if justfile_has_recipe(repo_root, "ci"):
         return ("just", "just ci")
 
-    makefile = repo_root / "Makefile"
-    if makefile.exists() and _makefile_has_ci(makefile):
+    if makefile_has_target(repo_root / "Makefile", "ci"):
         return ("make", "make ci")
 
     if package_json_has_script(repo_root / "package.json", "ci"):

@@ -179,29 +179,76 @@ def test_just_probe_never_evaluates_defaults_or_runs_recipes(tmp_path: Path) -> 
 @pytest.mark.parametrize(
     ("package", "accepted"),
     [
-        (b'{"scripts":{"ci":"verify","test":"check"}}', True),
-        (b'\xef\xbb\xbf{"scripts":{"ci":"verify","test":"check"}}', True),
-        (rb'{"scripts":{"c\u0069":"verify","t\u0065st":"check"}}', True),
-        (b'{"scripts":{},"config":{"ci":"verify","test":"check"}}', False),
-        (b'{"config":{"scripts":{"ci":"verify","test":"check"}}}', False),
-        (b'{"scripts":["ci","test"]}', False),
-        (b'{"scripts":{"ci":false,"test":false}}', False),
-        (b'{"scripts":{"ci":"","test":""}}', False),
-        (b'{"scripts":{"ci":"verify","test":"check"}', False),
-        (b'["scripts","ci","test"]', False),
-        (b'\xff{"scripts":{"ci":"verify","test":"check"}}', False),
+        (b'{"scripts":{"TASK":"check"}}', True),
+        (b'\xef\xbb\xbf{"scripts":{"TASK":"check"}}', True),
+        (rb'{"scripts":{"ESCAPED_TASK":"check"}}', True),
+        (b'{"scripts":{},"config":{"TASK":"check"}}', False),
+        (b'{"config":{"scripts":{"TASK":"check"}}}', False),
+        (b'{"scripts":["TASK"]}', False),
+        (b'{"scripts":{"TASK":false}}', False),
+        (b'{"scripts":{"TASK":""}}', False),
+        (b'{"scripts":{"TASK":"check"}', False),
+        (b'["scripts","TASK"]', False),
+        (b'\xff{"scripts":{"TASK":"check"}}', False),
     ],
 )
 def test_npm_entrypoints_use_the_same_package_json_contract(
-    tmp_path, package, accepted
+    tmp_path, monkeypatch, package, accepted
 ):
-    (tmp_path / "package.json").write_bytes(package)
+    monkeypatch.setattr(
+        conductor_mod.shutil, "which", lambda tool: tool if tool == "npm" else None
+    )
+    scripts = tmp_path / "package.json"
     (tmp_path / "Cargo.toml").touch()
+    scripts.write_bytes(
+        package.replace(b"ESCAPED_TASK", rb"c\u0069").replace(b"TASK", b"ci")
+    )
     assert detect_ci_entrypoint(tmp_path) == (
         ("npm", "npm run ci") if accepted else ("cargo", "cargo test --all")
     )
+    scripts.write_bytes(
+        package.replace(b"ESCAPED_TASK", rb"t\u0065st").replace(b"TASK", b"test")
+    )
     assert conductor_mod._repo_default_test_cmd(tmp_path) == (
         "npm test" if accepted else None
+    )
+    scripts.write_bytes(
+        package.replace(b"ESCAPED_TASK", rb"l\u0069nt").replace(b"TASK", b"lint")
+    )
+    assert conductor_mod.detect_lint_command(tmp_path) == (
+        ["npm", "run", "lint"] if accepted else None
+    )
+
+
+@pytest.mark.parametrize(
+    ("target_line", "accepted"),
+    [
+        (None, False),
+        ("{}:\n\ttrue\n", True),
+        ("{} :\n\ttrue\n", True),
+        (" {}:\n\ttrue\n", False),
+        ("\t{}:\n\ttrue\n", False),
+        ("{} := not_a_target\n", True),
+        ("{}_other:\n\ttrue\n", False),
+        ("# {}:\n", False),
+    ],
+)
+def test_make_entrypoints_share_the_column_zero_probe(
+    tmp_path, monkeypatch, target_line, accepted
+):
+    monkeypatch.setattr(
+        conductor_mod.shutil, "which", lambda tool: tool if tool == "make" else None
+    )
+    if target_line is not None:
+        (tmp_path / "Makefile").write_text(
+            "".join(target_line.format(target) for target in ("ci", "test", "lint"))
+        )
+    assert detect_ci_entrypoint(tmp_path) == (("make", "make ci") if accepted else None)
+    assert conductor_mod._repo_default_test_cmd(tmp_path) == (
+        "make test" if accepted else None
+    )
+    assert conductor_mod.detect_lint_command(tmp_path) == (
+        ["make", "lint"] if accepted else None
     )
 
 
