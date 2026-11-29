@@ -6,7 +6,10 @@
 # in the other, including across a plugin update between setup and publish.
 # Every function that derives the record key, writes, reads or walks records
 # (and the slug regex they share) must therefore be byte-identical in the two
-# copies. Functions are extracted by name; a missing function fails. A mutant
+# copies. So must the commands that act on a record (publish, merge, cleanup)
+# and the checkout-root and origin resolution they share: fanout_validate_task
+# hands base and record_* back through the caller's locals, so its callers are
+# one contract with it. Functions are extracted by name; a missing function fails. A mutant
 # changing one character in one copy must fail naming the function.
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
@@ -39,9 +42,14 @@ RECORD_FUNCTIONS=(
 	fanout_records_dir
 	fanout_write_record
 	fanout_read_record
+	fanout_main_root
 	cmd_inventory
 	fanout_validate_task
+	fanout_origin_push_url
+	cmd_publish
+	cmd_merge
 	fanout_cleanup_branches
+	cmd_cleanup
 	cmd_setup
 )
 
@@ -125,6 +133,24 @@ expect_violation "record key derivation changed in one copy" "$mutant" fanout_br
 
 awk '/^fanout_read_record\(\) \{/ { on = 1 } on && /^}/ { on = 0 } !on || !/^\t\[\[ "\$raw" == \*\$/ { print }' "$CLAUDE_SH" >"$mutant"
 expect_violation "reader line dropped in one copy" "$mutant" fanout_read_record
+
+sed 's/--state open --base "\$base" /--state open /' "$CLAUDE_SH" >"$mutant"
+expect_violation "publish PR lookup loses its base filter in one copy" "$mutant" cmd_publish
+
+sed 's/git merge --quiet --no-squash --no-ff --commit /git merge --quiet --no-ff /' "$CLAUDE_SH" >"$mutant"
+expect_violation "merge stops forcing a merge commit in one copy" "$mutant" cmd_merge
+
+sed 's/\[\[ ! -L \.git && \. -ef "\$top" /[[ ! -L .git \&\& "$PWD" == "$top" /' "$CLAUDE_SH" >"$mutant"
+expect_violation "checkout-root identity compares spellings in one copy" "$mutant" fanout_main_root
+
+sed 's/git remote get-url --push --all origin/git remote get-url --push origin/' "$CLAUDE_SH" >"$mutant"
+expect_violation "origin push URL lookup drops --all in one copy" "$mutant" fanout_origin_push_url
+
+sed 's/merge-base --is-ancestor "\$tip" "\$base_ref"/merge-base --is-ancestor "$tip" HEAD/' "$CLAUDE_SH" >"$mutant"
+expect_violation "cleanup checks HEAD instead of the recorded base in one copy" "$mutant" fanout_cleanup_branches
+
+sed 's/fanout_error "cleanup takes at most one state file"/fanout_error "cleanup takes one state file"/' "$CLAUDE_SH" >"$mutant"
+expect_violation "cleanup entry changed in one copy" "$mutant" cmd_cleanup
 
 # Registration: this script must run under `just ci`.
 if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-fanout-record-parity.sh'; then
