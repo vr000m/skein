@@ -167,18 +167,20 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 	}
 
 	# Same count, wrong place: the base push leaves option 2 for the file end.
+	base_push='git push origin "$base_branch"'
+	grep -qF "$base_push" "$clean/SKILL.md" || fail "$label: option 2 lacks the base push line $base_push"
 	d="$(fresh)"
-	grep -vF 'git push -u origin <base-branch>' "$d/SKILL.md" >"$d/SKILL.md.new"
+	grep -vF "$base_push" "$d/SKILL.md" >"$d/SKILL.md.new"
 	mv "$d/SKILL.md.new" "$d/SKILL.md"
-	echo 'git push -u origin <base-branch>' >>"$d/SKILL.md"
+	echo "$base_push" >>"$d/SKILL.md"
 	expect_violation "$label: base push moved to the end of SKILL.md" "$d" option2-region
 
 	# Same count, text after the option-2 code blocks but before the next heading.
 	d="$(fresh)"
-	grep -vF 'git push -u origin <base-branch>' "$d/SKILL.md" >"$d/SKILL.md.new"
+	grep -vF "$base_push" "$d/SKILL.md" >"$d/SKILL.md.new"
 	mv "$d/SKILL.md.new" "$d/SKILL.md"
 	insert_before "$d/SKILL.md" '^### Review Gauntlet Auto-Chain' \
-		'For every option, first run `git push -u origin <base-branch>`.'
+		"For every option, first run \`$base_push\`."
 	expect_violation "$label: base push moved below the option-2 code blocks" "$d" option2-region
 
 	d="$(fresh)"

@@ -3,13 +3,15 @@
 #
 # Owns EVERY per-file push count (test-fanout-no-push.sh owns fan-out position
 # and wording). A push is PUSH_RE / ARGV_PUSH_RE from tests/parity/push-lib.sh,
-# counted as occurrences, not lines. Requires:
+# counted as occurrences, not lines, after join_tree joins continuation lines
+# so a command split across lines still counts. Requires:
 #   - each file's occurrence count equals its pinned allowlist count; a file
 #     not on the allowlist must have zero;
 #   - zero push occurrences in non-Markdown files (.sh, .py, .js, lib files),
 #     including argv-form pushes;
 #   - the four conduct worker prompts keep their push on a "Do NOT run" line.
-# A table pins what the two patterns match. Mutants run against scratch copies
+# Tables pin what the two patterns match, on single lines and across joined
+# continuation lines. Mutants run against scratch copies
 # of plugins/ and must each fail naming the mutated file and the rule. Also
 # asserts AGENTS.md / CHANGELOG.md carry the invariant text and that this
 # script is registered in the justfile.
@@ -24,6 +26,8 @@ ROOT_DIR="$(git rev-parse --show-toplevel)"
 . "$ROOT_DIR/tests/parity/push-lib.sh"
 pass_count=0
 fail_count=0
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
 
 pass() {
 	echo "PASS: $1"
@@ -87,8 +91,10 @@ in_list() {
 # scan_tree ROOT -> prints one "VIOLATION <file>: [rule] detail" line per
 # breach; exit status 1 when any were printed.
 scan_tree() {
-	local root="$1" found=0 count file expected line
+	local root="$1" found=0 count file expected line joined
 	local seen=()
+	joined="$(mktemp -d "$SCRATCH/j.XXXXXX")"
+	join_tree "$root" "$joined" plugins
 	while read -r count file; do
 		[[ -n "$file" ]] || continue
 		seen+=("$file")
@@ -103,13 +109,13 @@ scan_tree() {
 			echo "VIOLATION $file: [pinned-count] $count push occurrence(s), pinned at $expected"
 			found=1
 		fi
-	done < <(cd "$root" && grep -rIoE "$PUSH_RE" plugins | cut -d: -f1 | sort | uniq -c | awk '{print $1, $2}')
+	done < <(cd "$joined" && grep -rIoE "$PUSH_RE" plugins | cut -d: -f1 | sort | uniq -c | awk '{print $1, $2}')
 
 	while read -r count file; do
 		[[ -n "$file" ]] || continue
 		echo "VIOLATION $file: [non-markdown] $count argv-form push occurrence(s) in a non-Markdown file (zero tolerance)"
 		found=1
-	done < <(cd "$root" && grep -rIoE --exclude='*.md' "$ARGV_PUSH_RE" plugins | cut -d: -f1 | sort | uniq -c | awk '{print $1, $2}')
+	done < <(cd "$joined" && grep -rIoE --exclude='*.md' "$ARGV_PUSH_RE" plugins | cut -d: -f1 | sort | uniq -c | awk '{print $1, $2}')
 
 	for entry in "${ALLOWLIST[@]}"; do
 		file="${entry#*|}"
@@ -126,7 +132,7 @@ scan_tree() {
 				echo "VIOLATION $file: [prohibition-line] push outside a 'Do NOT run' prohibition"
 				found=1
 			fi
-		done < <(grep -E "$PUSH_RE" "$root/$file" || true)
+		done < <(grep -E "$PUSH_RE" "$joined/$file" || true)
 	done
 	return "$found"
 }
@@ -149,12 +155,17 @@ PATTERN_TABLE=(
 	"1|shell|git --work-tree /x push"
 	"1|shell|git --namespace ns push"
 	"1|shell|git -C a -c b=c --no-pager push"
+	"1|shell|git -C\"\$dir\" push"
+	"1|shell|git -Cdir push"
+	"1|shell|git -c'a=b' push"
+	"1|shell|git -Ca -cb=c push"
 	"1|shell|run \`git push\` now"
 	"1|shell|(git push)"
 	"2|shell|git push; git -C wt push"
 	"0|shell|git stash push -m scratch"
 	"0|shell|git --no-pager stash push"
 	"0|shell|git -C dir stash push"
+	"0|shell|git -Cdir stash push"
 	"0|shell|digit push"
 	"0|shell|legit push"
 	"0|shell|git pull"
@@ -170,6 +181,7 @@ PATTERN_TABLE=(
 	"1|argv|[\"git\", \"--git-dir\", \"/x\", \"push\"]"
 	"1|argv|[\"git\", \"--work-tree=/x\", \"push\"]"
 	"1|argv|[\"git\", \"--no-pager\", \"push\"]"
+	"1|argv|[\"git\", \"-Cdir\", \"push\"]"
 	"0|argv|[\"stash\", \"push\"]"
 	"0|argv|[\"git\", \"stash\", \"push\"]"
 	"0|argv|[\"git\", \"--no-pager\", \"stash\", \"push\"]"
@@ -189,6 +201,42 @@ for row in "${PATTERN_TABLE[@]}"; do
 	fi
 done
 
+# 0b. Commands split across lines, after join_lines. Same row shape; the input
+# goes through printf %b, so "\n" is a line break and "\\" one backslash.
+JOIN_TABLE=(
+	'1|shell|git \\\npush origin main'
+	'1|shell|git -C dir \\\n  push'
+	'1|shell|git\npush origin'
+	'1|shell|git -C dir\npush'
+	'1|shell|git -C\ndir push'
+	'1|shell|git -Cdir \\\n--no-pager \\\npush'
+	'2|shell|git push \\\n  && git -C wt \\\n  push'
+	'0|shell|git stash \\\npush'
+	'0|shell|git\nstash push'
+	'0|shell|legit\npush'
+	'0|shell|git status\npush notes'
+	'0|shell|git pull \\\n  origin'
+	'1|argv|subprocess.run(\n    [\n        "git",\n        "push",\n    ]\n)'
+	'1|argv|_git(\n    ["-C", wt,\n     "push"]\n)'
+	'1|argv|["git",\n "push"]'
+	'1|argv|["git", "-C",\n root, "push"]'
+	'0|argv|[\n  "git",\n  "stash",\n  "push",\n]'
+	'0|argv|["git",\n "pull"]'
+)
+for row in "${JOIN_TABLE[@]}"; do
+	expected="${row%%|*}"
+	rest="${row#*|}"
+	kind="${rest%%|*}"
+	input="${rest#*|}"
+	if [[ "$kind" == argv ]]; then re="$ARGV_PUSH_RE"; else re="$PUSH_RE"; fi
+	got="$({ printf '%b\n' "$input" | join_lines | grep -oE "$re" || true; } | wc -l | tr -d ' ')"
+	if [[ "$got" -eq "$expected" ]]; then
+		pass "joined pattern ($kind): $expected match(es) in: $input"
+	else
+		fail "joined pattern ($kind): expected $expected match(es), got $got in: $input"
+	fi
+done
+
 # 1. The real tree matches the pinned inventory.
 if out="$(scan_tree "$ROOT_DIR")"; then
 	pass "plugins/ matches the pinned push inventory"
@@ -197,8 +245,6 @@ else
 	echo "$out"
 fi
 
-SCRATCH="$(mktemp -d)"
-trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH/clean"
 cp -R "$ROOT_DIR/plugins" "$SCRATCH/clean/plugins"
 
@@ -265,7 +311,7 @@ done
 
 d="$(fresh)"
 f=plugins/skein/skills/fan-out/SKILL.md
-sed 's#git -C <worktree> push#git -C WT push#' "$d/$f" >"$d/$f.new"
+sed 's#git -C "$worktree" push#git -CWT push#' "$d/$f" >"$d/$f.new"
 mv "$d/$f.new" "$d/$f"
 echo 'git -C OTHER push origin main' >>"$d/$f"
 expect_fail "git -C form push added" "$d" "$f" pinned-count
@@ -327,6 +373,27 @@ for form in 'git --work-tree /x push origin main' 'git --git-dir="$D" push origi
 	echo "Then run $form." >>"$d/$f"
 	expect_fail "separate or quoted long-option value ($form) in $f" "$d" "$f" pinned-count
 done
+
+d="$(fresh)"
+f=plugins/skein/skills/review-gauntlet/SKILL.md
+echo 'Then run git -C"$dir" push origin topic.' >>"$d/$f"
+expect_fail "attached-value git -C push in an unlisted skill file" "$d" "$f" unlisted-file
+
+d="$(fresh)"
+f=plugins/skein/skills/review-gauntlet/SKILL.md
+printf 'Then run git \\\n  push origin main.\n' >>"$d/$f"
+expect_fail "backslash-continued push in an unlisted skill file" "$d" "$f" unlisted-file
+
+d="$(fresh)"
+f=plugins/skein/skills/review-gauntlet/SKILL.md
+printf 'Then run git -C dir\npush origin main.\n' >>"$d/$f"
+expect_fail "push split after git options in an unlisted skill file" "$d" "$f" unlisted-file
+
+d="$(fresh)"
+f=plugins/skein/skills/conduct/lib/helper.py
+mkdir -p "$(dirname "$d/$f")"
+printf 'subprocess.run(\n    [\n        "git",\n        "push",\n    ]\n)\n' >"$d/$f"
+expect_fail "argv push with one element per line in a .py file" "$d" "$f" non-markdown
 
 for code in 'subprocess.run(["git", "-C", root, "push"])' '_git(["-C", wt, "push"])' 'run(["git", "--git-dir", "/x", "push"])'; do
 	d="$(fresh)"

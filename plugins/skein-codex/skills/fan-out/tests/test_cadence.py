@@ -160,6 +160,9 @@ def setup(repo):
 )
 @pytest.mark.parametrize("merged", [False, True])
 def test_setup_counts_commits_on_local_heads(repo, task_tag, base_tag, merged):
+    # Covers only ref resolution against same-named tags and the reset target.
+    # The warning's wording, fresh-branch silence and both mirrors are owned by
+    # tests/parity/test-fanout-branch-guard.sh.
     base = git(repo, "rev-parse", "HEAD")
     worktree = Path(setup(repo).stdout.strip())
     git(worktree, "commit", "--allow-empty", "-qm", "task")
@@ -173,8 +176,7 @@ def test_setup_counts_commits_on_local_heads(repo, task_tag, base_tag, merged):
         git(repo, "tag", "main", base if merged else tip)
 
     result = setup(repo)
-    warning = f"resetting existing branch {TASK_BRANCH} with 1 unmerged commit(s); old tip {tip}"
-    assert (warning in result.stderr) is not merged
+    assert (tip in result.stderr) is not merged
     assert git(worktree, "rev-parse", "HEAD") == (tip if merged else base)
 
 

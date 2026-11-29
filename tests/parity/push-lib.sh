@@ -9,9 +9,10 @@ _push_ws='[[:blank:]]+'
 # An option value: an unquoted run or quoted strings that may hold blanks.
 # Backticks end a value so a Markdown code span cannot carry one into prose.
 _push_val="([^[:space:]\"'\`]|\"[^\"]*\"|'[^']*')+"
-# Value-taking global options may take a separate value; any other option is a
-# flag or carries its value after "=", so `git --no-pager stash push` is no push.
-_push_opt="-[Cc]${_push_ws}${_push_val}|--(git-dir|work-tree|namespace|config-env)(=|${_push_ws})${_push_val}|--[A-Za-z][A-Za-z-]*(=${_push_val})?|-[A-Za-z]"
+# Value-taking global options take a separate or attached value (`-C dir`,
+# `-Cdir`, `-C"$dir"`); any other option is a flag or carries its value after
+# "=", so `git --no-pager stash push` is no push.
+_push_opt="-[Cc](${_push_ws})?${_push_val}|--(git-dir|work-tree|namespace|config-env)(=|${_push_ws})${_push_val}|--[A-Za-z][A-Za-z-]*(=${_push_val})?|-[A-Za-z]"
 # The leading boundary keeps "digit push" and "legit push" out; "stash" is not an
 # option, so `git stash push` does not match.
 PUSH_RE="(^|[^A-Za-z0-9_-])git(${_push_ws}(${_push_opt}))*${_push_ws}push"
@@ -24,6 +25,38 @@ _argv_sep='[[:space:]]*,[[:space:]]*'
 _argv_elem="(f?\"[^\"]*\"|f?'[^']*'|[A-Za-z_][A-Za-z0-9_.]*([(][^()]*[)])?)"
 _argv_opt="${_argv_q}(-[Cc]|--(git-dir|work-tree|namespace|config-env))${_argv_q}${_argv_sep}${_argv_elem}|${_argv_q}-[^'\"]*${_argv_q}"
 ARGV_PUSH_RE="(${_argv_q}git${_argv_q}${_argv_sep}|(\\[|[(])[[:space:]]*)((${_argv_opt})${_argv_sep})*${_argv_q}push${_argv_q}"
+
+# A push split across lines is still a push. A line joins the next with a space
+# when it ends in a backslash (shell continuation), in "(", "[" or "," (an argv
+# list written one element per line), or in `git` plus options (`git \n push`).
+_GIT_PREFIX_RE="(^|[^A-Za-z0-9_-])git(${_push_ws}(${_push_opt}))*[[:blank:]]*$"
+# shellcheck disable=SC2016  # awk program text, not shell expansions
+_join_awk='
+	function flush() { if (held != "") print held > out; held = "" }
+	FNR == 1 {
+		flush()
+		if (dest == "") out = "/dev/stdout"
+		else { if (out != "") close(out); out = dest "/" FILENAME }
+	}
+	{ line = (held == "" ? $0 : held " " $0); held = "" }
+	line ~ /\\$/ { held = substr(line, 1, length(line) - 1) " "; next }
+	line ~ /[(,[][[:blank:]]*$/ || line ~ prefix { held = line; next }
+	{ print line > out }
+	END { flush() }
+'
+
+# join_lines -> stdin with continuations joined.
+join_lines() {
+	awk -v dest= -v prefix="$_GIT_PREFIX_RE" "$_join_awk"
+}
+
+# join_tree SRC DEST DIR -> copy every text file under SRC/DIR to DEST/DIR with
+# continuations joined, so a line-oriented grep over DEST sees whole commands.
+join_tree() {
+	local src="$1" dest="$2" dir="$3"
+	(cd "$src" && find "$dir" -type d -print0) | (cd "$dest" && xargs -0 mkdir -p)
+	(cd "$src" && grep -rIl --null '' "$dir" | xargs -0 awk -v dest="$dest" -v prefix="$_GIT_PREFIX_RE" "$_join_awk")
+}
 
 # option2_region FILE -> the "For option 2 (PRs)" paragraph and the code blocks
 # it introduces. A later paragraph stays in the region only when a code fence
