@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import textwrap
@@ -82,10 +83,10 @@ def repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _scratch_plan(repo: Path, body: str) -> Path:
+def _scratch_plan(repo: Path, body: str, name: str = "20260422-scratch.md") -> Path:
     plans_dir = repo / "docs" / "dev_plans"
     plans_dir.mkdir(parents=True)
-    plan = plans_dir / "20260422-scratch.md"
+    plan = plans_dir / name
     plan.write_text(textwrap.dedent(body))
     write_marker(plan)
     return plan
@@ -506,6 +507,55 @@ def test_missing_test_command_hands_back_before_spawning(repo, autonomous, capsy
     assert advisory in result.summary
 
 
+@pytest.mark.parametrize(
+    ("options", "run_args"),
+    [
+        ({}, []),
+        ({"autonomous": True, "max_phases": 2}, ["--autonomous", "--max-phases", "2"]),
+        (
+            {
+                "test_timeout": 12.5,
+                "max_iterations": 4,
+                "max_iterations_ceiling": 10,
+                "stall_threshold": 3,
+                "no_progress_detection": True,
+            },
+            [
+                "--no-progress-detection",
+                "--test-timeout",
+                "12.5",
+                "--max-iterations",
+                "4",
+                "--max-iterations-ceiling",
+                "10",
+                "--stall-threshold",
+                "3",
+            ],
+        ),
+        (
+            {"run_ci_parity": True, "ci_cmd": "make ci TARGET='fast path'"},
+            ["--run-ci-parity", "--ci-cmd", "make ci TARGET='fast path'"],
+        ),
+        ({"skip_ci_parity": True}, ["--skip-ci-parity"]),
+    ],
+)
+def test_missing_test_command_resume_options_round_trip(repo, options, run_args):
+    plan = _scratch_plan(repo, PLAN_NO_TEST_CMD, name="plan with 'quotes'.md")
+    result = conduct(ConductOptions(plan, repo, StubSpawner(repo), **options))
+
+    resume = ["/conduct", "--resume", str(plan), *run_args]
+    assert shlex.split(result.next_command.removeprefix("Run: ")) == resume
+    suggestions = [
+        shlex.split(line[line.index("/conduct") :])
+        for line in result.state["blocker"].splitlines()[1:]
+    ]
+    assert suggestions == [
+        [*resume, "--test-cmd", "<cmd>"],
+        resume,
+        [*resume, "--no-tests"],
+    ]
+
+
 def _assert_skipped_trailers(repo: Path) -> None:
     body = _git(["show", "-s", "--format=%B", "HEAD"], repo).stdout
     expected = ["Tests: skipped (no test command)", "Conducted-By: claude"]
@@ -730,22 +780,67 @@ def test_hook_retry_reuses_skipped_status_after_worker_adds_test_defaults(
     _assert_skipped_trailers(repo)
 
 
-def test_resolve_test_cmd_has_one_call_site_in_run_phase():
+def test_hook_retry_does_not_resolve_test_command():
     tree = ast.parse(Path(conductor_mod.__file__).read_text())
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "_resolve_test_cmd"
-    ]
-    assert len(calls) == 1
-    run_phase = next(
+    retry = next(
         node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "_run_phase"
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_retry_after_hook_failure"
     )
-    assert run_phase.lineno < calls[0].lineno < run_phase.end_lineno
+    assert not any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_resolve_test_cmd"
+        for node in ast.walk(retry)
+    )
+
+
+@pytest.mark.parametrize(
+    ("slot", "no_tests", "override", "repo_default", "advises"),
+    [
+        (False, False, None, None, True),
+        (False, False, None, "make test", False),
+        (False, False, "custom-test", None, False),
+        (False, True, None, None, False),
+        (False, True, None, "make test", False),
+        (True, False, None, None, False),
+        (True, True, "custom-test", "make test", False),
+    ],
+)
+def test_advisory_and_phase_share_test_command_resolution(
+    repo, monkeypatch, capsys, slot, no_tests, override, repo_default, advises
+):
+    content = PLAN_NO_TEST_CMD
+    if slot:
+        content = content.replace("- [ ]", "**Test command:** `slot-test`\n\n- [ ]", 1)
+    if repo_default:
+        (repo / "Makefile").write_text("test:\n\ttrue\n")
+    plan = _scratch_plan(repo, content)
+    spawner = _phase_spawner(repo)
+    runner = StubTestRunner(queue=[_passing()])
+    calls = []
+    resolve = conductor_mod._resolve_test_cmd
+
+    def track_resolution(options, phase=None):
+        value = resolve(options, phase)
+        calls.append((phase.label if phase else None, value))
+        return value
+
+    monkeypatch.setattr(conductor_mod, "_resolve_test_cmd", track_resolution)
+    conduct(
+        ConductOptions(
+            plan, repo, spawner, runner, no_tests=no_tests, test_cmd_override=override
+        )
+    )
+
+    phase_command = override or ("slot-test" if slot else repo_default)
+    entry_probe = [] if no_tests or slot else [(None, override or repo_default)]
+    assert calls == [*entry_probe, ("1", phase_command)]
+    assert runner.calls == ([(phase_command, 300.0)] if phase_command else [])
+    assert (
+        "Unfinished phases with no test command" in capsys.readouterr().err
+    ) == advises
 
 
 def test_precommit_hook_failure_routes_to_fix_loop(repo):
@@ -1023,9 +1118,8 @@ def test_repo_default_test_cmd_ignores_indented_make_test_target(tmp_path):
     assert _repo_default_test_cmd(tmp_path) is None
 
 
-def test_repo_default_test_cmd_probe_order_prefers_package_json(tmp_path, monkeypatch):
+def test_repo_default_test_cmd_probe_order_prefers_package_json(tmp_path):
     """All four present → npm wins per SKILL.md Step 2b; then each in order."""
-    monkeypatch.setattr("conductor.shutil.which", _which_stub({"just"}))
     (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}\n')
     (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
     (tmp_path / "Makefile").write_text("test:\n\tpytest\n")
@@ -1040,42 +1134,47 @@ def test_repo_default_test_cmd_probe_order_prefers_package_json(tmp_path, monkey
 
 
 @pytest.mark.parametrize(
-    ("filename", "header", "expected"),
+    ("filename", "contents", "expected"),
     [
         ("justfile", "test:", "just test"),
         ("Justfile", "test:", "just test"),
         ("justfile", "@test:", "just test"),
-        ("justfile", 'test profile="qa: smoke" mode = "quick": build', "just test"),
+        (
+            "justfile",
+            'test profile="qa: smoke" mode = "quick": build\nbuild:',
+            "just test",
+        ),
         ("justfile", 'test profile=("qa: " + env_var("PROFILE")):', "just test"),
-        ("justfile", "test *args: build", "just test"),
+        ("justfile", "test *args: build\nbuild:", "just test"),
         ("justfile", 'test +args="smoke":', "just test"),
         ("justfile", "test profile:", None),
         ("justfile", 'test profile mode="quick":', None),
         ("justfile", "test +args:", None),
-        ("justfile", "  test:", None),
-        ("justfile", "test := value", None),
+        ("justfile", "build:\n  test:", None),
+        ("justfile", "test := 'value'", None),
         ("justfile", "test-foo:", None),
+        ("justfile", "text := '''\ntest:\n'''\nother:", None),
+        ("justfile", "[windows]\ntest:\nother:", None),
+        ("justfile", 'test \\\n  profile="quick":', "just test"),
+        ("justfile", "test:\ninvalid !", None),
+        ("justfile", "alias test := other\nother:", None),
     ],
 )
 def test_repo_default_test_cmd_recognizes_callable_just_recipe(
-    tmp_path, monkeypatch, filename, header, expected
+    tmp_path, filename, contents, expected
 ):
-    monkeypatch.setattr("conductor.shutil.which", _which_stub({"just"}))
-    (tmp_path / filename).write_text(f"{header}\n")
+    (tmp_path / filename).write_text(f"{contents}\n")
     assert _repo_default_test_cmd(tmp_path) == expected
 
 
 def test_repo_default_test_cmd_requires_just_on_path(tmp_path, monkeypatch):
-    monkeypatch.setattr("conductor.shutil.which", _which_stub(set()))
+    monkeypatch.setenv("PATH", str(tmp_path))
     (tmp_path / "justfile").write_text("test:\n\ttrue\n")
     assert _repo_default_test_cmd(tmp_path) is None
 
 
 @pytest.mark.parametrize("recipe", ["test", "ci"])
-def test_phase_with_justfile_only_uses_test_recipe_or_hands_back(
-    repo, monkeypatch, recipe
-):
-    monkeypatch.setattr("conductor.shutil.which", _which_stub({"just"}))
+def test_phase_with_justfile_only_uses_test_recipe_or_hands_back(repo, recipe):
     (repo / "justfile").write_text(f"{recipe}:\n\ttrue\n")
     plan = _scratch_plan(repo, PLAN_NO_TEST_CMD)
     spawner = _phase_spawner(repo)

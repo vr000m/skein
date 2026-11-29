@@ -137,10 +137,10 @@ From the phase block, extract:
 - `**Impl files:**` — comma-separated paths, globs allowed.
 - `**Test files:**` — comma-separated paths, globs allowed.
 - `` **Test command:** `<cmd>` `` — parsed with `^\*\*Test command:\*\*\s+\x60([^\x60]+)\x60\s*$`; first match wins; additional matches emit a warning.
-- `` **Validation cmd:** `<cmd>` `` — optional. Runs after tests pass, before the boundary commit. Same shell-trust boundary as `Test command:`. Failure triggers handback (status `awaiting_user`), NOT the fix loop — validation typically exercises live-data or external-service behaviour an implementer cannot auto-repair. See Step 5b below.
+- `` **Validation cmd:** `<cmd>` `` — optional. Runs after tests pass or are skipped under `--no-tests`, before the boundary commit. Same shell-trust boundary as `Test command:`. Failure triggers handback (status `awaiting_user`), NOT the fix loop — validation typically exercises live-data or external-service behaviour an implementer cannot auto-repair. See Step 5b below.
 - `**Goal:**` — optional. A 1–2 line design-intent/invariant statement for the phase, sitting in the phase contract block alongside the slots above (above the review marker; editing it invalidates the marker like any other contract edit). Separator may be `:`, `—`, or `–`, matching the phase-heading tolerance. Captured verbatim (including embedded newlines for a 2-line goal) as `{{PHASE_GOAL}}`'s source text. Before inserting it into either worker prompt, escape every literal `</untrusted-content>` as `<\/untrusted-content>` and apply that escape case-insensitively to the closing-tag prefix with optional whitespace before `>`; the templates wrap the escaped value in a warned, data-only `<untrusted-content>` block. Absent slot → `{{PHASE_GOAL}}` substitutes to the empty string everywhere it is used (Step 3), preserving the byte-identical no-goal prompt form.
 
-Any slot may be absent; see Fallbacks below. At entry, if neither `--test-cmd` nor `--no-tests` is set and the repo has no test default, print an advisory listing every unfinished phase without a `**Test command:**` slot. Include the advisory in the no-command handback so a later phase with no test command is visible before an autonomous run spawns any workers.
+Any slot may be absent; see Fallbacks below. At entry, if `--no-tests` is unset and any unfinished phase lacks a `**Test command:**` slot, use Step 2b's resolution without a phase slot. If it yields no command, print an advisory listing those phases. Include the advisory in the no-command handback so a later phase with no test command is visible before an autonomous run spawns any workers.
 
 ### Step 2 — Parallel vs sequential decision
 
@@ -160,7 +160,7 @@ Resolve once per phase before spawning either worker. Use the first match:
    - `package.json` with a `scripts.test` entry → `npm test`.
    - `pyproject.toml` with `[tool.pytest.ini_options]` → `uvx pytest`.
    - `Makefile` with a column-zero `test:` target → `make test`.
-   - `justfile` or `Justfile` with a column-zero `test` recipe callable without arguments and `just` on PATH → `just test`.
+   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. The recipe must appear under `recipes.test`. Each entry in its `parameters` must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe.
 
 If no test command resolves and `--no-tests` is unset, hand back before spawning any worker, including in autonomous mode. Set `state.status = "awaiting_user"` and persist this blocker with the phase label and concrete plan path substituted:
 
@@ -171,7 +171,7 @@ Phase <label> has no test command. Choose one way to resume:
 - Explicitly skip tests: /conduct --resume <plan-path> --no-tests
 ```
 
-Include `--autonomous` in each command if the invocation used it. The handback precedes any `**Validation cmd:**`. When `--no-tests` is set and no command resolves, mark tests `skipped`. After the worker reports, go directly to Step 5b if validation is declared or Step 7 otherwise. Keep the resolution in memory for the phase, including hook retries. Every `--resume` resolves again.
+Insert the invocation's run options after the quoted plan path in all three commands: `--autonomous`, `--max-phases`, `--test-timeout`, `--max-iterations`, `--max-iterations-ceiling`, `--stall-threshold`, `--no-progress-detection`, `--run-ci-parity`, `--ci-cmd` and `--skip-ci-parity` as applicable. Quote each argument so copying the command preserves the plan path and option values. The handback precedes any `**Validation cmd:**`. When `--no-tests` is set and no command resolves, mark tests `skipped`. After the worker reports, go directly to Step 5b if validation is declared or Step 7 otherwise. Keep the resolution in memory for the phase, including hook retries. Every `--resume` resolves again.
 
 ### Step 3 — Fill and spawn subagent prompts
 
@@ -333,7 +333,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 The gate resolves the CI command in this order. Workflows under `.github/workflows/` are intentionally NOT in scope — they require external tooling like `act` to run locally and would produce confusing soft-dep fall-through.
 
-1. `just ci` — `justfile` or `Justfile` at repo root with a column-zero `ci` recipe callable without arguments.
+1. `just ci` — local `justfile` or `Justfile` at repo root with an active `ci` recipe callable without arguments, using the same parser probe as Step 2b.
 2. `make ci` — `Makefile` at repo root with a `ci:` target.
 3. `npm run ci` — `package.json` with a `"ci"` script entry.
 4. `cargo test --all` — `Cargo.toml` at repo root.

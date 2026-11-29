@@ -141,20 +141,42 @@ def test_detect_ignores_indented_targets(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("header", "expected"),
+    ("contents", "expected"),
     [
-        ('ci profile="quick: smoke" *args: build', ("just", "just ci")),
-        ("@ci *args:", ("just", "just ci")),
-        ("ci profile:", None),
-        ("ci +args:", None),
-        ("ci := value", None),
+        ('ci profile="quick: smoke" *args: build\nbuild:', True),
+        ("@ci *args:", True),
+        ('ci +args="default":', True),
+        ('ci arg="":', True),
+        ("ci arg:", False),
+        ("ci +args:", False),
+        ("ci := 'value'", False),
+        ("text := '''\nci:\n'''\nother:", False),
+        ("[windows]\nci:\nother:", False),
+        ('ci \\\n  profile="quick":', True),
+        ("ci:\ninvalid !", False),
     ],
 )
 def test_detect_requires_a_callable_just_recipe(
-    tmp_path: Path, header: str, expected: tuple[str, str] | None
+    tmp_path: Path, contents: str, expected: bool
 ) -> None:
-    (tmp_path / "Justfile").write_text(f"{header}\n")
-    assert detect_ci_entrypoint(tmp_path) == expected
+    (tmp_path / "Justfile").write_text(f"{contents}\n")
+    _seed_makefile(tmp_path)
+    assert detect_ci_entrypoint(tmp_path) == (
+        ("just", "just ci") if expected else ("make", "make ci")
+    )
+
+
+def test_just_probe_never_evaluates_defaults_or_runs_recipes(tmp_path: Path) -> None:
+    (tmp_path / "justfile").write_text("ci arg=`touch evaluated`:\n  touch ran\n")
+    assert detect_ci_entrypoint(tmp_path) == ("just", "just ci")
+    assert list(tmp_path.iterdir()) == [tmp_path / "justfile"]
+
+
+def test_ci_entrypoint_falls_back_when_just_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "justfile").write_text("ci:\n  true\n")
+    _seed_makefile(tmp_path)
+    assert detect_ci_entrypoint(tmp_path) == ("make", "make ci")
 
 
 # ---------------------------------------------------------------------------

@@ -296,10 +296,14 @@ git merge --no-ff <task-branch> -m "Merge fan-out task: <name>"
 4. Check resource lifecycle — every open/connect/init should have a corresponding close/cleanup.
 5. Run the full test suite once more after all merges. Individual agents tested in isolation; this run catches integration failures.
 
-For option 2 (PRs): choosing option 2 authorizes these pushes; nothing else in fan-out pushes. First push the base branch, then each successful task branch, then create the PRs. The base is pushed because `gh pr create --base` needs it on the remote and a stale remote base inflates each PR diff (pushing an already-current base is a no-op). After the pushes, report those branches as `pushed` in the summary.
+For option 2 (PRs): choosing option 2 authorizes these pushes; nothing else in fan-out pushes. Push the base branch once. The base is pushed because `gh pr create --base` needs it on the remote and a stale remote base inflates each PR diff (pushing an already-current base is a no-op). If the base push fails, report the failure and stop option 2.
 ```bash
-git push -u origin <base-branch>
-git -C <worktree> push -u origin <task-branch>
+git push -u origin <base-branch> || exit $?
+```
+
+After the base push succeeds, run this block for each successful task. Report a branch as `pushed` only after its own push succeeds. Report any task push or PR creation failure.
+```bash
+git -C <worktree> push -u origin <task-branch> &&
 gh pr create --base <base-branch> --head <task-branch> \
   --title "Fan-out: <task-name>" \
   --body "<summary from .fan-out-result.md>"
@@ -323,13 +327,13 @@ If `review-gauntlet` applies fixes, it lands them as one or more commits on the 
 
 ### Phase 7: Cleanup (on `/fan-out cleanup`)
 
-Run:
+Run with the fan-out base branch checked out in the original repository:
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/skills/fan-out/fan-out.sh" cleanup .fan-out-state.json
 ```
 
-This removes every artifact the skill creates: the worktrees, the merged branches (unmerged `fanout/*` branches, from options 3 and 4 or failed tasks, stay local), and
-`.fan-out-state.json` itself.
+This removes the worktrees, task branches merged into the local base, and
+`.fan-out-state.json`. Any unmerged `fanout/*` branches stay local regardless of their configured upstream.
 Which worktrees and branches those are is decided by `git worktree list`, not by the state
 file: a worktree qualifies only if it is a sibling of the repo root named
 `<repo-name>-fanout-<task-id>-<slug>` (the same `<task-id>-<slug>` shape `setup` accepts, so

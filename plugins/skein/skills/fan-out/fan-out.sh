@@ -571,14 +571,15 @@ cmd_setup() {
 	fi
 
 	# Create or reset branch to base_branch tip (not HEAD, which may differ)
+	local base_ref="refs/heads/$base_branch"
 	local old_tip unmerged_count
 	if old_tip="$(git -C "$repo_root" rev-parse --verify --quiet "refs/heads/$branch_name")" &&
-		unmerged_count="$(git -C "$repo_root" rev-list --count "$base_branch..$branch_name")" &&
+		unmerged_count="$(git -C "$repo_root" rev-list --count "$base_ref..$old_tip")" &&
 		[[ "$unmerged_count" -gt 0 ]]; then
 		printf 'warning: resetting existing branch %s with %s unmerged commit(s); old tip %s\n' \
 			"$branch_name" "$unmerged_count" "$old_tip" >&2
 	fi
-	git -C "$repo_root" worktree add -q -B "$branch_name" "$worktree_path" "$base_branch"
+	git -C "$repo_root" worktree add -q -B "$branch_name" "$worktree_path" "$base_ref"
 
 	echo "$worktree_path"
 }
@@ -932,7 +933,7 @@ PYEOF
 	done <<<"$named_worktrees"
 
 	# Drop stale registrations FIRST. A worktree whose directory was deleted by
-	# hand is still registered, and git refuses `branch -d` on a branch it thinks
+	# hand is still registered, and git refuses to delete a branch it thinks
 	# is checked out somewhere, so without this the very case the state-file
 	# fallback used to cover would leave the branch behind. Safe here because
 	# $owned_map was read above and nothing below re-reads the listing.
@@ -946,11 +947,14 @@ PYEOF
 			echo "Removing worktree: $worktree"
 			git -C "$repo_root" worktree remove "$worktree" --force 2>/dev/null || true
 		fi
-		echo "Removing branch: $branch"
-		# `--` so a name that survived the checks above is still never parsed as an
-		# option by git itself.
-		git -C "$repo_root" branch -d -- "$branch" 2>/dev/null ||
-			echo "  Branch $branch not fully merged; use -D to force delete" >&2
+		# branch -d checks the upstream when one exists, even after a local merge.
+		if git -C "$repo_root" merge-base --is-ancestor "refs/heads/$branch" HEAD; then
+			echo "Removing branch: $branch"
+			git -C "$repo_root" branch -D -- "$branch" ||
+				echo "  Branch $branch could not be removed" >&2
+		else
+			echo "  Keeping branch $branch: its tip is not known to be merged into the checked-out base" >&2
+		fi
 	done <<<"$owned"
 
 	# Prune worktree references

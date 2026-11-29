@@ -91,7 +91,6 @@ _V1_KNOWN_FIELDS = frozenset(
         "iteration_count",
         "status",
         "blocker",
-        "warnings_for_next_handback",
         "_internal",
         # Tolerated extras introduced in Phase 1 (still schema_version=1):
         "stall_signatures",
@@ -1407,10 +1406,10 @@ def _spawn_strategy(phase: Phase) -> tuple[str, str]:
     return "parallel", "disjoint paths"
 
 
-def _resolve_test_cmd(opts: ConductOptions, phase: Phase) -> str | None:
+def _resolve_test_cmd(opts: ConductOptions, phase: Phase | None = None) -> str | None:
     if opts.test_cmd_override:
         return opts.test_cmd_override
-    if phase.test_command:
+    if phase is not None and phase.test_command:
         return phase.test_command
     return _repo_default_test_cmd(opts.repo_root)
 
@@ -1527,7 +1526,7 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
             if line.startswith(("test:", "test :")):
                 return "make test"
 
-    if shutil.which("just") and justfile_has_recipe(repo_root, "test"):
+    if justfile_has_recipe(repo_root, "test"):
         return "just test"
     return None
 
@@ -1576,6 +1575,33 @@ def _run_validation_if_present(
     return None
 
 
+def _missing_tests_resume_command(opts: ConductOptions) -> str:
+    args = ["/conduct", "--resume", str(opts.plan_path)]
+    for flag, enabled in (
+        ("--autonomous", opts.autonomous),
+        ("--no-progress-detection", opts.no_progress_detection),
+        ("--run-ci-parity", opts.run_ci_parity),
+        ("--skip-ci-parity", opts.skip_ci_parity),
+    ):
+        if enabled:
+            args.append(flag)
+    for flag, value, default in (
+        ("--test-timeout", opts.test_timeout, ConductOptions.test_timeout),
+        ("--max-iterations", opts.max_iterations, ConductOptions.max_iterations),
+        (
+            "--max-iterations-ceiling",
+            opts.max_iterations_ceiling,
+            ConductOptions.max_iterations_ceiling,
+        ),
+        ("--stall-threshold", opts.stall_threshold, ConductOptions.stall_threshold),
+        ("--max-phases", opts.max_phases, None),
+        ("--ci-cmd", opts.ci_cmd, None),
+    ):
+        if value != default:
+            args.extend((flag, str(value)))
+    return shlex.join(args)
+
+
 def _run_phase(
     opts: ConductOptions,
     state: dict,
@@ -1603,9 +1629,7 @@ def _run_phase(
     # worker output is left staged and --resume spawns each worker once.
     test_cmd = _resolve_test_cmd(opts, phase)
     if test_cmd is None and not opts.no_tests:
-        resume = f"/conduct --resume {shlex.quote(str(opts.plan_path))}"
-        if opts.autonomous:
-            resume += " --autonomous"
+        resume = _missing_tests_resume_command(opts)
         blocker = (
             f"Phase {phase.label} has no test command. Choose one way to resume:\n"
             f"- Pass --test-cmd: {resume} --test-cmd '<cmd>'\n"
@@ -2019,13 +2043,13 @@ def conduct(opts: ConductOptions) -> ConductResult:
         # phase before spawning any worker. It is also folded into the
         # no-command handback summary (SKILL.md Step 2b).
         command_advisory = None
-        if not opts.test_cmd_override and not opts.no_tests:
+        if not opts.no_tests:
             missing_slots = [
                 f"{p.label} ({p.title})"
                 for p in phases[len(state.get("completed_phases", [])) :]
                 if not p.test_command
             ]
-            if missing_slots and _repo_default_test_cmd(opts.repo_root) is None:
+            if missing_slots and _resolve_test_cmd(opts) is None:
                 command_advisory = (
                     "Unfinished phases with no test command: "
                     + ", ".join(missing_slots)
