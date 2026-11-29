@@ -13,9 +13,12 @@ _push_val="([^[:space:]\"'\`]|\"[^\"]*\"|'[^']*')+"
 # `-Cdir`, `-C"$dir"`); any other option is a flag or carries its value after
 # "=", so `git --no-pager stash push` is no push.
 _push_opt="-[Cc](${_push_ws})?${_push_val}|--(git-dir|work-tree|namespace|config-env)(=|${_push_ws})${_push_val}|--[A-Za-z][A-Za-z-]*(=${_push_val})?|-[A-Za-z]"
+# The shell removes quotes around a word, so `git "push"` and `git 'push'` run
+# the push subcommand too.
+_push_sub="(push|\"push\"|'push')"
 # The leading boundary keeps "digit push" and "legit push" out; "stash" is not an
 # option, so `git stash push` does not match.
-PUSH_RE="(^|[^A-Za-z0-9_-])git(${_push_ws}(${_push_opt}))*${_push_ws}push"
+PUSH_RE="(^|[^A-Za-z0-9_-])git(${_push_ws}(${_push_opt}))*${_push_ws}${_push_sub}"
 
 # Code spawns git through argv lists: `_git(["push", ...])`, `["git", "push"]`,
 # `["git", "-C", root, "push"]`, `_git(["-C", wt, "push"])`. The list either

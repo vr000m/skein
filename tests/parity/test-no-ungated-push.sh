@@ -13,8 +13,9 @@
 # Tables pin what the two patterns match, on single lines and across joined
 # continuation lines. Mutants run against scratch copies
 # of plugins/ and must each fail naming the mutated file and the rule. Also
-# asserts AGENTS.md / CHANGELOG.md carry the invariant text and that this
-# script is registered in the justfile.
+# asserts AGENTS.md names this guard and that this script is registered in the
+# justfile. The AGENTS.md "push only at a gate" phrase is pinned by
+# tests/plugin/test-claude-md-hygiene.sh.
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
 
@@ -162,6 +163,10 @@ PATTERN_TABLE=(
 	"1|shell|run \`git push\` now"
 	"1|shell|(git push)"
 	"2|shell|git push; git -C wt push"
+	"1|shell|git \"push\" origin topic"
+	"1|shell|git 'push' origin topic"
+	"1|shell|git -C dir \"push\""
+	"0|shell|git \"stash\" push"
 	"0|shell|git stash push -m scratch"
 	"0|shell|git --no-pager stash push"
 	"0|shell|git -C dir stash push"
@@ -211,6 +216,7 @@ JOIN_TABLE=(
 	'1|shell|git -C\ndir push'
 	'1|shell|git -Cdir \\\n--no-pager \\\npush'
 	'2|shell|git push \\\n  && git -C wt \\\n  push'
+	'1|shell|git \\\n  "push" origin'
 	'0|shell|git stash \\\npush'
 	'0|shell|git\nstash push'
 	'0|shell|legit\npush'
@@ -374,6 +380,13 @@ for form in 'git --work-tree /x push origin main' 'git --git-dir="$D" push origi
 	expect_fail "separate or quoted long-option value ($form) in $f" "$d" "$f" pinned-count
 done
 
+for form in 'git "push" origin topic' "git 'push' origin topic"; do
+	d="$(fresh)"
+	f=plugins/skein/skills/review-gauntlet/SKILL.md
+	echo "Then run $form." >>"$d/$f"
+	expect_fail "quoted push subcommand ($form) in an unlisted skill file" "$d" "$f" unlisted-file
+done
+
 d="$(fresh)"
 f=plugins/skein/skills/review-gauntlet/SKILL.md
 echo 'Then run git -C"$dir" push origin topic.' >>"$d/$f"
@@ -414,22 +427,11 @@ else
 	fail "positive control: option-form and argv-form stash pushes must not count as pushes"
 fi
 
-# 4. Invariant text.
+# 4. AGENTS.md names this guard.
 if grep -qF 'tests/parity/test-no-ungated-push.sh' "$ROOT_DIR/AGENTS.md"; then
 	pass "AGENTS.md names the guard path"
 else
 	fail "AGENTS.md must name tests/parity/test-no-ungated-push.sh"
-fi
-if grep -qF 'push only at a gate' "$ROOT_DIR/AGENTS.md"; then
-	pass "AGENTS.md states 'push only at a gate'"
-else
-	fail "AGENTS.md must contain the phrase 'push only at a gate'"
-fi
-# [Unreleased] or the release that ships it, so cutting the release keeps this green.
-if awk '/^## \[0\.13\.0\]/{exit} {print}' "$ROOT_DIR/CHANGELOG.md" | grep -qF -- '--no-tests'; then
-	pass "CHANGELOG.md mentions --no-tests above [0.13.0]"
-else
-	fail "CHANGELOG.md must mention --no-tests in [Unreleased] or the release above [0.13.0]"
 fi
 
 # 5. Registration.

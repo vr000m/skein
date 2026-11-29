@@ -2,8 +2,9 @@
 # test-fanout-no-push.sh — fan-out never pushes before the batched push gate.
 #
 # Owns fan-out POSITION and WORDING, not counts (the per-file push counts belong
-# to tests/parity/test-no-ungated-push.sh). A push is PUSH_RE and the option-2
-# region is option2_region, both from tests/parity/push-lib.sh. Both mirrors:
+# to tests/parity/test-no-ungated-push.sh). A push is PUSH_RE, counted after
+# join_lines joins continuation lines, and the option-2 region is
+# option2_region, all from tests/parity/push-lib.sh. Both mirrors:
 #   - position: the worker prompt has no push outside the "Do NOT run
 #     `git push`" prohibition; Phase 5 has no push; every SKILL.md push sits
 #     inside the option-2 region (its paragraph and the code blocks it
@@ -13,6 +14,7 @@
 #     and 4 push nothing; Phase 6 states the merge path never pushes; the option-2
 #     region says `pushed`; Phase 7 says unmerged `fanout/*` branches stay local.
 # Position mutants run against scratch copies and must each fail naming the rule.
+# Also checks that just ci runs each mirror's whole fan-out pytest directory.
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
 
@@ -47,15 +49,17 @@ section() {
 	' "$1"
 }
 
+# count_pushes -> push occurrences on stdin, after continuation lines are joined
+# so a command split across lines counts where it starts.
 count_pushes() {
-	{ grep -oE "$PUSH_RE" || true; } | wc -l | tr -d ' '
+	{ join_lines | grep -oE "$PUSH_RE" || true; } | wc -l | tr -d ' '
 }
 
 # position_violations DIR -> one "VIOLATION [rule] detail" line per breach in
 # the fan-out skill directory DIR; exit status 1 when any were printed.
 position_violations() {
 	local dir="$1" found=0 stray total opt2
-	stray="$({ grep -vF "$PROHIBITION" "$dir/agent-prompt.md" || true; } | count_pushes)"
+	stray="$({ join_lines <"$dir/agent-prompt.md" | grep -vF "$PROHIBITION" || true; } | count_pushes)"
 	if [[ "$stray" -ne 0 ]]; then
 		echo "VIOLATION [prompt-prohibition] $stray push occurrence(s) in agent-prompt.md outside the prohibition"
 		found=1
@@ -167,7 +171,7 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 	}
 
 	# Same count, wrong place: the base push leaves option 2 for the file end.
-	base_push='git push origin "$base_branch"'
+	base_push='git push origin "refs/heads/$base_branch:refs/heads/$base_branch"'
 	grep -qF "$base_push" "$clean/SKILL.md" || fail "$label: option 2 lacks the base push line $base_push"
 	d="$(fresh)"
 	grep -vF "$base_push" "$d/SKILL.md" >"$d/SKILL.md.new"
@@ -183,6 +187,13 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 		"For every option, first run \`$base_push\`."
 	expect_violation "$label: base push moved below the option-2 code blocks" "$d" option2-region
 
+	# Same count, wrong place, split across lines: only the joined count sees it.
+	d="$(fresh)"
+	grep -vF "$base_push" "$d/SKILL.md" >"$d/SKILL.md.new"
+	mv "$d/SKILL.md.new" "$d/SKILL.md"
+	printf '%s\n' "git \\" '  push origin "$base_branch"' >>"$d/SKILL.md"
+	expect_violation "$label: base push moved to the end of SKILL.md as a continued command" "$d" option2-region
+
 	d="$(fresh)"
 	insert_before "$d/SKILL.md" '^### Phase 6' 'Then run `git'$'\t''push -u origin <branch>`.'
 	expect_violation "$label: tab-separated push in Phase 5" "$d" phase5-push
@@ -190,6 +201,14 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 	d="$(fresh)"
 	echo 'When done, run git -C "my worktree" push origin HEAD.' >>"$d/agent-prompt.md"
 	expect_violation "$label: quoted-path push in the worker prompt" "$d" prompt-prohibition
+
+	d="$(fresh)"
+	printf '%s\n' "When done, run git \\" '  push origin HEAD.' >>"$d/agent-prompt.md"
+	expect_violation "$label: continued push in the worker prompt" "$d" prompt-prohibition
+
+	d="$(fresh)"
+	insert_before "$d/SKILL.md" '^### Phase 6' "$(printf '%s\n' 'git -C "$worktree"'" \\" '  push origin HEAD')"
+	expect_violation "$label: continued push in Phase 5" "$d" phase5-push
 done
 
 # Registration: this script must run under `just ci`.
@@ -198,6 +217,17 @@ if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity
 else
 	fail "tests/parity/test-fanout-no-push.sh is not registered in justfile parity-tests"
 fi
+
+# The option-2 executable tests live in each mirror's fan-out tests/; just ci must
+# collect the whole skill directory so a new test module there runs too.
+pytest_recipe="$(sed -n '/^pytest-tests:/,/^$/p' "$ROOT_DIR/justfile")"
+for tree in plugins/skein/skills/fan-out plugins/skein-codex/skills/fan-out; do
+	if grep -qE "pytest $tree -q\$" <<<"$pytest_recipe"; then
+		pass "justfile pytest-tests runs the $tree directory"
+	else
+		fail "justfile pytest-tests must run pytest on the $tree directory, not a single file"
+	fi
+done
 
 echo "---"
 echo "Passed: $pass_count  Failed: $fail_count"

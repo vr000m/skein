@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test-conduct-skip-prose.sh — pin the conduct handback and test command prose,
-# the dev-plan Validation cmd wording and the README conduct row's harness scope.
+# the dev-plan Validation cmd wording, the README conduct row's harness scope and
+# the CHANGELOG --no-tests entry.
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
 
@@ -163,6 +164,10 @@ check_template pi "$ROOT_DIR/plugins/skein-pi/skills/dev-plan/references/templat
 conduct_row="$(grep -E '^\| conduct \|' "$ROOT_DIR/README.md" || true)"
 has "$conduct_row" 'on Claude and Codex, hands back before spawning when no test command resolves' "README conduct row scopes the handback to Claude and Codex"
 has "$conduct_row" 'Pi has neither flag' "README conduct row says Pi lacks --test-cmd and --no-tests"
+
+# [Unreleased] or the release that ships it, so cutting the release keeps this green.
+unreleased="$(awk '/^## \[0\.13\.0\]/{exit} {print}' "$ROOT_DIR/CHANGELOG.md")"
+has "$unreleased" '--no-tests' "CHANGELOG.md mentions --no-tests above [0.13.0]"
 
 if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-conduct-skip-prose.sh'; then
 	pass "registered in justfile parity-tests"

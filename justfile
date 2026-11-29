@@ -205,10 +205,10 @@ lint: lint-python lint-scripts
 pytest-tests:
     uv run --with pytest pytest plugins/skein/skills/conduct -q
     uv run --with pytest pytest plugins/skein/skills/plan-view -q
-    uv run --with pytest pytest plugins/skein/skills/fan-out/tests/test_cadence.py -q
+    uv run --with pytest pytest plugins/skein/skills/fan-out -q
     uv run --with pytest pytest plugins/skein-codex/skills/conduct -q
     uv run --with pytest pytest plugins/skein-codex/skills/plan-view -q
-    uv run --with pytest pytest plugins/skein-codex/skills/fan-out/tests/test_cadence.py -q
+    uv run --with pytest pytest plugins/skein-codex/skills/fan-out -q
 
 # Pi mirror suites (tests/pi): extension/package guards and the Pi release
 # skill's prose pins, which carry the valid-body predicate inline.
