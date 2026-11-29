@@ -9,6 +9,9 @@
 #   - position: the worker prompt has no push outside the "Do NOT run
 #     `git push`" prohibition; Phase 5 has no push; SKILL.md has no push outside
 #     a prohibition line; every fan-out.sh push sits inside cmd_publish;
+#   - helper scope: every `fan-out.sh publish` mention in the skill directory
+#     sits in the option-2 region, and every `fan-out.sh merge` mention sits in
+#     Phase 6 before that region, so no other step publishes or merges;
 #   - wording: the worker prompt carries the prohibition; the Phase 5 summary
 #     example says `local`, not `pushed`, and Phase 5 states that options 1, 3
 #     and 4 push nothing and runs `fan-out.sh inventory`; Phase 6 states the
@@ -64,6 +67,38 @@ publish_function() {
 	awk '/^cmd_publish\(\) \{/ { on = 1 } on { print } on && /^\}/ { exit }' "$1"
 }
 
+# count_helper SUBCOMMAND -> `fan-out.sh SUBCOMMAND` mentions on stdin, code or
+# prose, after continuation lines are joined.
+count_helper() {
+	{ join_lines | grep -oE "fan-out\.sh\"?[[:blank:]]+$1([^[:alnum:]_-]|\$)" || true; } | wc -l | tr -d ' '
+}
+
+# merge_region FILE -> Phase 6 up to the option-2 region.
+merge_region() {
+	awk '/^### Phase 6/ { on = 1 } on && /^For option 2 \(PRs\)/ { exit } on && /^### / && !/^### Phase 6/ { exit } on { print }' "$1"
+}
+
+# helper_violations DIR -> one "VIOLATION [rule]" line per publish or merge
+# mention outside its single allowed region; exit status 1 when any were printed.
+helper_violations() {
+	local dir="$1" found=0 sub region inside total others
+	for sub in publish merge; do
+		if [[ "$sub" == publish ]]; then
+			region="$(option2_region "$dir/SKILL.md")"
+		else
+			region="$(merge_region "$dir/SKILL.md")"
+		fi
+		inside="$(count_helper "$sub" <<<"$region")"
+		total="$(count_helper "$sub" <"$dir/SKILL.md")"
+		others="$(find "$dir" -type f -name '*.md' ! -path "$dir/SKILL.md" -exec cat {} + | count_helper "$sub")"
+		if [[ "$inside" -lt 1 || "$total" -ne "$inside" || "$others" -ne 0 ]]; then
+			echo "VIOLATION [helper-$sub-scope] $total fan-out.sh $sub mention(s) in SKILL.md, $inside in the allowed region, $others in other skill files"
+			found=1
+		fi
+	done
+	return "$found"
+}
+
 # position_violations DIR -> one "VIOLATION [rule] detail" line per breach in
 # the fan-out skill directory DIR; exit status 1 when any were printed.
 position_violations() {
@@ -88,6 +123,7 @@ position_violations() {
 		echo "VIOLATION [publish-function] $total push occurrence(s) in fan-out.sh, only $opt2 inside cmd_publish"
 		found=1
 	fi
+	helper_violations "$dir" || found=1
 	return "$found"
 }
 
@@ -202,7 +238,7 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 	}
 
 	# Same count, wrong place: a publish push moves out of cmd_publish.
-	task_push_re='^[[:blank:]]*git push --no-follow-tags --recurse-submodules=no -- "\$origin_url" "\$expected_tip_oid:'
+	task_push_re='^[[:blank:]]*git push --no-follow-tags --recurse-submodules=no -- origin "\$expected_tip_oid:'
 	grep -qE "$task_push_re" "$clean/fan-out.sh" || fail "$label: cmd_publish lacks the OID-bound task push"
 	d="$(fresh)"
 	moved="$(grep -E "$task_push_re" "$d/fan-out.sh")"
@@ -246,6 +282,32 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 	d="$(fresh)"
 	insert_before "$d/SKILL.md" '^### Phase 6' "$(printf '%s\n' 'git -C "$worktree"'" \\" '  push origin HEAD')"
 	expect_violation "$label: continued push in Phase 5" "$d" phase5-push
+
+	# Publication or merge through the helper outside its one block.
+	d="$(fresh)"
+	insert_before "$d/SKILL.md" '^### Phase 6' '"$FANOUT/fan-out.sh" publish "$TASK_SLUG" "$EXPECTED_TIP_OID"'
+	expect_violation "$label: helper publish added to Phase 5" "$d" helper-publish-scope
+
+	d="$(fresh)"
+	# shellcheck disable=SC1003  # a literal trailing backslash, not an escaped quote
+	printf '%s\n' '"$FANOUT/fan-out.sh" \' '  publish "$TASK_SLUG" "$EXPECTED_TIP_OID"' >"$d/continued"
+	awk -v f="$d/continued" '!done && /^### Phase 6/ { while ((getline l <f) > 0) print l; print ""; done = 1 } { print }' "$d/SKILL.md" >"$d/SKILL.md.new"
+	mv "$d/SKILL.md.new" "$d/SKILL.md"
+	rm "$d/continued"
+	expect_violation "$label: continued helper publish in Phase 5" "$d" helper-publish-scope
+
+	d="$(fresh)"
+	echo 'Then run `fan-out.sh publish` for your slug.' >>"$d/agent-prompt.md"
+	expect_violation "$label: helper publish added to agent-prompt.md" "$d" helper-publish-scope
+
+	d="$(fresh)"
+	insert_before "$d/SKILL.md" '^### Phase 7' '"$FANOUT/fan-out.sh" merge "$TASK_SLUG" "$EXPECTED_TIP_OID"'
+	expect_violation "$label: helper merge added outside Phase 6" "$d" helper-merge-scope
+
+	d="$(fresh)"
+	awk '{ print } /fan-out\.sh" publish "\$TASK_SLUG"/ { print "\"$FANOUT/fan-out.sh\" merge \"$TASK_SLUG\" \"$EXPECTED_TIP_OID\"" }' "$d/SKILL.md" >"$d/SKILL.md.new"
+	mv "$d/SKILL.md.new" "$d/SKILL.md"
+	expect_violation "$label: helper merge added inside the option-2 block" "$d" helper-merge-scope
 done
 
 # Registration: this script must run under `just ci`.

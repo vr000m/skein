@@ -265,9 +265,12 @@ expect_refused_base() {
 	printf 'ref: refs/heads/main\n' >"$SCRATCH/.git/HEAD"
 	rc="$(printf '%s' "$raw" | head -1)"
 	out="$(printf '%s' "$raw" | tail -n +2)"
-	if [[ "$rc" -ne 0 && "$out" == *"$message"* && ! -e "$SCRATCH/.git/skein-fanout/1-ok-base.rec" &&
-		! -d "$WORKDIR/repo-fanout-1-ok-base" ]] &&
-		! git -C "$SCRATCH" for-each-ref --format='%(refname)' | grep -q -- '-1-ok-base$'; then
+	# Records are keyed by task branch and non-main worktrees carry a base
+	# digest, so match the slug anywhere in the name.
+	if [[ "$rc" -ne 0 && "$out" == *"$message"* ]] &&
+		! compgen -G "$SCRATCH/.git/skein-fanout/*1-ok-base*" >/dev/null &&
+		! compgen -G "$WORKDIR/repo-fanout-1-ok-base*" >/dev/null &&
+		! git -C "$SCRATCH" for-each-ref --format='%(refname)' | grep -q -- '-1-ok-base'; then
 		pass "$label"
 	else
 		fail "$label (rc=$rc out='$out')"

@@ -109,7 +109,7 @@ check_mirror() {
 	slot="$(line_of "$resolve" '`**Test command:**` slot')"
 	npm="$(line_of "$resolve" '`package.json` with a `scripts.test` entry')"
 	pytest="$(line_of "$resolve" '`pyproject.toml` with `[tool.pytest.ini_options]`')"
-	make="$(line_of "$resolve" '`Makefile` with a column-zero `test:` target')"
+	make="$(line_of "$resolve" '`Makefile` with an explicit `test` rule in Make'"'"'s parsed database')"
 	just="$(line_of "$resolve" '→ `just test`')"
 	if [[ -n "$override" && -n "$slot" && -n "$npm" && -n "$pytest" && -n "$make" && -n "$just" &&
 		"$override" -lt "$slot" && "$slot" -lt "$npm" && "$npm" -lt "$pytest" &&

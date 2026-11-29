@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# test-fanout-record-parity.sh — the fan-out run-record contract is one contract.
+#
+# Both fan-out.sh mirrors read and write the same record directory
+# (<git-common-dir>/skein-fanout), so a record written by one mirror must parse
+# in the other, including across a plugin update between setup and publish.
+# Every function that derives the record key, writes, reads or walks records
+# (and the slug regex they share) must therefore be byte-identical in the two
+# copies. Functions are extracted by name; a missing function fails. A mutant
+# changing one character in one copy must fail naming the function.
+#
+# Exit codes: 0 all assertions pass, 1 any assertion fails.
+
+# shellcheck disable=SC2016  # single-quoted literal shell text, not expansions
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+CLAUDE_SH="$ROOT_DIR/plugins/skein/skills/fan-out/fan-out.sh"
+CODEX_SH="$ROOT_DIR/plugins/skein-codex/skills/fan-out/fan-out.sh"
+pass_count=0
+fail_count=0
+
+pass() {
+	echo "PASS: $1"
+	pass_count=$((pass_count + 1))
+}
+
+fail() {
+	echo "FAIL: $1"
+	fail_count=$((fail_count + 1))
+}
+
+RECORD_FUNCTIONS=(
+	slugify
+	fanout_base_is_valid
+	fanout_base_digest
+	fanout_branch_for
+	fanout_path_for
+	fanout_records_dir
+	fanout_write_record
+	fanout_read_record
+	cmd_inventory
+	fanout_validate_task
+	fanout_cleanup_branches
+	cmd_setup
+)
+
+# extract FILE NAME -> the function NAME from its column-zero header to the
+# first column-zero closing brace or parenthesis; empty when absent.
+extract() {
+	awk -v name="$2" '
+		!on && index($0, name "() ") == 1 { on = 1; close_char = substr($0, length($0), 1) == "(" ? ")" : "}" }
+		on { print }
+		on && $0 == close_char { exit }
+	' "$1"
+}
+
+# record_violations A B -> one "VIOLATION [name]" line per differing or missing
+# record function; exit status 1 when any were printed.
+record_violations() {
+	local a="$1" b="$2" found=0 name body_a body_b
+	for name in "${RECORD_FUNCTIONS[@]}"; do
+		body_a="$(extract "$a" "$name")"
+		body_b="$(extract "$b" "$name")"
+		if [[ -z "$body_a" || -z "$body_b" ]]; then
+			echo "VIOLATION [$name] missing from a fan-out.sh copy"
+			found=1
+		elif [[ "$body_a" != "$body_b" ]]; then
+			echo "VIOLATION [$name] differs between the fan-out.sh copies"
+			found=1
+		fi
+	done
+	local re_a re_b
+	re_a="$(grep -E '^FANOUT_TASK_SLUG_RE=' "$a" || true)"
+	re_b="$(grep -E '^FANOUT_TASK_SLUG_RE=' "$b" || true)"
+	if [[ -z "$re_a" || "$re_a" != "$re_b" ]]; then
+		echo "VIOLATION [FANOUT_TASK_SLUG_RE] differs or is missing"
+		found=1
+	fi
+	return "$found"
+}
+
+if out="$(record_violations "$CLAUDE_SH" "$CODEX_SH")"; then
+	pass "record functions are byte-identical in both fan-out.sh copies"
+else
+	fail "record functions drifted:"
+	echo "$out"
+fi
+
+if grep -qF "printf 'v=1\\n" <<<"$(extract "$CLAUDE_SH" fanout_write_record)" &&
+	grep -qF '[[ "$line" != v=1 ]]' <<<"$(extract "$CLAUDE_SH" fanout_read_record)"; then
+	pass "the writer emits v=1 and the reader requires it"
+else
+	fail "fanout_write_record must emit v=1 and fanout_read_record must require it"
+fi
+
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
+
+# expect_violation LABEL FILE RULE -> comparing FILE with the Codex copy must
+# fail naming RULE.
+expect_violation() {
+	local label="$1" file="$2" rule="$3" out
+	if out="$(record_violations "$file" "$CODEX_SH")"; then
+		fail "mutant ($label): parity check passed but should fail"
+	elif grep -qF "[$rule]" <<<"$out"; then
+		pass "mutant ($label): fails naming [$rule]"
+	else
+		fail "mutant ($label): failed without naming [$rule]: $out"
+	fi
+}
+
+mutant="$SCRATCH/fan-out.sh"
+sed 's/^\tprintf '"'"'v=1\\n/\tprintf '"'"'v=2\\n/' "$CLAUDE_SH" >"$mutant"
+expect_violation "writer version line changed in one copy" "$mutant" fanout_write_record
+
+sed 's/\[\[ "\$line" != v=1 \]\]/[[ "$line" != v=2 ]]/' "$CLAUDE_SH" >"$mutant"
+expect_violation "reader version check changed in one copy" "$mutant" fanout_read_record
+
+sed 's|printf '"'"'%s/skein-fanout'"'"' "\$common"|printf '"'"'%s/skein-fanoux'"'"' "$common"|' "$CLAUDE_SH" >"$mutant"
+expect_violation "record directory renamed in one copy" "$mutant" fanout_records_dir
+
+sed 's|printf '"'"'fanout/%s-%s%s'"'"'|printf '"'"'fanout/%s_%s%s'"'"'|' "$CLAUDE_SH" >"$mutant"
+expect_violation "record key derivation changed in one copy" "$mutant" fanout_branch_for
+
+awk '/^fanout_read_record\(\) \{/ { on = 1 } on && /^}/ { on = 0 } !on || !/^\t\[\[ "\$raw" == \*\$/ { print }' "$CLAUDE_SH" >"$mutant"
+expect_violation "reader line dropped in one copy" "$mutant" fanout_read_record
+
+# Registration: this script must run under `just ci`.
+if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-fanout-record-parity.sh'; then
+	pass "registered in justfile parity-tests"
+else
+	fail "tests/parity/test-fanout-record-parity.sh is not registered in justfile parity-tests"
+fi
+
+echo "---"
+echo "Passed: $pass_count  Failed: $fail_count"
+[[ "$fail_count" -eq 0 ]]
