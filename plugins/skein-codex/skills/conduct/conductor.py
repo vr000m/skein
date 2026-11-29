@@ -35,7 +35,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -757,7 +757,7 @@ def _resume_required_result(opts: ConductOptions, state: dict) -> ConductResult:
         status="awaiting_user",
         state=state,
         summary=summary,
-        next_command=f"Run: /conduct --resume {opts.plan_path}",
+        next_command=f"Run: {_resume_command(opts)}",
         diagnostic=f"Run: /conduct --abort-run {opts.plan_path}",
     )
 
@@ -891,7 +891,7 @@ def _consume_ci_parity_result(
         status="ci_failed",
         state=state,
         summary=blocker,
-        next_command=f"Run: /conduct --resume {opts.plan_path}",
+        next_command=f"Run: {_resume_command(opts)}",
         diagnostic=(ci_parity_report.get("last_2000_bytes_of_output") or "")[-2000:],
     )
     if opts.on_handback:
@@ -1154,7 +1154,7 @@ def _preflight_ci_parity_resume(
             status="blocked",
             state=state,
             summary=blocker,
-            next_command=f"Run: /conduct --resume --skip-ci-parity {opts.plan_path}",
+            next_command=f"Run: {_resume_command(replace(opts, skip_ci_parity=True))}",
         )
         if opts.on_handback:
             opts.on_handback(state)
@@ -1342,16 +1342,19 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
       2. ``pyproject.toml`` with ``[tool.pytest.ini_options]`` → ``uvx pytest``.
       3. ``Makefile`` with a ``test:`` target → ``make test``.
       4. ``justfile`` or ``Justfile`` with a callable ``test`` recipe and ``just``
-         on PATH → ``just test``.
+         on PATH → ``just test`` from the repository root.
     """
-    pkg = repo_root / "package.json"
-    if pkg.exists():
-        try:
-            text = pkg.read_text()
-        except OSError:
-            text = ""
-        if '"scripts"' in text and '"test"' in text:
-            return "npm test"
+    try:
+        package = json.loads((repo_root / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        package = None
+    scripts = package.get("scripts") if isinstance(package, dict) else None
+    if (
+        isinstance(scripts, dict)
+        and isinstance(scripts.get("test"), str)
+        and scripts["test"]
+    ):
+        return "npm test"
 
     pyproject = repo_root / "pyproject.toml"
     if pyproject.exists():
@@ -1373,7 +1376,7 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
                 return "make test"
 
     if justfile_has_recipe(repo_root, "test"):
-        return "just test"
+        return f"cd {shlex.quote(str(repo_root.resolve()))} && just test"
     return None
 
 
@@ -1444,10 +1447,11 @@ def _worker_blocker_result(
     return None
 
 
-def _missing_tests_resume_command(opts: ConductOptions) -> str:
+def _resume_command(opts: ConductOptions) -> str:
     args = ["/conduct", "--resume", str(opts.plan_path)]
     for flag, enabled in (
         ("--autonomous", opts.autonomous),
+        ("--no-tests", opts.no_tests),
         ("--no-progress-detection", opts.no_progress_detection),
         ("--run-ci-parity", opts.run_ci_parity),
         ("--skip-ci-parity", opts.skip_ci_parity),
@@ -1455,6 +1459,7 @@ def _missing_tests_resume_command(opts: ConductOptions) -> str:
         if enabled:
             args.append(flag)
     for flag, value, default in (
+        ("--test-cmd", opts.test_cmd_override or None, None),
         ("--test-timeout", opts.test_timeout, ConductOptions.test_timeout),
         ("--max-iterations", opts.max_iterations, ConductOptions.max_iterations),
         (
@@ -1489,7 +1494,7 @@ def _run_phase(
     state["phase_index"] = len(state.get("completed_phases") or [])
     test_cmd = _resolve_test_cmd(opts, phase)
     if test_cmd is None and not opts.no_tests:
-        resume = _missing_tests_resume_command(opts)
+        resume = _resume_command(opts)
         blocker = (
             f"Phase {phase.label} has no test command. Choose one way to resume:\n"
             f"- Pass --test-cmd: {resume} --test-cmd '<cmd>'\n"
@@ -1750,7 +1755,7 @@ def _commit_phase(
                     status="awaiting_user",
                     state=state,
                     summary=state["blocker"],
-                    next_command=f"Run: /conduct --resume {opts.plan_path}",
+                    next_command=f"Run: {_resume_command(opts)}",
                     diagnostic=_diagnostic_tail(
                         "Modified tracked files after failed commit:\n"
                         + "\n".join(modified_paths)
@@ -1823,12 +1828,11 @@ def _handback(
     )
     state["last_summary"] = summary
     _persist_state(opts, state)
-    next_cmd = f"Run: /conduct --resume {opts.plan_path}"
     result = ConductResult(
         status="awaiting_user",
         state=state,
         summary=summary,
-        next_command=next_cmd,
+        next_command=f"Run: {_resume_command(opts)}",
     )
     if opts.on_handback:
         opts.on_handback(state)

@@ -74,7 +74,7 @@ conduct --autonomous <plan-path>
 | `--pause-phase` | `git stash push -u -m "conduct-pause-phase-<N>"`, record the created stash in state, mark phase as user-paused, exit. `--resume` restores that recorded stash before continuing. |
 | `--abort-run` | Delete the state file for this plan once the state lock is free. If another `/conduct` run is active, exit non-destructively and tell the user to retry. No git ops, no stash. |
 | `--test-cmd CMD` | Override the phase's `Test command:` slot and any repo default. |
-| `--no-tests` | Allow a phase to proceed when no test command resolves. A resolved command still runs. Pass this flag again on resume if needed. |
+| `--no-tests` | Allow a phase to proceed when no test command resolves. A resolved command still runs. |
 | `--test-timeout SECS` | Wall-clock cap on the test-runner subprocess. Default 300. |
 | `--max-iterations N` | Legacy fix-loop cap. Default 3. Preserves pre-autonomous behaviour. |
 | `--max-iterations-ceiling N` | Progress-runway hard cap. Default 8. Blocks with `max_iterations_ceiling exceeded`. |
@@ -178,10 +178,10 @@ Resolve once per phase before spawning either worker. Use the first match:
 1. Use the `--test-cmd CMD` override if supplied.
 2. Use the phase's `**Test command:**` slot if present.
 3. Probe repo defaults in this order:
-   - `package.json` with a `scripts.test` entry → `npm test`.
+   - `package.json` with a `scripts.test` entry → `npm test`. Parse JSON and require a nonempty string in the top-level `scripts` object.
    - `pyproject.toml` with `[tool.pytest.ini_options]` → `uvx pytest`.
    - `Makefile` with a column-zero `test:` target → `make test`.
-   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. The recipe must appear under `recipes.test`. Each entry in its `parameters` must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe.
+   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. The recipe must appear under `recipes.test` and have no `confirm` attribute. Each entry in its `parameters` must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe. Resolve the command as `cd <shell-quoted-absolute-repo-root> && just test` so it runs the recipe that was inspected.
 
 If no test command resolves and `--no-tests` is unset, hand back before spawning any worker, including in autonomous mode. Set `state.status = "awaiting_user"` and persist this blocker with the phase label and concrete plan path substituted:
 
@@ -192,7 +192,7 @@ Phase <label> has no test command. Choose one way to resume:
 - Explicitly skip tests: /conduct --resume <plan-path> --no-tests
 ```
 
-Insert the invocation's run options after the quoted plan path in all three commands: `--autonomous`, `--max-phases`, `--test-timeout`, `--max-iterations`, `--max-iterations-ceiling`, `--stall-threshold`, `--no-progress-detection`, `--run-ci-parity`, `--ci-cmd` and `--skip-ci-parity` as applicable. Quote each argument so copying the command preserves the plan path and option values. The handback precedes any `**Validation cmd:**`. When `--no-tests` is set and no command resolves, mark tests `skipped`. After the worker reports, go directly to Step 5b if validation is declared or Step 7 otherwise. Keep the resolution in memory for the phase, including hook retries. Every `--resume` resolves again.
+Use the resume command from Step 9 in all three commands. The handback precedes any `**Validation cmd:**`. When `--no-tests` is set and no command resolves, mark tests `skipped`. After the worker reports, go directly to Step 5b if validation is declared or Step 7 otherwise. Keep the resolution in memory for the phase, including hook retries. Every `--resume` resolves again.
 
 ### Step 3 — Fill and spawn subagent prompts
 
@@ -276,6 +276,8 @@ Pre-commit hook scope: `scripts/check-prompt-parity.sh` is invoked from `justfil
 
 Step 9 has two branches: the ordinary success transition and hard-stop handback. The ordinary branch is mode-aware; hard-stops hand back regardless of `--autonomous`.
 
+Build every suggested resume command with `/conduct`, `--resume`, the plan path and the invocation's non-default run options from the CLI table. Shell-quote the plan path and option values. Include `--no-tests`, `--test-cmd` and `--autonomous` when supplied. Apply the same rule for existing state, hook edits outside the staged set and CI-parity handbacks. For the missing CI result handback, add `--skip-ci-parity` once. For the missing test command handback, append the suggested action flag from Step 2b when applicable.
+
 #### Step 9a — Successful Phase Boundary
 
 After a phase completes:
@@ -311,10 +313,7 @@ On any hard-stop:
    - Iterations used
    - Mid-phase reviewer findings if any
    - Any warnings or blockers
-2. For a missing test command, print the three resume commands from Step 2b. For other hard-stops, print the literal next command on its own line:
-   ```
-   Run: /conduct --resume <plan-path>
-   ```
+2. For a missing test command, print the three resume commands from Step 2b. For other hard-stops, print the resume command on its own line with the `Run: ` prefix.
 3. Set `state.status = "awaiting_user"` or the terminal hard-stop status (`blocked` / `schema_error`), persist, release lock, exit the skill.
 
 No keyword heuristic watches for "proceed" — the user copies the printed command when ready.

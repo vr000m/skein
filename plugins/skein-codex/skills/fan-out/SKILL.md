@@ -304,17 +304,17 @@ git merge --no-ff <task-branch> -m "Merge fan-out task: <name>"
 4. Check resource lifecycle — every open/connect/init should have a corresponding close/cleanup.
 5. Run the full test suite once more after all merges. Individual agents tested in isolation; this run catches integration failures.
 
-For option 2 (PRs): choosing option 2 authorizes these pushes; nothing else in fan-out pushes. Push the base branch once. The base is pushed because `gh pr create --base` needs it on the remote and a stale remote base inflates each PR diff (pushing an already-current base is a no-op). If the base push fails, report the failure and stop option 2.
+For option 2 (PRs): choosing option 2 authorizes these pushes; nothing else in fan-out pushes. Set `base_branch` to the resolved base. Bind shell variables in these blocks via the subprocess environment or as individually shell-quoted arguments. Push the base branch once. The base is pushed because `gh pr create --base` needs it on the remote and a stale remote base inflates each PR diff (pushing an already-current base is a no-op). If the base push fails, report the failure and stop option 2.
 ```bash
-git push -u origin <base-branch> || exit $?
+git push origin "$base_branch" || exit $?
 ```
 
-After the base push succeeds, run this block for each successful task. Report a branch as `pushed` only after its own push succeeds. Report any task push or PR creation failure.
+After the base push succeeds, run this block for each successful task. Set `task_branch` and `worktree` from Phase 5 and `task_name` from the plan. Pass the worktree's `.fan-out-result.md` by filename. Report a branch as `pushed` only after its own push succeeds. Report any task push or PR creation failure.
 ```bash
-git -C <worktree> push -u origin <task-branch> &&
-gh pr create --base <base-branch> --head <task-branch> \
-  --title "Fan-out: <task-name>" \
-  --body "<summary from .fan-out-result.md>"
+git -C "$worktree" push -u origin "$task_branch" &&
+gh pr create --base "$base_branch" --head "$task_branch" \
+  --title "Fan-out: $task_name" \
+  --body-file "$worktree/.fan-out-result.md"
 ```
 
 ### Review Gauntlet Auto-Chain

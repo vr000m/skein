@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import textwrap
 import time
@@ -315,6 +316,8 @@ def test_detect_ci_entrypoint_ignores_indented_targets(tmp_path: Path) -> None:
         ("ci := 'value'", False),
         ("text := '''\nci:\n'''\nother:", False),
         ("[windows]\nci:\nother:", False),
+        ("[confirm]\nci:", False),
+        ('[confirm("Run the checks?")]\nci *args:', False),
         ('ci \\\n  profile="quick":', True),
         ("ci:\ninvalid !", False),
     ],
@@ -533,6 +536,14 @@ def test_ci_parity_pass_fail_and_no_entrypoint_blocks(repo, tmp_path: Path) -> N
     )
     assert failed_result.status == "ci_failed"
     assert failed_result.state["ci_parity_result"]["status"] == "failed"
+    assert shlex.split(failed_result.next_command.removeprefix("Run: ")) == [
+        "/conduct",
+        "--resume",
+        str(failed_plan),
+        "--autonomous",
+        "--ci-cmd",
+        "echo ci",
+    ]
 
     recovered = conduct(
         ConductOptions(
@@ -783,10 +794,20 @@ def test_ci_parity_absent_result_file_missing_counter_blocks_after_three(repo) -
 
     assert _resume_ci(repo, plan).state["ci_parity_missing_resume_count"] == 1
     assert _resume_ci(repo, plan).state["ci_parity_missing_resume_count"] == 2
-    result = _resume_ci(repo, plan)
+    result = _resume_ci(repo, plan, autonomous=True, no_tests=True)
 
     assert result.status == "blocked"
     assert "3 resume attempts" in (result.state.get("blocker") or "")
+    assert shlex.split(result.next_command.removeprefix("Run: ")) == [
+        "/conduct",
+        "--resume",
+        str(plan),
+        "--autonomous",
+        "--no-tests",
+        "--skip-ci-parity",
+        "--ci-cmd",
+        "echo ci",
+    ]
 
 
 def test_ci_parity_missing_counter_resets_on_consume(repo) -> None:

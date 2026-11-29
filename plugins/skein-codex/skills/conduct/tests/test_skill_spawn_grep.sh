@@ -35,6 +35,13 @@ while IFS= read -r -d '' file; do
         if [[ "$line_content" =~ Run:[[:space:]]*/((deep-review)|(fan-out)|(review-plan)|(conduct)) ]]; then
             continue
         fi
+        case "$line_content" in
+            "- Pass --test-cmd: /conduct --resume <plan-path> --test-cmd '<cmd>'" | \
+            '- Add a **Test command:** slot, then resume: /conduct --resume <plan-path>' | \
+            '- Explicitly skip tests: /conduct --resume <plan-path> --no-tests')
+                continue
+                ;;
+        esac
 
         # Allow if line also contains a negation indicator.
         if [[ "$line_content" =~ [^A-Za-z](not|never|NOT|Not)[^A-Za-z] ]]; then

@@ -8,22 +8,40 @@ from pathlib import Path
 import pytest
 
 SKILL = Path(__file__).resolve().parents[1]
+PUSH_LIB = SKILL.parents[3] / "tests/parity/push-lib.sh"
 TASK_BRANCH = "fanout/main-1-task"
+
+
+def option_two_commands(skill):
+    option = subprocess.run(
+        ["bash", "-c", 'source "$1" && option2_region "$2"', "bash", PUSH_LIB, skill],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return "\n".join(re.findall(r"```bash\n(.*?)\n```", option, re.DOTALL))
+
+
+def test_option_two_commands_exclude_unrelated_blocks_before_next_heading(tmp_path):
+    skill = tmp_path / "SKILL.md"
+    skill.write_text(
+        "For option 2 (PRs): do these two steps.\n"
+        "```bash\nfirst\n```\n\n"
+        "Then do the second step.\n"
+        "```bash\nsecond\n```\n\n"
+        "This paragraph ends the option.\n\n"
+        "An unrelated example follows.\n"
+        "```bash\noutside\n```\n"
+        "### Next heading\n"
+    )
+    assert option_two_commands(skill) == "first\nsecond"
 
 
 @pytest.mark.parametrize(
     ("base_ok", "task_ok", "pr_ok"), itertools.product((False, True), repeat=3)
 )
 def test_option_two_publication_requires_each_previous_step(base_ok, task_ok, pr_ok):
-    prose = (SKILL / "SKILL.md").read_text()
-    option = prose.split("For option 2 (PRs):", 1)[1].split("\n### ", 1)[0]
-    commands = "\n".join(re.findall(r"```bash\n(.*?)\n```", option, re.DOTALL))
-    for placeholder, value in (
-        ("<worktree>", "worktree"),
-        ("<task-branch>", "task"),
-        ("<base-branch>", "base"),
-    ):
-        commands = commands.replace(placeholder, value)
+    commands = option_two_commands(SKILL / "SKILL.md")
     stubs = """
 git() {
     if [[ "$1" == "-C" ]]; then
@@ -31,6 +49,7 @@ git() {
         return "$TASK_STATUS"
     fi
     echo base
+    printf '<%s>\\n' "$@" >&2
     return "$BASE_STATUS"
 }
 gh() {
@@ -42,6 +61,10 @@ gh() {
         ["bash", "-c", stubs + commands],
         env={
             **os.environ,
+            "base_branch": "base",
+            "task_branch": "task",
+            "worktree": "worktree",
+            "task_name": "Task",
             "BASE_STATUS": "0" if base_ok else "11",
             "TASK_STATUS": "0" if task_ok else "12",
             "PR_STATUS": "0" if pr_ok else "13",
@@ -50,6 +73,7 @@ gh() {
         text=True,
         check=False,
     )
+    assert result.stderr.splitlines() == ["<push>", "<origin>", "<base>"]
     assert result.stdout.splitlines() == [
         "base",
         *(["task"] if base_ok else []),
@@ -63,6 +87,43 @@ gh() {
         ),
         0,
     )
+
+
+def test_option_two_pr_passes_title_and_report_path_as_single_arguments(tmp_path):
+    worktree = tmp_path / "task with spaces"
+    worktree.mkdir()
+    report = worktree / ".fan-out-result.md"
+    report.write_text("Worker report with `backticks` and $literal text\n")
+    title = "Task with 'quotes', `backticks` and $literal text"
+    stubs = """
+git() { return 0; }
+gh() { printf '%s\\0' "$@"; }
+"""
+    result = subprocess.run(
+        ["bash", "-c", stubs + option_two_commands(SKILL / "SKILL.md")],
+        env={
+            **os.environ,
+            "base_branch": "base",
+            "task_branch": "task",
+            "worktree": str(worktree),
+            "task_name": title,
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.removesuffix("\0").split("\0") == [
+        "pr",
+        "create",
+        "--base",
+        "base",
+        "--head",
+        "task",
+        "--title",
+        f"Fan-out: {title}",
+        "--body-file",
+        str(report),
+    ]
 
 
 def git(repo, *args):
