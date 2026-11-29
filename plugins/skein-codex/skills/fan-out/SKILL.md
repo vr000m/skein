@@ -46,7 +46,7 @@ and `/conduct` retains its own implementer/test-writer topology.
 
 Before fanning out:
 1. A dev-plan must exist (created via `/dev-plan`)
-2. You must be on a feature branch (not main/master)
+2. Run from the root of the feature branch's checkout, including a linked worktree.
 3. The working tree must be clean (no uncommitted changes)
 4. The plan should have an "Implementation Checklist" with phases/tasks
 
@@ -258,7 +258,7 @@ Also check each worktree for `.fan-out-result.md` to see if agents wrote their s
 
 When all agents have finished (no PIDs running):
 
-From the main checkout root, run:
+From the base branch's checkout root, run:
 
 ```bash
 "$SKILL_DIR/fan-out.sh" inventory
@@ -273,7 +273,7 @@ to approve option 2.
 
 1. Read each selected task's `.fan-out-result.md` if it is a regular file and
    neither the worktree nor the report is a symlink.
-2. Check for commits from the main checkout using the inventory's base ref and tip OID.
+2. Check for commits from the base checkout using the inventory's base ref and tip OID.
 3. Present summary:
 
 ```
@@ -293,13 +293,14 @@ Options 1, 3 and 4 push nothing; branches stay local until the caller's single b
 
 ### Phase 6: Merge (on `/fan-out merge` or user choosing option 1)
 
-From the main checkout root, merge each selected successful task in order using
+From the base branch's checkout root, merge each selected successful task in order using
 its slug and full tip OID from Phase 5 inventory.
 ```bash
 "$SKILL_DIR/fan-out.sh" merge "$TASK_SLUG" "$EXPECTED_TIP_OID"
 ```
 - Run tests after each merge if a test command is known
-- Stop and report if the helper refuses a moved tip or aborts a conflicting merge
+- The helper creates a merge commit with the approved tip, including when a fast-forward is possible.
+- Stop and report if the helper cannot verify a completed merge.
 - Never squash (per global `AGENTS.md` preferences)
 - The merge path never pushes; the branches stay local and the single batched push is the caller's gate.
 
@@ -311,7 +312,7 @@ its slug and full tip OID from Phase 5 inventory.
 5. Run the full test suite once more after all merges. Individual agents tested in isolation; this run catches integration failures.
 
 For option 2 (PRs): choosing option 2 authorizes publication of the successful tasks and exact tip OIDs shown in the Phase 5 summary. Branches are reported as `pushed` after both pushes and PR creation succeed.
-From the main checkout root, run `fan-out.sh publish` once per approved inventory
+From the base branch's checkout root, run `fan-out.sh publish` once per approved inventory
 row, in order. Supply the slug and full OID from that row as arguments.
 ```bash
 "$SKILL_DIR/fan-out.sh" publish "$TASK_SLUG" "$EXPECTED_TIP_OID"
@@ -320,7 +321,8 @@ row, in order. Supply the slug and full OID from that row as arguments.
 Each call gets the title and worktree from the setup record and publishes through
 the named origin remote with the PR repository pinned to its resolved push URL.
 Stop and report the first failure. A retry of an approved row leaves matching remote
-refs as-is and returns `already-published` if its open PR exists in the pinned repo.
+refs as-is and returns `already-published` if its open PR targets the approved base in the pinned repo.
+An open PR into another base does not qualify. The helper attempts creation into the approved base and reports any failure.
 If a tip moved, refresh inventory and get approval for the new tip before retrying.
 
 ### Review Gauntlet Auto-Chain
@@ -341,7 +343,7 @@ If `review-gauntlet` applies fixes, it lands them as one or more commits on the 
 
 ### Phase 7: Cleanup (on `/fan-out cleanup`)
 
-Run with the fan-out base branch checked out in the original repository:
+Run from the checkout where fan-out was started:
 ```bash
 "${SKILL_DIR}/fan-out.sh" cleanup .fan-out-state.json
 ```
@@ -350,11 +352,12 @@ Git's worktree listing identifies fan-out siblings attached to branches under
 `fanout/`. Cleanup removes those worktrees and reports any state-file paths that
 Git does not attribute to fan-out. It also checks versioned run records for task
 branches whose worktrees were removed earlier. It deletes a branch and its record
-after verifying its tip is merged into the checked-out base and the branch is
+after verifying its tip is merged into the base ref named in its record and the branch is
 free of worktrees. Any unmerged `fanout/*` branches stay local regardless of their
-configured upstream. Cleanup drops valid records whose branch is missing and removes
-`.fan-out-state.json`. If the state file is already gone, run the helper as
-`fan-out.sh cleanup` from the main checkout root to revisit the records.
+configured upstream. Branches with a missing base or invalid or absent record also stay local.
+Cleanup lists refused records with commands for manual removal. It drops valid records
+whose branch is missing and removes `.fan-out-state.json`. If the state file is already
+gone, run `fan-out.sh cleanup` from a checkout root to revisit the shared records.
 
 ### Viewing Logs (on `/fan-out logs N`)
 

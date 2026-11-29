@@ -139,14 +139,34 @@ if tool == "gh":
         pr_store = Path(os.environ["PR_STORE"])
         prs = json.loads(pr_store.read_text()) if pr_store.exists() else []
         pr = [args[args.index(flag) + 1] for flag in ("--repo", "--head")]
+        base = args[args.index("--base") + 1] if "--base" in args else None
+        matches = [
+            row for row in prs
+            if row[:2] == pr and (base is None or base == row[2]) and row[3] == "open"
+        ]
         if step == "PR lookup":
-            print(os.environ.get("PR_LOOKUP_OUTPUT", json.dumps(pr in prs)))
-        elif pr in prs:
+            print(os.environ.get("PR_LOOKUP_OUTPUT", json.dumps(any(not row[4] for row in matches))))
+        elif any(not row[4] for row in matches):
             sys.exit("PR already open")
         else:
-            pr_store.write_text(json.dumps([*prs, pr]))
+            pr_store.write_text(json.dumps([*prs, [*pr, base, "open", False]]))
     sys.exit(0)
 git = os.environ["REAL_GIT"]
+if command[:1] == ["merge"] and command[1:] != ["--abort"]:
+    outcome = os.environ.get("MERGE_OUTCOME")
+    if outcome == "pending":
+        os.execv(git, [git, "merge", "--no-ff", "--no-commit", "--", args[-1]])
+    if outcome == "pending-after-commit":
+        subprocess.run([git, *args], check=True)
+        marker = subprocess.check_output(
+            [git, "rev-parse", "--git-path", "MERGE_HEAD"], text=True
+        ).strip()
+        Path(marker).write_text(args[-1] + "\n")
+        sys.exit(0)
+    if outcome == "squashed":
+        os.execv(git, [git, "merge", "--quiet", "--squash", "--", args[-1]])
+    if outcome == "unrelated":
+        os.execv(git, [git, "commit", "--allow-empty", "-qm", "unrelated commit"])
 if command[:1] == ["merge"] and os.environ.get("ADVANCE_MERGE_REF"):
     subprocess.run(
         [git, "update-ref", os.environ["ADVANCE_MERGE_REF"], os.environ["NEW_TIP"]],
@@ -260,7 +280,7 @@ def test_publish_uses_main_checkout_and_pinned_argv(repo, publication, trace):
     ]
     assert logged_args["base push"] == [*push_flags, "refs/heads/main:refs/heads/main"]
     assert logged_args["task push"] == [*push_flags, f"{tip}:refs/heads/{branch}"]
-    assert logged_args["PR lookup"][:8] == [
+    assert logged_args["PR lookup"][:10] == [
         "pr",
         "list",
         "--repo",
@@ -269,6 +289,8 @@ def test_publish_uses_main_checkout_and_pinned_argv(repo, publication, trace):
         branch,
         "--state",
         "open",
+        "--base",
+        "main",
     ]
     assert logged_args["PR creation"] == [
         "pr",
@@ -291,6 +313,61 @@ def test_publish_uses_main_checkout_and_pinned_argv(repo, publication, trace):
         f"branch.{branch}.description preserved"
     )
     assert result.stdout == f"{branch}\tpushed\n"
+
+
+@pytest.mark.parametrize(
+    "existing",
+    ["none", "matching", "other-base", "other-repo", "other-head", "closed", "fork"],
+)
+def test_publish_idempotency_requires_matching_open_pr(
+    repo, publication, trace, existing
+):
+    _, _, slug, branch, tip = publication
+    env, calls = trace
+    row = ["example.invalid/owner/project", branch, "main", "open", False]
+    if existing == "other-base":
+        row[2] = "integration"
+    elif existing == "other-repo":
+        row[0] = "example.invalid/owner/other"
+    elif existing == "other-head":
+        row[1] = "fanout/other"
+    elif existing == "closed":
+        row[3] = "closed"
+    elif existing == "fork":
+        row[4] = True
+    store = Path(env["PR_STORE"])
+    store.write_text(json.dumps([] if existing == "none" else [row]))
+
+    result = fanout(repo, "publish", slug, tip, env=env)
+    matched = existing == "matching"
+    assert result.stdout == f"{branch}\t" + (
+        "already-published\n" if matched else "pushed\n"
+    )
+    assert any(step == "PR creation" for step, *_ in calls()) is (not matched)
+    assert json.loads(store.read_text())[-1] == [
+        "example.invalid/owner/project",
+        branch,
+        "main",
+        "open",
+        False,
+    ]
+
+
+def test_publish_reports_creation_failure_for_approved_base(repo, publication, trace):
+    _, _, slug, branch, tip = publication
+    env, calls = trace
+    Path(env["PR_STORE"]).write_text(
+        json.dumps(
+            [["example.invalid/owner/project", branch, "integration", "open", False]]
+        )
+    )
+    result = fanout(
+        repo, "publish", slug, tip, env={**env, "FAIL_STEP": "PR creation"}, check=False
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert f"PR creation failed for {branch} into main" in result.stderr
+    assert calls()[-1][0] == "PR creation"
 
 
 def test_publish_does_not_read_worker_git_metadata(repo, publication, trace):
@@ -368,7 +445,7 @@ def test_publish_aborts_at_first_failed_step(repo, publication, trace, failure):
         ("empty-origin-repo", "empty or invalid origin repository"),
         ("empty-slug", "requires <slug>"),
         ("empty-oid", "requires <slug>"),
-        ("from-worker", "main checkout root"),
+        ("from-worker", "missing or invalid run record"),
     ],
 )
 def test_publish_rejects_unapproved_inputs(repo, publication, trace, case, message):
@@ -437,6 +514,55 @@ def test_invalid_run_record_is_skipped(repo, publication, key, value):
     result = fanout(repo, "publish", slug, tip, check=False)
     assert result.returncode == 1
     assert "missing or invalid run record" in result.stderr
+    original = path.read_bytes()
+    cleanup = fanout(repo, "cleanup")
+    assert "remove manually with: rm -f -- " in cleanup.stderr
+    assert path.read_bytes() == original
+    assert git(repo, "rev-parse", f"refs/heads/fanout/main-{slug}") == tip
+
+
+def test_cleanup_reports_exact_commands_for_each_refused_path(repo, tmp_path):
+    worktree = Path(setup(repo).stdout.strip())
+    git(repo, "worktree", "remove", str(worktree))
+    record = record_file(repo)
+    original = record.read_bytes()
+    target = tmp_path / "target"
+    target.write_bytes(original)
+    record.unlink()
+    record.symlink_to(target)
+    directory = record.with_name("other record.rec")
+    directory.mkdir()
+    (directory / "data").write_text("unexpected")
+    hidden = record.with_name(".hidden.rec")
+    hidden.write_text("invalid")
+
+    result = fanout(repo, "cleanup")
+    instructions = [
+        line.split("remove manually with: ", 1)[1]
+        for line in result.stderr.splitlines()
+        if "remove manually with: " in line
+    ]
+    assert len(instructions) == 3
+    commands = [
+        subprocess.check_output(
+            ["bash", "-c", 'rm() { printf "%s\\0" "$@"; }; ' + instruction]
+        )
+        .decode()
+        .split("\0")[:-1]
+        for instruction in instructions
+    ]
+    assert sorted(commands) == sorted(
+        [
+            ["-f", "--", str(record)],
+            ["-ri", "--", str(directory)],
+            ["-f", "--", str(hidden)],
+        ]
+    )
+    assert record.is_symlink()
+    assert target.read_bytes() == original
+    assert (directory / "data").read_text() == "unexpected"
+    assert hidden.read_text() == "invalid"
+    assert git(repo, "branch", "--list", TASK_BRANCH) == TASK_BRANCH
 
 
 def test_setup_and_publish_treat_base_branch_as_data(repo, publication, trace):
@@ -485,7 +611,7 @@ def test_setup_counts_commits_on_local_heads(repo, task_tag, base_tag, merged):
 
 @pytest.mark.parametrize("upstream", [None, "behind", "at-tip"])
 @pytest.mark.parametrize("merged", [False, True])
-def test_cleanup_uses_checked_out_base_regardless_of_tracking(repo, upstream, merged):
+def test_cleanup_uses_recorded_base_regardless_of_tracking(repo, upstream, merged):
     base = git(repo, "rev-parse", "HEAD")
     worktree = Path(setup(repo).stdout.strip())
     git(worktree, "commit", "--allow-empty", "-qm", "task")
@@ -514,6 +640,60 @@ def test_cleanup_uses_checked_out_base_regardless_of_tracking(repo, upstream, me
     assert not worktree.exists()
     assert not state.exists()
     assert record_file(repo).exists() is (not merged)
+
+
+@pytest.mark.parametrize("mode", ["state", "records"])
+@pytest.mark.parametrize("base_state", ["unmerged", "merged", "missing"])
+def test_cleanup_checks_recorded_base_from_another_branch(repo, base_state, mode):
+    worktree = Path(setup(repo).stdout.strip())
+    git(worktree, "commit", "--allow-empty", "-qm", "worker")
+    tip = git(worktree, "rev-parse", "HEAD")
+    record = record_file(repo)
+    git(repo, "switch", "-c", "integration")
+    git(repo, "merge", "--ff-only", tip)
+    if base_state == "merged":
+        git(repo, "switch", "main")
+        git(repo, "merge", "--ff-only", tip)
+        git(repo, "switch", "integration")
+        git(repo, "reset", "--hard", f"{tip}^")
+    elif base_state == "missing":
+        git(repo, "branch", "-D", "main")
+        git(repo, "tag", "main", tip)
+
+    if mode == "state":
+        state = repo / ".fan-out-state.json"
+        state.write_text(json.dumps({"repo_root": str(repo), "agents": []}))
+        result = fanout(repo, "cleanup", state)
+        assert not state.exists()
+    else:
+        git(repo, "worktree", "remove", str(worktree))
+        result = fanout(repo, "cleanup")
+    assert not worktree.exists()
+    kept = base_state != "merged"
+    assert record.exists() is kept
+    assert git(repo, "branch", "--list", TASK_BRANCH) == (TASK_BRANCH if kept else "")
+    assert ("Removed branch" in result.stdout) is (not kept)
+    if kept:
+        assert "refs/heads/main" in result.stderr
+    if base_state == "missing":
+        assert "cannot verify recorded base" in result.stderr
+
+
+@pytest.mark.parametrize("record_kind", ["missing", "unknown-version"])
+def test_state_cleanup_keeps_branch_without_valid_record(repo, record_kind):
+    worktree = Path(setup(repo).stdout.strip())
+    record = record_file(repo)
+    if record_kind == "missing":
+        record.unlink()
+    else:
+        record.write_text(record.read_text().replace("v=1", "v=2", 1))
+    state = repo / ".fan-out-state.json"
+    state.write_text(json.dumps({"repo_root": str(repo), "agents": []}))
+    result = fanout(repo, "cleanup", state)
+    assert not worktree.exists()
+    assert "Removed branch" not in result.stdout
+    assert git(repo, "branch", "--list", TASK_BRANCH) == TASK_BRANCH
+    assert record.exists() is (record_kind == "unknown-version")
 
 
 @pytest.mark.parametrize("change", ["advance", "delete", "swap-during-check"])
@@ -698,12 +878,92 @@ def test_setup_in_main_checkout_with_separate_git_dir(repo, tmp_path):
     worktree = Path(setup(repo).stdout.strip())
     assert record_file(repo).parent.parent == common
     assert TASK_BRANCH in fanout(repo, "inventory").stdout
+    git(worktree, "commit", "--allow-empty", "-qm", "worker")
     tip = git(worktree, "rev-parse", "HEAD")
     assert fanout(repo, "merge", TASK_SLUG, tip).stdout == f"{TASK_BRANCH}\tmerged\n"
-    assert "main checkout root" in fanout(worktree, "inventory", check=False).stderr
     subdir = repo / "nested"
     subdir.mkdir()
-    assert "main checkout root" in fanout(subdir, "inventory", check=False).stderr
+    assert (
+        "run from the checkout root" in fanout(subdir, "inventory", check=False).stderr
+    )
+
+
+@pytest.mark.parametrize(
+    ("linked", "cleanup_mode"),
+    [
+        (False, "state"),
+        (False, "records"),
+        (True, "state"),
+        (True, "records"),
+        (True, "other-checkout"),
+    ],
+)
+@pytest.mark.parametrize("case_alias", [False, True], ids=["canonical", "case-alias"])
+def test_checkout_root_workflow(
+    repo, publication, trace, linked, case_alias, cleanup_mode
+):
+    origin, _, _, _, _ = publication
+    env, _ = trace
+    checkout = repo
+    if linked:
+        checkout = repo.with_name("linked")
+        git(repo, "worktree", "add", "-b", "feature", str(checkout))
+    cwd = checkout
+    if case_alias:
+        cwd = checkout.with_name(checkout.name.upper())
+        if not cwd.exists() or not cwd.samefile(checkout):
+            pytest.skip("filesystem does not resolve case aliases")
+
+    def from_checkout(*args, env=None):
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                'cd -P -- "$1" || exit; shift; source "$@"',
+                "bash",
+                cwd,
+                SCRIPT,
+                *args,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env,
+        )
+
+    worktree = Path(setup(cwd).stdout.strip())
+    assert worktree.name.startswith(f"{checkout.name}-fanout-")
+    git(worktree, "commit", "--allow-empty", "-qm", "worker")
+    branch = git(worktree, "branch", "--show-current")
+    tip = git(worktree, "rev-parse", "HEAD")
+    base = git(checkout, "branch", "--show-current")
+    record = record_file(repo, branch=branch)
+    assert record == record_file(checkout, branch=branch) and record.is_file()
+    row = f"{TASK_SLUG}\t{branch}\t{worktree}\t{tip}\t{base}"
+    assert row in from_checkout("inventory").stdout.splitlines()
+    assert row in fanout(checkout, "inventory").stdout.splitlines()
+    assert (
+        from_checkout("publish", TASK_SLUG, tip, env=env).stdout
+        == f"{branch}\tpushed\n"
+    )
+    assert git(origin, "rev-parse", f"refs/heads/{branch}") == tip
+    assert from_checkout("merge", TASK_SLUG, tip).stdout == f"{branch}\tmerged\n"
+    if cleanup_mode == "state":
+        state = checkout / ".fan-out-state.json"
+        state.write_text(json.dumps({"repo_root": str(cwd), "agents": []}))
+        result = from_checkout("cleanup", state)
+        assert not state.exists()
+    else:
+        git(checkout, "worktree", "remove", str(worktree))
+        result = (
+            fanout(repo, "cleanup")
+            if cleanup_mode == "other-checkout"
+            else from_checkout("cleanup")
+        )
+    assert f"Removed branch: {branch}" in result.stdout
+    assert "invalid run record" not in result.stderr
+    assert not worktree.exists() and not record.exists()
+    assert git(repo, "branch", "--list", branch) == ""
 
 
 def test_later_cleanup_drops_orphan_and_revisits_kept_branch(repo):
@@ -852,6 +1112,65 @@ def test_merge_validates_and_merges_approved_tip(repo, case, trace):
         assert git(repo, "status", "--porcelain") == base_status
         assert not (repo / ".git" / "MERGE_HEAD").exists()
     assert not any(step for step, *_ in calls())
+
+
+@pytest.mark.parametrize("options", [None, "--no-commit", "--squash", "--ff-only"])
+@pytest.mark.parametrize(
+    "diverged", [False, True], ids=["fast-forwardable", "diverged"]
+)
+def test_merge_commits_in_spite_of_branch_options(repo, options, diverged):
+    worktree = Path(setup(repo).stdout.strip())
+    (worktree / "worker").write_text("worker change")
+    git(worktree, "add", "worker")
+    git(worktree, "commit", "-qm", "worker")
+    tip = git(worktree, "rev-parse", "HEAD")
+    if options is not None:
+        git(repo, "config", "branch.main.mergeOptions", options)
+    if diverged:
+        git(repo, "commit", "--allow-empty", "-qm", "base advanced")
+    before = git(repo, "rev-parse", "HEAD")
+
+    assert fanout(repo, "merge", TASK_SLUG, tip).stdout == f"{TASK_BRANCH}\tmerged\n"
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
+    assert git(repo, "status", "--porcelain") == ""
+    assert git(repo, "log", "-1", "--format=%s%n%P") == (
+        f"Merge fan-out task {TASK_SLUG}\n{before} {tip}"
+    )
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["already-ancestor", "pending", "pending-after-commit", "squashed", "unrelated"],
+)
+def test_merge_refuses_unverified_zero_exit(repo, trace, outcome):
+    worktree = Path(setup(repo).stdout.strip())
+    (worktree / "worker").write_text("worker change")
+    git(worktree, "add", "worker")
+    git(worktree, "commit", "-qm", "worker")
+    tip = git(worktree, "rev-parse", "HEAD")
+    if outcome == "already-ancestor":
+        git(repo, "merge", "--ff-only", tip)
+    before = git(repo, "rev-parse", "HEAD")
+    env, calls = trace
+
+    result = fanout(
+        repo,
+        "merge",
+        TASK_SLUG,
+        tip,
+        env={**env, "MERGE_OUTCOME": outcome},
+        check=False,
+    )
+    assert result.returncode == 1
+    assert f"{TASK_BRANCH}\tmerged" not in result.stdout
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
+    assert not (repo / ".git" / "SQUASH_MSG").exists()
+    assert git(repo, "status", "--porcelain") == ""
+    aborted = any(command == ["merge", "--abort"] for _, _, _, command in calls())
+    assert aborted is outcome.startswith("pending")
+    assert (git(repo, "rev-parse", "HEAD") == before) is (
+        outcome not in {"pending-after-commit", "unrelated"}
+    )
 
 
 def test_merge_uses_approved_oid_if_task_branch_moves_at_merge(repo, trace):

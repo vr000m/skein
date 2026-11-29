@@ -441,7 +441,7 @@ fanout_write_record() {
 # Sets the caller's record_* locals. The fixed line order detects duplicate,
 # missing and extra keys while allowing values to contain '='.
 fanout_read_record() {
-	local file="$1" root="$2" raw key line value
+	local file="$1" root="$2" raw key line value entry
 	[[ -f "$file" && ! -L "$file" ]] || return 1
 	# A successful NUL-delimited read means the file has a byte Bash would discard.
 	if IFS= read -r -d '' raw <"$file"; then return 1; fi
@@ -469,24 +469,23 @@ fanout_read_record() {
 	[[ "$record_slug" =~ $FANOUT_TASK_SLUG_RE && "$(slugify "$record_slug")" == "$record_slug" ]] &&
 		fanout_base_is_valid "$record_base" &&
 		[[ "${file##*/}" == "${record_branch#fanout/}.rec" &&
-			"$record_branch" == "$(fanout_branch_for "$record_base" "$record_slug")" &&
-			"$record_worktree" == "$(fanout_path_for "$root" "$record_slug" "$record_base")" ]]
+			"$record_branch" == "$(fanout_branch_for "$record_base" "$record_slug")" ]] || return 1
+	[[ "$record_worktree" == "$(fanout_path_for "$root" "$record_slug" "$record_base")" ]] && return 0
+	# The common directory also holds records created from other checkouts.
+	while IFS= read -r -d '' entry; do
+		[[ "$entry" == 'worktree '* ]] || continue
+		[[ "$record_worktree" == "$(fanout_path_for "${entry#worktree }" "$record_slug" "$record_base")" ]] && return 0
+	done < <(git -C "$root" worktree list --porcelain -z)
+	return 1
 }
 
 fanout_main_root() {
-	local root top git_dir common
-	root="$(pwd -P)" || return 1
-	[[ ! -L "$root/.git" ]] || fanout_error "run from the main checkout root"
+	local top
 	top="$(git rev-parse --show-toplevel 2>/dev/null)" &&
-		git_dir="$(git rev-parse --absolute-git-dir)" &&
-		common="$(git rev-parse --git-common-dir)" &&
-		[[ "$(git rev-parse --is-inside-work-tree)" == true ]] &&
-		[[ "$(fanout_canonical_path "$top")" == "$root" ]] ||
-		fanout_error "run from the main checkout root"
-	[[ "$common" == /* ]] || common="$root/$common"
-	[[ "$(fanout_canonical_path "$git_dir")" == "$(fanout_canonical_path "$common")" ]] ||
-		fanout_error "run from the main checkout root"
-	printf '%s\n' "$root"
+		[[ ! -L .git && . -ef "$top" && "$(git rev-parse --is-inside-work-tree)" == true ]] ||
+		fanout_error "run from the checkout root"
+	# Derive sibling paths from Git's spelling even when cwd uses a case alias.
+	printf '%s\n' "$top"
 }
 
 cmd_inventory() {
@@ -511,6 +510,7 @@ cmd_inventory() {
 }
 
 fanout_validate_task() {
+	# Sets the caller's base, record_branch, record_worktree and record_title locals.
 	local action="$1" slug="${2:-}" expected_tip_oid="${3:-}"
 	[[ $# -eq 3 && -n "$slug" && -n "$expected_tip_oid" ]] ||
 		fanout_error "$action requires <slug> <expected-tip-oid>"
@@ -568,7 +568,7 @@ cmd_publish() {
 	git push --no-follow-tags --recurse-submodules=no -- origin "$expected_tip_oid:refs/heads/$record_branch" ||
 		fanout_error "publish: task push failed for $record_branch"
 
-	existing="$(gh pr list --repo "$origin_repo" --head "$record_branch" --state open \
+	existing="$(gh pr list --repo "$origin_repo" --head "$record_branch" --state open --base "$base" \
 		--json isCrossRepository --jq 'any(.[]; .isCrossRepository == false)')" ||
 		fanout_error "publish: PR lookup failed for $record_branch"
 	case "$existing" in
@@ -590,25 +590,36 @@ cmd_publish() {
 	fi
 	gh pr create --repo "$origin_repo" --base "$base" --head "$record_branch" \
 		--title "Fan-out: $record_title" "${body_args[@]}" ||
-		fanout_error "publish: PR creation failed for $record_branch"
+		fanout_error "publish: PR creation failed for $record_branch into $base"
 	printf '%s\tpushed\n' "$record_branch"
 }
 
 cmd_merge() {
-	local base record_branch record_worktree record_title dirty
+	local base record_branch record_worktree record_title dirty merge_head before after squash_msg
 	fanout_validate_task merge "$@"
 	dirty="$(git status --porcelain --untracked-files=no)" || fanout_error "merge: cannot check working tree"
-	if [[ -n "$dirty" ]] || git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+	merge_head="$(git rev-parse --git-path MERGE_HEAD)" || fanout_error "merge: cannot locate MERGE_HEAD"
+	if [[ -n "$dirty" || -e "$merge_head" || -L "$merge_head" ]]; then
 		fanout_error "merge: requires a clean index and tracked working tree with no merge in progress"
 	fi
-	if ! git merge --quiet --no-ff -m "Merge fan-out task $1" -- "$2"; then
-		if git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
-			git merge --abort || fanout_error "merge: failed and could not abort for $record_branch"
-			fanout_error "merge: failed for $record_branch; merge aborted"
-		fi
-		fanout_error "merge: failed for $record_branch"
+	before="$(git rev-parse --verify HEAD)" || fanout_error "merge: cannot resolve HEAD"
+	if git merge --quiet --no-squash --no-ff --commit -m "Merge fan-out task $1" -- "$2" &&
+		[[ ! -e "$merge_head" && ! -L "$merge_head" ]] &&
+		after="$(git rev-parse --verify HEAD)" && [[ "$after" != "$before" ]] &&
+		git merge-base --is-ancestor "$2" "$after"; then
+		printf '%s\tmerged\n' "$record_branch"
+		return 0
 	fi
-	printf '%s\tmerged\n' "$record_branch"
+	if [[ -e "$merge_head" || -L "$merge_head" ]]; then
+		git merge --abort || fanout_error "merge: failed and could not abort for $record_branch"
+		fanout_error "merge: failed for $record_branch; merge aborted"
+	fi
+	# A squash can leave staged changes without MERGE_HEAD.
+	if [[ "${after:-}" == "$before" ]] &&
+		squash_msg="$(git rev-parse --git-path SQUASH_MSG)" && [[ -f "$squash_msg" ]]; then
+		git reset --merge "$before" || fanout_error "merge: could not clear staged squash for $record_branch"
+	fi
+	fanout_error "merge: no verified merge commit for $record_branch"
 }
 
 # --- setup: create branch + worktree ---
@@ -777,7 +788,7 @@ cmd_setup() (
 		exit 1
 	fi
 
-	repo_root="$(cd -P -- "$repo_root" && fanout_main_root)" || fanout_error "setup: use the main checkout root"
+	repo_root="$(cd -P -- "$repo_root" && fanout_main_root)" || fanout_error "setup: use the checkout root"
 	base_branch="$(git -C "$repo_root" branch --show-current)" || fanout_error "setup: cannot read current branch"
 	fanout_base_is_valid "$base_branch" || fanout_error "setup: refusing base branch: $base_branch"
 	local branch_name worktree_path records
@@ -1037,23 +1048,25 @@ elif target != 'all' and killed == 0:
 PYEOF
 }
 
-# Both registered worktrees and run records can identify branches for cleanup.
-fanout_cleanup_branches() {
-	local root="$1" branches="$2" records file branch ref tip checkout rc
+fanout_cleanup_branches() (
+	local root="$1" records file branch ref base_ref tip checkout rc
 	local record_slug record_base record_branch record_worktree record_title
 	records="$(fanout_records_dir "$root")" || fanout_error "cleanup: cannot resolve record directory"
+	shopt -s dotglob
 	for file in "$records"/*.rec; do
 		[[ -e "$file" || -L "$file" ]] || continue
 		if ! fanout_read_record "$file" "$root"; then
-			printf 'Skipped %q (invalid run record)\n' "${file##*/}" >&2
+			if [[ -d "$file" && ! -L "$file" ]]; then
+				printf 'Skipped %q (invalid run record); remove manually with: rm -ri -- %q\n' "${file##*/}" "$file" >&2
+			else
+				printf 'Skipped %q (invalid run record); remove manually with: rm -f -- %q\n' "${file##*/}" "$file" >&2
+			fi
 			continue
 		fi
-		ref="refs/heads/$record_branch"
+		branch="$record_branch"
+		ref="refs/heads/$branch"
 		if git -C "$root" show-ref --verify --quiet "$ref"; then
-			case $'\n'"$branches" in
-			*$'\n'"$record_branch"$'\n'*) ;;
-			*) branches+="$record_branch"$'\n' ;;
-			esac
+			tip="$(git -C "$root" rev-parse --verify --quiet "$ref")" || continue
 		else
 			rc=$?
 			if [[ "$rc" -eq 1 ]]; then
@@ -1062,15 +1075,15 @@ fanout_cleanup_branches() {
 			else
 				printf 'Skipped %s (cannot verify branch)\n' "$record_slug" >&2
 			fi
+			continue
 		fi
-	done
-
-	while IFS= read -r branch; do
-		[[ -n "$branch" ]] || continue
-		ref="refs/heads/$branch"
-		if ! tip="$(git -C "$root" rev-parse --verify --quiet "$ref")" ||
-			! git -C "$root" merge-base --is-ancestor "$tip" HEAD; then
-			echo "  Keeping branch $branch: its tip is not known to be merged into the checked-out base" >&2
+		base_ref="refs/heads/$record_base"
+		if ! git -C "$root" show-ref --verify --quiet "$base_ref"; then
+			echo "  Keeping branch $branch: cannot verify recorded base $base_ref" >&2
+			continue
+		fi
+		if ! git -C "$root" merge-base --is-ancestor "$tip" "$base_ref"; then
+			echo "  Keeping branch $branch: its tip is not known to be merged into $base_ref" >&2
 			continue
 		fi
 		# update-ref locks the ref but does not check registered worktrees.
@@ -1082,15 +1095,14 @@ fanout_cleanup_branches() {
 		if git -C "$root" update-ref --no-deref -d "$ref" "$tip"; then
 			echo "Removed branch: $branch"
 			git -C "$root" config --local --remove-section "branch.$branch" 2>/dev/null || true
-			file="$records/${branch#fanout/}.rec"
 			if fanout_read_record "$file" "$root" && [[ "$record_branch" == "$branch" ]]; then
 				rm -f -- "$file"
 			fi
 		else
 			echo "  Branch $branch could not be removed" >&2
 		fi
-	done <<<"$branches"
-}
+	done
+)
 
 # --- cleanup: remove worktrees and branches ---
 cmd_cleanup() {
@@ -1101,7 +1113,7 @@ cmd_cleanup() {
 		if [[ -e .fan-out-state.json || -L .fan-out-state.json ]]; then
 			fanout_error "cleanup: pass .fan-out-state.json while fan-out state exists"
 		fi
-		fanout_cleanup_branches "$root" ""
+		fanout_cleanup_branches "$root"
 		return
 	fi
 	local state_file="$1"
@@ -1171,31 +1183,15 @@ PYEOF
 		;;
 	esac
 
-	local resolved repo_root_phys resolved_phys
-	resolved="$(git -C "$repo_root" rev-parse --show-toplevel 2>/dev/null || true)"
-	if [[ -z "$resolved" ]]; then
-		# Checked before the `cd -P` below because `cd ""` succeeds and leaves $PWD
-		# alone, which would silently compare the caller's cwd instead of a root.
+	local resolved
+	if ! resolved="$(cd -P -- "$repo_root" 2>/dev/null && fanout_main_root 2>/dev/null)"; then
 		echo "fan-out: refusing repo_root from state file (not the root of a git checkout): $repo_root" >&2
 		exit 1
 	fi
-	# Compare in physical form so a checkout reached through a symlinked parent
-	# (macOS $TMPDIR under /var -> /private/var) still matches itself, and run
-	# both sides through the guard's own normalisation so the verdict cannot turn
-	# on a '//', '/./' or trailing-'/' spelling difference.
-	repo_root_phys="$(cd -P "$repo_root" 2>/dev/null && pwd -P)" || repo_root_phys=""
-	resolved_phys="$(cd -P "$resolved" 2>/dev/null && pwd -P)" || resolved_phys=""
-	repo_root_phys="$(fanout_normalise_path "$repo_root_phys")"
-	resolved_phys="$(fanout_normalise_path "$resolved_phys")"
-	if [[ -z "$resolved_phys" || -z "$repo_root_phys" || "$resolved_phys" != "$repo_root_phys" ]]; then
-		echo "fan-out: refusing repo_root from state file (not the root of a git checkout): $repo_root" >&2
-		exit 1
-	fi
+	repo_root="$resolved"
 
-	# Only Git's own listing supplies worktrees for removal. A qualifying path
-	# must look like a setup-created sibling and carry a branch under fanout/.
-	# Read it before pruning so that a missing but registered worktree still
-	# supplies its branch. Paths from the state file are diagnostic only.
+	# Only Git's own listing supplies worktrees for removal. Read it before
+	# pruning so a missing but registered worktree still matches the state file.
 	local owned_map
 	owned_map="$(git -C "$repo_root" worktree list --porcelain 2>/dev/null |
 		awk '
@@ -1205,7 +1201,7 @@ PYEOF
     ')"
 
 	# Judge each entry in the spelling git printed it in, against the checkout
-	# root in the same physical spelling ($repo_root_phys, resolved above): a
+	# root in the same physical spelling (resolved above): a
 	# `/var` vs `/private/var` difference between the two sides is a spelling
 	# difference, never a different directory, and must not decide ownership.
 	local owned="" owned_canon="" map_path map_ref map_canon
@@ -1213,8 +1209,8 @@ PYEOF
 		[[ -n "$map_path" && -n "$map_ref" ]] || continue
 		[[ "$map_ref" == refs/heads/fanout/* ]] || continue
 		map_canon="$(fanout_canonical_worktree "$map_path")"
-		fanout_worktree_is_ours "$map_canon" "$repo_root_phys" || continue
-		owned+="$map_path"$'\t'"${map_ref#refs/heads/}"$'\n'
+		fanout_worktree_is_ours "$map_canon" "$repo_root" || continue
+		owned+="$map_path"$'\n'
 		owned_canon+="$map_canon"$'\n'
 	done <<<"$owned_map"
 
@@ -1241,19 +1237,16 @@ PYEOF
 	done <<<"$named_worktrees"
 
 	# Drop stale registrations before checking whether branches are checked out.
-	# The ownership snapshot above still covers branches from pruned worktrees.
 	git -C "$repo_root" worktree prune 2>/dev/null || true
 
-	local worktree branch branches=""
-	while IFS=$'\t' read -r worktree branch; do
-		[[ -n "$worktree" && -n "$branch" ]] || continue
+	local worktree
+	while IFS= read -r worktree; do
 		if [[ -d "$worktree" ]]; then
 			echo "Removing worktree: $worktree"
 			git -C "$repo_root" worktree remove "$worktree" --force 2>/dev/null || true
 		fi
-		branches+="$branch"$'\n'
 	done <<<"$owned"
-	fanout_cleanup_branches "$repo_root_phys" "$branches"
+	fanout_cleanup_branches "$repo_root"
 
 	# Prune worktree references
 	git -C "$repo_root" worktree prune 2>/dev/null || true
