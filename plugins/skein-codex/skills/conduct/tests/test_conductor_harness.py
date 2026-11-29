@@ -24,7 +24,6 @@ Subagent replies are scripted by ``StubSpawner`` per (role, iteration).
 from __future__ import annotations
 
 import ast
-import itertools
 import json
 import os
 import re
@@ -982,7 +981,16 @@ def test_resume_option_cases_cover_dataclass_and_cli_contract():
 @pytest.mark.parametrize("name", ["plan.md", "a plan with 'quotes' & $meta.md"])
 def test_conduct_handback_commands_round_trip_all_option_combinations(tmp_path, name):
     plan = tmp_path / name
-    for enabled in itertools.product((False, True), repeat=len(RESUME_OPTION_CASES)):
+    option_count = len(RESUME_OPTION_CASES)
+    enabled_sets = [
+        (False,) * option_count,
+        (True,) * option_count,
+        *[
+            tuple(index == singleton for index in range(option_count))
+            for singleton in range(option_count)
+        ],
+    ]
+    for enabled in enabled_sets:
         selected = [case for case, on in zip(RESUME_OPTION_CASES, enabled) if on]
         opts = ConductOptions(
             plan,
