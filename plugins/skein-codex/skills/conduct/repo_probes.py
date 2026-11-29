@@ -1,0 +1,78 @@
+"""Read-only probes for repository commands (stdlib only)."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+
+def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
+    """Detect an active local recipe callable without arguments or confirmation."""
+    if not any((repo_root / name).is_file() for name in ("justfile", "Justfile")):
+        return False
+    # Dump parses platform attributes and parameters without evaluating defaults
+    # or running recipe commands. Even a dry run can evaluate backticks.
+    try:
+        parsed = subprocess.run(
+            ["just", "--dump", "--dump-format", "json"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+        root = json.loads(parsed.stdout)
+        if not all(
+            parameter["default"] is not None
+            or (parameter["kind"] == "star" and not parameter.get("min"))
+            for parameter in root["recipes"][recipe]["parameters"]
+        ):
+            return False
+        pending = [(recipe,)]
+        visited = set()
+        while pending:
+            path = pending.pop()
+            if path in visited:
+                continue
+            visited.add(path)
+            module_path = path[:-1]
+            module = root
+            for name in module_path:
+                module = module["modules"][name]
+            entry = module["recipes"][path[-1]]
+            if any("confirm" in attribute for attribute in entry["attributes"]):
+                return False
+            # Just dumps dependency names relative to the declaring module.
+            for dependency in entry["dependencies"]:
+                name = dependency["recipe"]
+                if not isinstance(name, str):
+                    return False
+                pending.append((*module_path, *name.split("::")))
+        return True
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return False
+
+
+def makefile_has_target(repo_root: Path, target: str) -> bool:
+    try:
+        text = (repo_root / "Makefile").read_text()
+    except OSError:
+        return False
+    # A colon followed by zero or more colons and '=' starts an assignment.
+    header = re.compile(rf"^{re.escape(target)}[ \t]*:(?!:*=)")
+    return any(header.match(line) for line in text.splitlines())
+
+
+def package_json_has_script(repo_root: Path, name: str) -> bool:
+    """Check for a nonempty command in npm's top-level scripts object."""
+    try:
+        package = json.loads(
+            (repo_root / "package.json").read_text(encoding="utf-8-sig")
+        )
+    except (OSError, ValueError):
+        return False
+    scripts = package.get("scripts") if isinstance(package, dict) else None
+    command = scripts.get(name) if isinstance(scripts, dict) else None
+    return isinstance(command, str) and bool(command)

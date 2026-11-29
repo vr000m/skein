@@ -123,6 +123,9 @@ Fan out tasks [1], [2], [3] in parallel? (y/n/edit)
 ```
 
 If the user says "edit", let them adjust. If `--dry-run` was specified, stop here.
+Once the user approves, retain the approved task IDs and their slugs from the pinned
+Phase 1 records, and retain the exact base branch from `git branch --show-current`.
+Start with an empty set of setup records for every newly approved run.
 
 ### Phase 3: Setup Worktrees and Spawn Agents
 
@@ -152,15 +155,19 @@ re-hash the plan just to get past the guard.
 1. **Create worktree** (`N` is the ordinal, `<plan-sha256>` the digest from Phase 1, both
    spelled as literals):
    ```bash
-   REPO_ROOT="$(git rev-parse --show-toplevel)"
-   BASE_BRANCH="$(git branch --show-current)"
-   WORKTREE=$("$SKILL_DIR/fan-out.sh" setup "$BASE_BRANCH" --plan "$REPO_ROOT/<plan-path-relative-to-the-repo-root>" --task-id N --plan-sha256 <plan-sha256> "$REPO_ROOT")
+   REPO_ROOT="$(git rev-parse --show-toplevel)" || exit $?
+   BASE_BRANCH='<resolved-base-branch>'
+   WORKTREE=$("$SKILL_DIR/fan-out.sh" setup "$BASE_BRANCH" --plan "$REPO_ROOT/<plan-path-relative-to-the-repo-root>" --task-id N --plan-sha256 <plan-sha256> "$REPO_ROOT") || exit $?
+   TASK_REF="$(git -C "$WORKTREE" symbolic-ref HEAD)" || exit $?
+   printf 'Worktree: %s\nBranch: %s\n' "$WORKTREE" "${TASK_REF#refs/heads/}"
    ```
 
    This snippet re-binds `REPO_ROOT` and `BASE_BRANCH` on purpose: shell variables do not
-   survive from one Bash tool call to the next, so it has to be self-contained. The only
-   per-task token is the bare integer `N`; the plan path and the digest are the same on
-   every call in the run.
+   survive from one Bash tool call to the next, so it has to be self-contained. Bind
+   the exact base branch from Phase 2 as a shell-quoted value. The only per-task token
+   is the bare integer `N`; the plan path and the digest are the same on every call in
+   the run. For each successful setup, retain the approved slug, exact base branch,
+   returned path and Git branch together in the conductor's run context.
 
    `setup` refuses a `--task-id` that is not a bare positive integer, refuses a plan path
    that leaves the repo root or is reached through a symlink below it, hashes the plan
@@ -255,15 +262,15 @@ Also check each worktree for `.fan-out-result.md` to see if agents wrote their s
 
 When all agents have finished (no PIDs running):
 
-First re-derive the worktree and branch names from git, not from `.fan-out-state.json`:
-run `git -C <repo-root> worktree list --porcelain` and keep only the entries whose worktree
-path is a sibling of the repo root named `<repo>-fanout-<task-id>-<slug>` and whose branch line starts with
-`refs/heads/fanout/`. Those two values — and no others — are what the commands below
-substitute. `.fan-out-state.json` supplies only the task label used in the summary, because
-it is an ordinary file any writer in the tree can author, and a `branch` or `worktree` value
-read out of it is expanded by YOUR shell before git ever sees it. `<base>` is the base branch
-you resolved yourself with `git branch --show-current` in Phase 2 and still know; it is never
-read back out of the state file into a shell command.
+Run `git -C <repo-root> worktree list --porcelain`. For each sibling worktree named
+`<repo>-fanout-<task-id>-<slug>` on a `refs/heads/fanout/` branch, require the complete
+task slug to be approved in Phase 2 and the path and branch to match the successful
+Phase 3 setup record for that slug and the exact Phase 2 base. List unmatched
+worktrees and branches as `skipped`, including leftovers from earlier runs. Use the
+matched Git path and branch in the commands below. The plan supplies task labels.
+If Phase 5 is entered from another invocation, use the retained conductor context
+for approval and setup records. Without that context, list candidates as `skipped`.
+`.fan-out-state.json` is worker-writable and supplies no evidence of approval or setup.
 
 1. For each agent, read `.fan-out-result.md` from the git-derived worktree
 2. Check if commits were made: `git -C <worktree> log <base>..HEAD --oneline`
@@ -304,7 +311,7 @@ git merge --no-ff <task-branch> -m "Merge fan-out task: <name>"
 4. Check resource lifecycle — every open/connect/init should have a corresponding close/cleanup.
 5. Run the full test suite once more after all merges. Individual agents tested in isolation; this run catches integration failures.
 
-For option 2 (PRs): choosing option 2 authorizes these pushes. Set `base_branch` to the resolved base. Bind shell variables via the subprocess environment or as individually shell-quoted arguments. Resolve the repository from `origin`'s single push URL and push the base branch once. A stale remote base inflates each PR diff, and an absent base prevents PR creation. Pushing an already-current base is a no-op. If repository resolution or the base push fails, report the failure and stop option 2.
+For option 2 (PRs): choosing option 2 authorizes these pushes. Refresh the Phase 5 Git inventory and apply the same approval and setup checks again. Stop and report if no successful task matches. Set `base_branch` to the exact Phase 2 base. Bind shell variables via the subprocess environment or as individually shell-quoted arguments. Resolve the repository from `origin`'s single push URL and push the base branch once. A stale remote base inflates each PR diff, and an absent base prevents PR creation. Pushing an already-current base is a no-op. If repository resolution or the base push fails, report the failure and stop option 2.
 ```bash
 origin_url=$(git remote get-url --push --all origin) || exit $?
 case "$origin_url" in
@@ -318,8 +325,14 @@ origin_repo=$(gh repo view --json url --jq '.url | sub("^https?://"; "")' -- "$o
 git push --no-follow-tags --recurse-submodules=no origin "refs/heads/$base_branch:refs/heads/$base_branch" || exit $?
 ```
 
-After the base push succeeds, retain `origin_url` and `origin_repo` as data and run this block for each successful task. Set `task_branch` and `worktree` from Phase 5 and `task_name` from the plan. The task's push URL must match the base's. Report a branch as `pushed` only after its own push succeeds. Report any task push or PR creation failure. If the report is missing or unsafe, report that it was omitted and use the fixed body.
+After the base push succeeds, retain `origin_url` and `origin_repo` as data and run this block in a separate subprocess for each successful matched task. Set `task_branch` and `worktree` from the refreshed Git inventory and `task_name` from the plan. Bind `approved_task_slug` from the approved Phase 1 task record and `run_task_slug`, `run_base_branch`, `run_worktree` and `run_task_branch` from its retained Phase 3 setup record. The task's push URL must match the base's. Report a branch as `pushed` only after its own push succeeds. Report any task push or PR creation failure. If the report is missing or unsafe, report that it was omitted and use the fixed body.
 ```bash
+if [ -z "${approved_task_slug-}" ] || [ "$approved_task_slug" != "${run_task_slug-}" ] ||
+   [ "$base_branch" != "${run_base_branch-}" ] || [ "$worktree" != "${run_worktree-}" ] ||
+   [ "$task_branch" != "${run_task_branch-}" ]; then
+  printf 'Skipped %s (%s): outside the approved fan-out run.\n' "$task_branch" "$worktree" >&2
+  exit 0
+fi
 task_url=$(git -C "$worktree" remote get-url --push --all origin) || exit $?
 if [ "$task_url" != "$origin_url" ]; then
   printf '%s\n' 'Task origin push URL differs from the base origin push URL.' >&2

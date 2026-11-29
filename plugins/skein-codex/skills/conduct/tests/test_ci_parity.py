@@ -336,9 +336,19 @@ def test_npm_entrypoints_use_the_same_package_json_contract(
         (None, False),
         ("{}:\n\ttrue\n", True),
         ("{} :\n\ttrue\n", True),
+        ("{}: dep\n", True),
+        ("{}::\n\ttrue\n", True),
         (" {}:\n\ttrue\n", False),
         ("\t{}:\n\ttrue\n", False),
-        ("{} := not_a_target\n", True),
+        ("{} = x\n", False),
+        ("{} := x\n", False),
+        ("{} ::= x\n", False),
+        ("{} :::= x\n", False),
+        ("{} ?= x\n", False),
+        ("{} += x\n", False),
+        ("{}:= x\n", False),
+        ("{}::= x\n", False),
+        ("{}:::= x\n", False),
         ("{}_other:\n\ttrue\n", False),
         ("# {}:\n", False),
     ],
@@ -436,7 +446,7 @@ def test_just_entrypoints_reject_reachable_confirmations(tmp_path, graph, accept
 
 
 def test_just_probe_visits_each_dump_entry_at_most_once(tmp_path, monkeypatch):
-    from conduct import ci_parity
+    from conduct import repo_probes
 
     class Once(list):
         def __iter__(self):
@@ -462,8 +472,108 @@ def test_just_probe_visits_each_dump_entry_at_most_once(tmp_path, monkeypatch):
         "run",
         lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=""),
     )
-    monkeypatch.setattr(ci_parity.json, "loads", lambda _: {"recipes": recipes})
-    assert not ci_parity.justfile_has_recipe(tmp_path, "test")
+    monkeypatch.setattr(repo_probes.json, "loads", lambda _: {"recipes": recipes})
+    assert not repo_probes.justfile_has_recipe(tmp_path, "test")
+
+
+def test_make_assignment_with_pattern_rule_does_not_mask_just_test(tmp_path):
+    (tmp_path / "Makefile").write_text("test := fixture\n%:\n\t@true\n")
+    (tmp_path / "justfile").write_text("test:\n  touch just-ran\n")
+    subprocess.run(["make", "test"], cwd=tmp_path, check=True)
+    assert not (tmp_path / "just-ran").exists()
+    command = conductor._repo_default_test_cmd(tmp_path)
+    assert command == "just test"
+    subprocess.run(shlex.split(command), cwd=tmp_path, check=True)
+    assert (tmp_path / "just-ran").is_file()
+
+
+@pytest.mark.parametrize(
+    ("dependency", "module_body", "nested_body", "missing", "accepted"),
+    [
+        ("checks::check-sync", "check-sync:", "", False, True),
+        ("checks::check-sync", "[confirm]\ncheck-sync:", "", False, False),
+        ("checks::check-sync", "check-sync: helper\nhelper:", "", False, True),
+        (
+            "checks::check-sync",
+            "check-sync: helper\n[confirm]\nhelper:",
+            "",
+            False,
+            False,
+        ),
+        ("checks::nested::run", "check-sync:", "run:", False, True),
+        ("checks::check-sync", "check-sync: nested::run", "run:", False, True),
+        (
+            "checks::check-sync",
+            "check-sync: nested::run",
+            "[confirm]\nrun:",
+            False,
+            False,
+        ),
+        ("checks::check-sync", "check-sync:", "", True, False),
+    ],
+    ids=[
+        "module",
+        "module-confirm",
+        "module-local",
+        "module-local-confirm",
+        "nested-from-root",
+        "nested-from-module",
+        "nested-confirm",
+        "unresolvable",
+    ],
+)
+def test_just_probe_walks_module_dependencies(
+    tmp_path, monkeypatch, dependency, module_body, nested_body, missing, accepted
+):
+    from conduct.ci_parity import detect_ci_entrypoint
+
+    (tmp_path / "justfile").write_text(
+        f"mod checks\nci: {dependency}\ntest: {dependency}\n[confirm]\nhelper:\n"
+    )
+    checks = tmp_path / "checks"
+    checks.mkdir()
+    (checks / "mod.just").write_text(
+        ("mod nested\n" if nested_body else "") + module_body + "\n"
+    )
+    if nested_body:
+        nested = checks / "nested"
+        nested.mkdir()
+        (nested / "mod.just").write_text(nested_body + "\n")
+
+    if missing:
+        completed = subprocess.run(
+            ["just", "--dump", "--dump-format", "json"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        dump = json.loads(completed.stdout)
+        del dump["modules"]["checks"]["recipes"]["check-sync"]
+        completed.stdout = json.dumps(dump)
+        monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: completed)
+
+    assert detect_ci_entrypoint(tmp_path) == (("just", "just ci") if accepted else None)
+    assert conductor._repo_default_test_cmd(tmp_path) == (
+        "just test" if accepted else None
+    )
+
+
+def test_conduct_consumers_share_repo_root_probes(tmp_path):
+    from conduct import ci_parity, repo_probes
+
+    (tmp_path / "justfile").write_text("ci:\n")
+    (tmp_path / "Makefile").write_text("ci:\n")
+    (tmp_path / "package.json").write_text('{"scripts": {"ci": "true"}}')
+    for name in (
+        "justfile_has_recipe",
+        "makefile_has_target",
+        "package_json_has_script",
+    ):
+        probe = getattr(repo_probes, name)
+        assert getattr(ci_parity, name) is getattr(conductor, name) is probe
+        assert probe(tmp_path, "ci")
+        assert not probe(tmp_path, "missing")
 
 
 def test_ci_entrypoint_falls_back_when_just_is_unavailable(tmp_path, monkeypatch):
