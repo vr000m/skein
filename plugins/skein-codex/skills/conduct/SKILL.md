@@ -181,8 +181,8 @@ Resolve once per phase before spawning either worker. Use the first match:
 3. Probe repo defaults in this order:
    - `package.json` with a `scripts.test` entry → `npm test`. Parse JSON as UTF-8 with an optional leading BOM and require a nonempty string in the top-level `scripts` object.
    - `pyproject.toml` with `[tool.pytest.ini_options]` → `uvx pytest`.
-   - `Makefile` with an explicit `test` rule in Make's parsed database → `make test`. Skip this probe if Make is unavailable or the database cannot be read. Reading the database expands the Makefile's `$(shell ...)` calls, so the probe trusts the Makefile exactly as far as running `make test` or `make lint`, which conduct does anyway.
-   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. The recipe must appear under `recipes.test`. Resolve dependency names relative to the declaring module, following each `::` segment through nested `modules` to the owning `recipes` map. Visit each resolved recipe at most once. Reject the root recipe if any dependency cannot be resolved or any reachable recipe, including the root, has a `confirm` attribute. Each root parameter must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe.
+   - `Makefile` with an explicit `test` rule in Make's parsed database → `make test`. Skip this probe if a distinct `GNUmakefile` or `makefile` takes precedence, Make is unavailable, or the database cannot be read. A lowercase spelling of the same file on a case-insensitive filesystem is accepted. Reading the database expands the Makefile's `$(shell ...)` calls, so the probe trusts the Makefile exactly as far as running `make test` or `make lint`, which conduct does anyway.
+   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. Look for `test` under `recipes`, then resolve a single alias to an unambiguous recipe in that map if needed. Resolve dependency names relative to the declaring module, following each `::` segment through nested `modules` to the owning `recipes` map. Visit each resolved recipe at most once. Reject the root recipe if any dependency cannot be resolved or any reachable recipe, including the root, has a `confirm` attribute. Each root parameter must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe.
 
 If no test command resolves and `--no-tests` is unset, hand back before spawning any worker, including in autonomous mode. Set `state.status = "awaiting_user"` and persist this blocker with the phase label and concrete plan path substituted:
 
@@ -334,7 +334,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 Detection is local-only:
 
 1. `just ci` from a local `justfile` or `Justfile` with an active `ci` recipe callable without arguments, using the same parser probe as Step 2b.
-2. `make ci` from a `Makefile` with a `ci:` target.
+2. `make ci` from a `Makefile` with a `ci:` target, using the same Make probe as Step 2b.
 3. `npm run ci` from a `package.json` with a `"ci"` script.
 4. `cargo test --all` when `Cargo.toml` exists at repo root.
 

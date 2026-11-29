@@ -26,10 +26,32 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
             timeout=5,
         )
         root = json.loads(parsed.stdout)
+        recipes = root["recipes"]
+        if recipe not in recipes:
+            aliases = root["aliases"]
+            target = aliases[recipe]
+            if isinstance(target, dict):
+                target = target["target"]
+            if (
+                not isinstance(target, str)
+                or "::" in target
+                or target in aliases
+                or target not in recipes
+            ):
+                return False
+            # Just can dump qualified alias targets as bare names. A matching
+            # module entry makes the target ambiguous even if it exists at root.
+            modules = list(root.get("modules", {}).values())
+            while modules:
+                module = modules.pop()
+                if target in module["recipes"] or target in module.get("aliases", {}):
+                    return False
+                modules.extend(module.get("modules", {}).values())
+            recipe = target
         if not all(
             parameter["default"] is not None
             or (parameter["kind"] == "star" and not parameter.get("min"))
-            for parameter in root["recipes"][recipe]["parameters"]
+            for parameter in recipes[recipe]["parameters"]
         ):
             return False
         pending = [(recipe,)]
@@ -53,7 +75,14 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
                     return False
                 pending.append((*module_path, *name.split("::")))
         return True
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
         return False
 
 
@@ -67,6 +96,18 @@ def makefile_has_target(repo_root: Path, target: str) -> bool:
     # Question mode alone can still run recursive recipes.
     marker = "skein: end of Makefile probe"
     try:
+        # Directory entries distinguish a shadowing file from a case alias.
+        names = {entry.name for entry in repo_root.iterdir()}
+        if os.path.lexists(repo_root / "GNUmakefile") or (
+            "makefile" in names and "Makefile" in names
+        ):
+            return False
+        if "Makefile" in names:
+            makefile = "Makefile"
+        elif "makefile" in names:
+            makefile = "makefile"
+        else:
+            return False
         with tempfile.TemporaryDirectory(prefix="skein-make-") as scratch:
             stop = Path(scratch).resolve() / "stop.mk"
             stop.write_text(f"$(error {marker})\n", encoding="ascii")
@@ -74,7 +115,7 @@ def makefile_has_target(repo_root: Path, target: str) -> bool:
             for name in ("MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKEFILES"):
                 env.pop(name, None)
             result = subprocess.run(
-                ["make", "-sqp", "-f", "Makefile", "-f", str(stop), "--", target],
+                ["make", "-sqp", "-f", makefile, "-f", str(stop), "--", target],
                 cwd=repo_root,
                 env=env,
                 stdin=subprocess.DEVNULL,

@@ -175,7 +175,7 @@ re-hash the plan just to get past the guard.
    unchanged for the branch and worktree names, which is what prevents two tasks that
    slugify alike from colliding.
 
-   Use the branch and sibling worktree path returned by Git and the helper. Setup keys each record by its task branch and gives different bases separate worktrees for the same task slug.
+   Use the branch and worktree path returned by Git and the helper. Setup places task worktrees beside Git's main checkout and keys each record by its task branch. Different bases get separate worktrees for the same task slug. These paths validate from any checkout even after the checkout that started the run is removed.
 
 
 2. **Build agent prompt**: Read `$SKILL_DIR/agent-prompt.md` and extract only the fenced `Template` block before replacing placeholders; discard the preamble and trailing text. This prevents preamble occurrences such as `{{TOOLCHAIN_CONTEXT}}` from becoming a second operational prompt region.
@@ -203,13 +203,13 @@ re-hash the plan just to get past the guard.
    PID=$("${SKILL_DIR}/fan-out.sh" spawn "$WORKTREE" "$PROMPT_FILE" "$WORKTREE/fan-out.log" --effort medium)
    ```
 
-4. **Record state**: After spawning all agents, write `.fan-out-state.json` in the repo root:
+4. **Record state**: After spawning all agents, write `.fan-out-state.json` in the checkout that started fan-out:
    ```json
    {
      "plan_file": "<path>",
      "base_branch": "<branch>",
      "base_commit": "<sha>",
-     "repo_root": "<absolute path: git rev-parse --show-toplevel>",
+     "repo_root": "<absolute path of the main checkout: first worktree in git worktree list --porcelain>",
      "started_at": "<ISO timestamp>",
      "agents": [
        {
@@ -225,10 +225,8 @@ re-hash the plan just to get past the guard.
    }
    ```
 
-   `repo_root` must be the absolute repository root, exactly as
-   `git rev-parse --show-toplevel` prints it. `fan-out.sh cleanup` re-reads this field and
-   refuses a value that is relative or empty, so a run that writes a relative root sets up
-   normally and then cannot be cleaned up.
+   Cleanup compares `repo_root` with the main checkout of the repository it was
+   invoked from, including when the invocation is in a linked checkout.
 
 5. **Print summary**:
    ```
@@ -349,11 +347,12 @@ Run from the checkout where fan-out was started:
 ```
 
 Git's worktree listing identifies fan-out siblings attached to branches under
-`fanout/`. Cleanup removes those worktrees and reports any state-file paths that
-Git does not attribute to fan-out. It also checks versioned run records for task
+`fanout/`. Cleanup removes those worktrees, keeps workers whose base is checked
+out in another checkout, and reports any state-file paths that Git does not
+attribute to fan-out. It also checks versioned run records for task
 branches whose worktrees were removed earlier. It deletes a branch and its record
 after verifying its tip is merged into the base ref named in its record and the branch is
-free of worktrees. Any unmerged `fanout/*` branches stay local regardless of their
+free of worktrees and paused rebases. Any unmerged `fanout/*` branches stay local regardless of their
 configured upstream. Branches with a missing base or invalid or absent record also stay local.
 Cleanup lists refused records with commands for manual removal. It drops valid records
 whose branch is missing and removes `.fan-out-state.json`. If the state file is already

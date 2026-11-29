@@ -2337,7 +2337,7 @@ def test_repo_default_just_runs_the_recipe_it_probed_from_nested_cwd(
         ("justfile", "[windows]\ntest:\nother:", None),
         ("justfile", 'test \\\n  profile="quick":', "just test"),
         ("justfile", "test:\ninvalid !", None),
-        ("justfile", "alias test := other\nother:", None),
+        ("justfile", "alias test := other\nother:", "just test"),
     ],
 )
 def test_repo_default_test_cmd_recognizes_callable_just_recipe(

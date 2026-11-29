@@ -625,12 +625,7 @@ def test_cleanup_uses_recorded_base_regardless_of_tracking(repo, upstream, merge
     state = repo / ".fan-out-state.json"
     state.write_text(json.dumps({"repo_root": str(repo), "agents": []}))
 
-    subprocess.run(
-        ["bash", str(SKILL / "fan-out.sh"), "cleanup", state],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    fanout(repo, "cleanup", state)
 
     assert git(repo, "branch", "--list", TASK_BRANCH) == ("" if merged else TASK_BRANCH)
     branch_config = git(repo, "config", "--local", "--list").splitlines()
@@ -738,6 +733,7 @@ fi
 """
     result = subprocess.run(
         ["bash", "-ec", race, "bash", SKILL / "fan-out.sh", state],
+        cwd=repo,
         env={
             **os.environ,
             "CHANGE": change,
@@ -759,12 +755,7 @@ def test_cleanup_keeps_branch_when_worktree_removal_fails(repo):
     state = repo / ".fan-out-state.json"
     state.write_text(json.dumps({"repo_root": str(repo), "agents": []}))
 
-    subprocess.run(
-        ["bash", str(SKILL / "fan-out.sh"), "cleanup", state],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    fanout(repo, "cleanup", state)
 
     assert git(worktree, "symbolic-ref", "HEAD") == f"refs/heads/{TASK_BRANCH}"
     assert git(worktree, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
@@ -888,6 +879,187 @@ def test_setup_in_main_checkout_with_separate_git_dir(repo, tmp_path):
     )
 
 
+@pytest.mark.parametrize("creator", ["main", "A", "B"])
+@pytest.mark.parametrize("reader", ["main", "B"])
+def test_records_survive_removing_linked_checkout(repo, creator, reader, trace):
+    checkouts = {"main": repo, "A": repo.with_name("a"), "B": repo.with_name("b")}
+    for name in ("A", "B"):
+        git(repo, "worktree", "add", "-b", name, str(checkouts[name]))
+    checkout = checkouts[creator]
+    worktree = Path(setup(checkout).stdout.strip())
+    branch = git(worktree, "branch", "--show-current")
+    git(worktree, "commit", "--allow-empty", "-qm", "worker")
+    tip = git(worktree, "rev-parse", "HEAD")
+    record = record_file(repo, branch=branch)
+    git(repo, "worktree", "remove", str(worktree))
+    git(repo, "worktree", "remove", str(checkouts["A"]))
+    cwd = checkouts[reader]
+    git(cwd, "switch", "--ignore-other-worktrees", creator)
+
+    row = f"{TASK_SLUG}\t{branch}\t{worktree}\t{tip}\t{creator}\n"
+    assert fanout(cwd, "inventory").stdout == row
+    original = record.read_text()
+    suffix = worktree.name.split("-fanout-", 1)[1]
+    forged = repo.with_name(f"b-fanout-{suffix}")
+    if forged == worktree:
+        forged = repo.with_name(f"repo-fanout-{suffix}")
+    forged.mkdir()
+    forged_record = original.replace(f"worktree={worktree}\n", f"worktree={forged}\n")
+    record.write_text(forged_record)
+    assert "invalid run record" in fanout(cwd, "inventory").stderr
+    env, calls = trace
+    for action in ("publish", "merge"):
+        refused = fanout(cwd, action, TASK_SLUG, tip, env=env, check=False)
+        assert refused.returncode == 1 and "invalid run record" in refused.stderr
+    assert not any(step for step, *_ in calls())
+    record.write_text(original)
+    origin = repo.with_name("origin.git")
+    git(repo, "init", "-q", "--bare", str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+    assert (
+        fanout(cwd, "publish", TASK_SLUG, tip, env=env).stdout == f"{branch}\tpushed\n"
+    )
+    assert git(origin, "rev-parse", f"refs/heads/{branch}") == tip
+    assert fanout(cwd, "merge", TASK_SLUG, tip).stdout == f"{branch}\tmerged\n"
+    record.write_text(forged_record)
+    assert "invalid run record" in fanout(cwd, "cleanup").stderr
+    assert record.exists() and git(repo, "rev-parse", f"refs/heads/{branch}") == tip
+    record.write_text(original)
+    assert f"Removed branch: {branch}" in fanout(cwd, "cleanup").stdout
+    assert not record.exists()
+
+
+@pytest.mark.parametrize("remaining", ["worker", "creator", "both", "neither"])
+def test_legacy_linked_record_uses_available_git_evidence(repo, remaining):
+    creator = repo.with_name("linked")
+    git(repo, "worktree", "add", "-b", "feature", str(creator))
+    stable = Path(setup(creator).stdout.strip())
+    legacy = stable.with_name(stable.name.replace("repo-fanout-", "linked-fanout-", 1))
+    branch = git(stable, "branch", "--show-current")
+    record = record_file(repo, branch=branch)
+    git(repo, "worktree", "move", str(stable), str(legacy))
+    record.write_text(
+        record.read_text().replace(f"worktree={stable}\n", f"worktree={legacy}\n")
+    )
+
+    cwd = creator
+    if remaining in {"creator", "neither"}:
+        git(repo, "worktree", "remove", str(legacy))
+    if remaining in {"worker", "neither"}:
+        git(repo, "worktree", "remove", str(creator))
+        git(repo, "switch", "feature")
+        cwd = repo
+    result = fanout(cwd, "inventory")
+    if remaining == "neither":
+        assert result.stdout == "" and "invalid run record" in result.stderr
+    else:
+        assert f"\t{branch}\t{legacy}\t" in result.stdout
+    if remaining == "both":
+        assert Path(setup(creator).stdout.strip()) == stable
+        assert stable.is_dir() and not legacy.exists()
+
+
+@pytest.mark.parametrize("backend", ["merge", "apply"])
+@pytest.mark.parametrize("rebase_checkout", ["main", "linked"])
+def test_cleanup_keeps_task_during_conflicted_rebase(repo, backend, rebase_checkout):
+    (repo / "conflict").write_text("base\n")
+    git(repo, "add", "conflict")
+    git(repo, "commit", "-qm", "start")
+    git(repo, "branch", "onto")
+    worktree = Path(setup(repo).stdout.strip())
+    (worktree / "conflict").write_text("task\n")
+    git(worktree, "commit", "-qam", "task change")
+    tip = git(worktree, "rev-parse", "HEAD")
+    git(repo, "merge", "--ff-only", tip)
+    unaffected = "2-unaffected"
+    unaffected_tree = fanout(
+        repo,
+        "setup",
+        unaffected,
+        repo,
+        env={**os.environ, "FANOUT_TEST_LITERAL_SLUG": "1"},
+    ).stdout.strip()
+    git(repo, "worktree", "remove", unaffected_tree)
+    git(repo, "switch", "onto")
+    (repo / "conflict").write_text("onto\n")
+    git(repo, "commit", "-qam", "conflicting change")
+    if rebase_checkout == "main":
+        git(repo, "worktree", "remove", str(worktree))
+        git(repo, "switch", TASK_BRANCH)
+        worktree = repo
+        cwd = repo.with_name("cleanup")
+        git(repo, "worktree", "add", "--detach", str(cwd), "main")
+    else:
+        cwd = repo
+    paused = subprocess.run(
+        ["git", "rebase", f"--{backend}", "onto"],
+        cwd=worktree,
+        capture_output=True,
+        check=False,
+    )
+    assert paused.returncode == 1 and b"CONFLICT" in paused.stdout
+    assert git(repo, "branch", "--list", "--format=%(worktreepath)", TASK_BRANCH) == ""
+    result = fanout(cwd, "cleanup")
+    assert (
+        f"Keeping branch {TASK_BRANCH}" in result.stderr and "rebase" in result.stderr
+    )
+    assert git(repo, "rev-parse", f"refs/heads/{TASK_BRANCH}") == tip
+    assert record_file(repo).is_file()
+    assert f"Removed branch: fanout/main-{unaffected}" in result.stdout
+    assert not record_file(repo, unaffected).exists()
+    git(worktree, "rebase", "--abort")
+
+
+@pytest.mark.parametrize("caller", ["main", "linked"])
+def test_cleanup_refuses_state_from_unrelated_checkout(repo, caller):
+    unrelated = repo.with_name("unrelated")
+    shutil.copytree(repo, unrelated)
+    worktree = Path(setup(unrelated).stdout.strip())
+    git(unrelated, "worktree", "remove", str(worktree))
+    record = record_file(unrelated)
+    original = record.read_bytes()
+    tip = git(unrelated, "rev-parse", f"refs/heads/{TASK_BRANCH}")
+    cwd = repo
+    if caller == "linked":
+        cwd = repo.with_name("linked")
+        git(repo, "worktree", "add", "-b", "other", str(cwd))
+    state = cwd / "external.json"
+    state.write_text(json.dumps({"repo_root": str(unrelated), "agents": []}))
+
+    result = fanout(cwd, "cleanup", state, check=False)
+    assert result.returncode == 1
+    assert "repo_root" in result.stderr and "does not match" in result.stderr
+    assert str(unrelated) in result.stderr and str(repo) in result.stderr
+    assert state.is_file() and record.read_bytes() == original
+    assert git(unrelated, "rev-parse", f"refs/heads/{TASK_BRANCH}") == tip
+
+
+def test_state_cleanup_keeps_workers_from_another_active_checkout(repo):
+    linked = repo.with_name("linked")
+    git(repo, "worktree", "add", "-b", "feature", str(linked))
+    local_worker = Path(setup(repo).stdout.strip())
+    other_worker = Path(setup(linked).stdout.strip())
+    state = repo / ".fan-out-state.json"
+    state.write_text(json.dumps({"repo_root": str(repo), "agents": []}))
+    fanout(repo, "cleanup", state)
+    assert not local_worker.exists()
+    assert other_worker.is_dir()
+    fanout(
+        linked, "cleanup", check=True
+    )  # Record-only cleanup respects the live worker.
+    state = linked / ".fan-out-state.json"
+    state.write_text(json.dumps({"repo_root": str(linked), "agents": []}))
+    rejected = fanout(linked, "cleanup", state, check=False)
+    assert (
+        rejected.returncode == 1
+        and "does not match the main checkout" in rejected.stderr
+    )
+    assert state.is_file() and other_worker.is_dir()
+    state.write_text(json.dumps({"repo_root": str(repo), "agents": []}))
+    fanout(linked, "cleanup", state)
+    assert not state.exists() and not other_worker.exists()
+
+
 @pytest.mark.parametrize(
     ("linked", "cleanup_mode"),
     [
@@ -932,7 +1104,7 @@ def test_checkout_root_workflow(
         )
 
     worktree = Path(setup(cwd).stdout.strip())
-    assert worktree.name.startswith(f"{checkout.name}-fanout-")
+    assert worktree.name.startswith(f"{repo.name}-fanout-")
     git(worktree, "commit", "--allow-empty", "-qm", "worker")
     branch = git(worktree, "branch", "--show-current")
     tip = git(worktree, "rev-parse", "HEAD")
@@ -950,7 +1122,9 @@ def test_checkout_root_workflow(
     assert from_checkout("merge", TASK_SLUG, tip).stdout == f"{branch}\tmerged\n"
     if cleanup_mode == "state":
         state = checkout / ".fan-out-state.json"
-        state.write_text(json.dumps({"repo_root": str(cwd), "agents": []}))
+        state.write_text(
+            json.dumps({"repo_root": str(repo if linked else cwd), "agents": []})
+        )
         result = from_checkout("cleanup", state)
         assert not state.exists()
     else:
