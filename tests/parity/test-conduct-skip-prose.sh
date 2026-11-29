@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-conduct-skip-prose.sh — pin the conduct handback and test command prose,
 # the dev-plan Validation cmd wording, the README conduct row's harness scope,
-# the AGENTS.md conduct summary and the CHANGELOG --no-tests entry.
+# and the AGENTS.md conduct summary (found by its `skein:conduct` token).
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
 
@@ -165,13 +165,21 @@ conduct_row="$(grep -E '^\| conduct \|' "$ROOT_DIR/README.md" || true)"
 has "$conduct_row" 'on Claude and Codex, hands back before spawning when no test command resolves' "README conduct row scopes the handback to Claude and Codex"
 has "$conduct_row" 'Pi has neither flag' "README conduct row says Pi lacks --test-cmd and --no-tests"
 
-agents_conduct="$(grep -E '^4\. `skein:conduct`' "$ROOT_DIR/AGENTS.md" || true)"
+# The AGENTS.md summary is found by its `skein:conduct` token, not its list
+# number, so renumbering the workflow list cannot break or blind this check.
+agents_conduct_entry() {
+	grep -E '^[0-9]+\. `skein:conduct`' "$1" || true
+}
+agents_conduct="$(agents_conduct_entry "$ROOT_DIR/AGENTS.md")"
 has "$agents_conduct" 'test command does not resolve' "AGENTS.md conduct summary names the no-test-command handback"
 has "$agents_conduct" '`--no-tests` is the explicit opt-in' "AGENTS.md conduct summary names the --no-tests opt-in"
+renumbered="$(mktemp)"
+sed -E 's/^[0-9]+\. `skein:conduct`/99. `skein:conduct`/' "$ROOT_DIR/AGENTS.md" >"$renumbered"
+has "$(agents_conduct_entry "$renumbered")" '`--no-tests` is the explicit opt-in' "AGENTS.md conduct summary is still found after the list is renumbered"
+rm -f "$renumbered"
 
-# [Unreleased] or the release that ships it, so cutting the release keeps this green.
-unreleased="$(awk '/^## \[0\.13\.0\]/{exit} {print}' "$ROOT_DIR/CHANGELOG.md")"
-has "$unreleased" '--no-tests' "CHANGELOG.md mentions --no-tests above [0.13.0]"
+# No CHANGELOG pin: a version-bounded region goes blind after the next release,
+# and an [Unreleased]-bounded one fails once the release moves the entry.
 
 if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-conduct-skip-prose.sh'; then
 	pass "registered in justfile parity-tests"

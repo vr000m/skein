@@ -8,7 +8,9 @@
 #   - each file's occurrence count equals its pinned allowlist count; a file
 #     not on the allowlist must have zero;
 #   - zero push occurrences in non-Markdown files (.sh, .py, .js, lib files),
-#     including argv-form pushes;
+#     including argv-form pushes, with one carve-out: each mirror's
+#     fan-out.sh, whose `publish` subcommand (option 2) holds exactly two
+#     shell-form pushes (base, then the approved task OID) and no argv push;
 #   - the four conduct worker prompts keep their push on a "Do NOT run" line.
 # Tables pin what the two patterns match, on single lines and across joined
 # continuation lines. Mutants run against scratch copies
@@ -49,9 +51,10 @@ ALLOWLIST=(
 	"1|plugins/skein-codex/skills/conduct/implementer-prompt.md"
 	"1|plugins/skein-codex/skills/conduct/test-writer-prompt.md"
 	"1|plugins/skein-codex/skills/fan-out/agent-prompt.md"
-	# Fan-out option 2: base branch push + task branch push, per mirror.
-	"2|plugins/skein/skills/fan-out/SKILL.md"
-	"2|plugins/skein-codex/skills/fan-out/SKILL.md"
+	# Fan-out option 2: `fan-out.sh publish` pushes the base branch, then the
+	# approved task OID, per mirror. Both fan-out SKILL.md files hold none.
+	"2|plugins/skein/skills/fan-out/fan-out.sh"
+	"2|plugins/skein-codex/skills/fan-out/fan-out.sh"
 	# Release skills: the release flow legitimately pushes the tag.
 	"15|plugins/skein/skills/release/SKILL.md"
 	"15|plugins/skein-codex/skills/release/SKILL.md"
@@ -67,6 +70,12 @@ PROHIBITION_ONLY=(
 FANOUT_SKILLS=(
 	"plugins/skein/skills/fan-out/SKILL.md"
 	"plugins/skein-codex/skills/fan-out/SKILL.md"
+)
+# The only non-Markdown files exempt from zero tolerance (shell form only;
+# their count is still pinned by ALLOWLIST).
+SCRIPT_CARVE_OUT=(
+	"plugins/skein/skills/fan-out/fan-out.sh"
+	"plugins/skein-codex/skills/fan-out/fan-out.sh"
 )
 
 pinned_count() {
@@ -100,7 +109,7 @@ scan_tree() {
 		[[ -n "$file" ]] || continue
 		seen+=("$file")
 		expected="$(pinned_count "$file")"
-		if [[ "$file" != *.md ]]; then
+		if [[ "$file" != *.md ]] && ! in_list "$file" "${SCRIPT_CARVE_OUT[@]}"; then
 			echo "VIOLATION $file: [non-markdown] $count push occurrence(s) in a non-Markdown file (zero tolerance)"
 			found=1
 		elif [[ "$expected" -eq 0 ]]; then
@@ -335,15 +344,33 @@ done
 for f in "${FANOUT_SKILLS[@]}"; do
 	d="$(fresh)"
 	echo 'git push origin main' >>"$d/$f"
-	expect_fail "second fan-out push outside option 2 in $f" "$d" "$f" pinned-count
+	expect_fail "push in fan-out $f (option 2 lives in fan-out.sh)" "$d" "$f" unlisted-file
+	d="$(fresh)"
+	echo 'git -C "$worktree" push origin main' >>"$d/$f"
+	expect_fail "git -C form push in fan-out $f" "$d" "$f" unlisted-file
+done
+
+for f in "${SCRIPT_CARVE_OUT[@]}"; do
+	d="$(fresh)"
+	printf '%s\n' 'git push origin main' >>"$d/$f"
+	expect_fail "third push in $f" "$d" "$f" pinned-count
+	d="$(fresh)"
+	awk '!done && sub(/^\tgit push --no-follow-tags/, "\tgit push;git push --no-follow-tags") { done = 1 } { print }' "$d/$f" >"$d/$f.new"
+	mv "$d/$f.new" "$d/$f"
+	expect_fail "adjacent push after ';' on the publish base push line of $f" "$d" "$f" pinned-count
+	d="$(fresh)"
+	awk '!done && /^\tgit push --no-follow-tags/ { done = 1; next } { print }' "$d/$f" >"$d/$f.new"
+	mv "$d/$f.new" "$d/$f"
+	expect_fail "publish push removed from $f" "$d" "$f" pinned-count
+	d="$(fresh)"
+	printf '%s\n' 'run(["git", "push", "origin"])' >>"$d/$f"
+	expect_fail "argv-form push in $f (no argv carve-out)" "$d" "$f" non-markdown
 done
 
 d="$(fresh)"
-f=plugins/skein/skills/fan-out/SKILL.md
-sed 's#git -C "$worktree" push#git -CWT push#' "$d/$f" >"$d/$f.new"
-mv "$d/$f.new" "$d/$f"
-echo 'git -C OTHER push origin main' >>"$d/$f"
-expect_fail "git -C form push added" "$d" "$f" pinned-count
+f=plugins/skein/skills/fan-out/publish-helper.sh
+printf '#!/usr/bin/env bash\ngit push origin main\n' >"$d/$f"
+expect_fail "push in a sibling script of fan-out.sh (carve-out is one file)" "$d" "$f" non-markdown
 
 for f in plugins/skein/skills/conduct/implementer-prompt.md plugins/skein-codex/skills/conduct/test-writer-prompt.md; do
 	d="$(fresh)"
@@ -448,13 +475,6 @@ d="$(fresh)"
 f=plugins/skein/skills/review-gauntlet/SKILL.md
 printf '%s\n' 'Then run git -C path\ with\ spaces' 'push origin topic.' >>"$d/$f"
 expect_fail "escaped-space git -C push split across lines in an unlisted skill file" "$d" "$f" unlisted-file
-
-for f in "${FANOUT_SKILLS[@]}"; do
-	d="$(fresh)"
-	awk '!done && sub(/^git push --no-follow-tags/, "git push;git push --no-follow-tags") { done = 1 } { print }' "$d/$f" >"$d/$f.new"
-	mv "$d/$f.new" "$d/$f"
-	expect_fail "adjacent push after ';' on the option-2 base push line of $f" "$d" "$f" pinned-count
-done
 
 d="$(fresh)"
 printf '%s\n' 'The worker never git pushes; git pushd is a shell builtin.' >>"$d/plugins/skein/skills/review-gauntlet/SKILL.md"

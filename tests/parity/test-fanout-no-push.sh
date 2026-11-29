@@ -4,15 +4,18 @@
 # Owns fan-out POSITION and WORDING, not counts (the per-file push counts belong
 # to tests/parity/test-no-ungated-push.sh). A push is PUSH_RE, counted after
 # join_lines joins continuation lines, and the option-2 region is
-# option2_region, all from tests/parity/push-lib.sh. Both mirrors:
+# option2_region, all from tests/parity/push-lib.sh. Option 2 publishes through
+# `fan-out.sh publish`, so SKILL.md itself holds no push. Both mirrors:
 #   - position: the worker prompt has no push outside the "Do NOT run
-#     `git push`" prohibition; Phase 5 has no push; every SKILL.md push sits
-#     inside the option-2 region (its paragraph and the code blocks it
-#     introduces, not the text after them);
+#     `git push`" prohibition; Phase 5 has no push; SKILL.md has no push outside
+#     a prohibition line; every fan-out.sh push sits inside cmd_publish;
 #   - wording: the worker prompt carries the prohibition; the Phase 5 summary
 #     example says `local`, not `pushed`, and Phase 5 states that options 1, 3
-#     and 4 push nothing; Phase 6 states the merge path never pushes; the option-2
-#     region says `pushed`; Phase 7 says unmerged `fanout/*` branches stay local.
+#     and 4 push nothing and runs `fan-out.sh inventory`; Phase 6 states the
+#     merge path never pushes; the option-2 region runs `fan-out.sh publish`
+#     with the approved slug and tip OID and says `pushed`; Phase 7 says
+#     unmerged `fanout/*` branches stay local; SKILL.md spells no base-branch
+#     literal for the model to substitute.
 # Position mutants run against scratch copies and must each fail naming the rule.
 # Also checks that just ci runs each mirror's whole fan-out pytest directory.
 #
@@ -55,6 +58,12 @@ count_pushes() {
 	{ join_lines | grep -oE "$PUSH_RE" || true; } | wc -l | tr -d ' '
 }
 
+# publish_function FILE -> the cmd_publish function body, from its opening line
+# to the first column-zero closing brace.
+publish_function() {
+	awk '/^cmd_publish\(\) \{/ { on = 1 } on { print } on && /^\}/ { exit }' "$1"
+}
+
 # position_violations DIR -> one "VIOLATION [rule] detail" line per breach in
 # the fan-out skill directory DIR; exit status 1 when any were printed.
 position_violations() {
@@ -68,10 +77,15 @@ position_violations() {
 		echo "VIOLATION [phase5-push] Phase 5 contains a push command"
 		found=1
 	fi
-	total="$(count_pushes <"$dir/SKILL.md")"
-	opt2="$(option2_region "$dir/SKILL.md" | count_pushes)"
+	stray="$({ join_lines <"$dir/SKILL.md" | grep -vF "$PROHIBITION" || true; } | count_pushes)"
+	if [[ "$stray" -ne 0 ]]; then
+		echo "VIOLATION [skill-push] $stray push occurrence(s) in SKILL.md (option 2 publishes through fan-out.sh)"
+		found=1
+	fi
+	total="$(count_pushes <"$dir/fan-out.sh")"
+	opt2="$(publish_function "$dir/fan-out.sh" | count_pushes)"
 	if [[ "$opt2" -lt 1 || "$total" -ne "$opt2" ]]; then
-		echo "VIOLATION [option2-region] $total push occurrence(s) in SKILL.md, only $opt2 inside the option-2 region"
+		echo "VIOLATION [publish-function] $total push occurrence(s) in fan-out.sh, only $opt2 inside cmd_publish"
 		found=1
 	fi
 	return "$found"
@@ -102,6 +116,11 @@ check_wording() {
 		else
 			fail "$label: Phase 5 must state that options 1, 3 and 4 push nothing"
 		fi
+		if grep -qE '^"[^"]*/fan-out\.sh" inventory$' <<<"$p5"; then
+			pass "$label: Phase 5 lists candidates with fan-out.sh inventory"
+		else
+			fail "$label: Phase 5 must run fan-out.sh inventory"
+		fi
 	fi
 
 	p6="$(section "$skill" '^### Phase 6')"
@@ -113,10 +132,22 @@ check_wording() {
 	opt2="$(option2_region "$skill")"
 	if [[ -z "$opt2" ]]; then
 		fail "$label: could not extract the 'For option 2 (PRs)' region"
-	elif grep -qF '`pushed`' <<<"$opt2"; then
-		pass "$label: option-2 region reports branches as pushed"
 	else
-		fail "$label: option-2 region must say branches are reported as \`pushed\`"
+		if grep -qF '`pushed`' <<<"$opt2"; then
+			pass "$label: option-2 region reports branches as pushed"
+		else
+			fail "$label: option-2 region must say branches are reported as \`pushed\`"
+		fi
+		if grep -qE '^"[^"]*/fan-out\.sh" publish "\$TASK_SLUG" "\$EXPECTED_TIP_OID"$' <<<"$opt2"; then
+			pass "$label: option-2 region publishes through fan-out.sh with the approved slug and tip OID"
+		else
+			fail "$label: option-2 region must run fan-out.sh publish \"\$TASK_SLUG\" \"\$EXPECTED_TIP_OID\""
+		fi
+	fi
+	if grep -qE "BASE_BRANCH=|<resolved-base-branch>|base_branch=" "$skill"; then
+		fail "$label: SKILL.md spells a base-branch value for the model to substitute"
+	else
+		pass "$label: SKILL.md leaves the base branch to fan-out.sh (no substituted literal)"
 	fi
 
 	p7="$(awk '/^### Phase 7/{on=1} on{print}' "$skill")"
@@ -170,29 +201,35 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 		echo "$d"
 	}
 
-	# Same count, wrong place: the base push leaves option 2 for the file end.
-	base_push='git push --no-follow-tags --recurse-submodules=no origin "refs/heads/$base_branch:refs/heads/$base_branch"'
-	grep -qF "$base_push" "$clean/SKILL.md" || fail "$label: option 2 lacks the base push line $base_push"
+	# Same count, wrong place: a publish push moves out of cmd_publish.
+	task_push_re='^[[:blank:]]*git push --no-follow-tags --recurse-submodules=no -- "\$origin_url" "\$expected_tip_oid:'
+	grep -qE "$task_push_re" "$clean/fan-out.sh" || fail "$label: cmd_publish lacks the OID-bound task push"
 	d="$(fresh)"
-	grep -vF "$base_push" "$d/SKILL.md" >"$d/SKILL.md.new"
-	mv "$d/SKILL.md.new" "$d/SKILL.md"
-	echo "$base_push" >>"$d/SKILL.md"
-	expect_violation "$label: base push moved to the end of SKILL.md" "$d" option2-region
+	moved="$(grep -E "$task_push_re" "$d/fan-out.sh")"
+	grep -vE "$task_push_re" "$d/fan-out.sh" >"$d/fan-out.sh.new"
+	printf '%s\n' "$moved" >>"$d/fan-out.sh.new"
+	mv "$d/fan-out.sh.new" "$d/fan-out.sh"
+	expect_violation "$label: task push moved out of cmd_publish to the end of fan-out.sh" "$d" publish-function
 
-	# Same count, text after the option-2 code blocks but before the next heading.
 	d="$(fresh)"
-	grep -vF "$base_push" "$d/SKILL.md" >"$d/SKILL.md.new"
-	mv "$d/SKILL.md.new" "$d/SKILL.md"
-	insert_before "$d/SKILL.md" '^### Review Gauntlet Auto-Chain' \
-		"For every option, first run \`$base_push\`."
-	expect_violation "$label: base push moved below the option-2 code blocks" "$d" option2-region
+	moved="$(grep -E "$task_push_re" "$d/fan-out.sh")"
+	grep -vE "$task_push_re" "$d/fan-out.sh" | awk -v line="$moved" '{ print } /^cmd_inventory\(\) \{/ { print line }' >"$d/fan-out.sh.new"
+	mv "$d/fan-out.sh.new" "$d/fan-out.sh"
+	expect_violation "$label: task push moved into cmd_inventory" "$d" publish-function
 
-	# Same count, wrong place, split across lines: only the joined count sees it.
+	# A push back in SKILL.md, plain, inside the option-2 block, or continued.
 	d="$(fresh)"
-	grep -vF "$base_push" "$d/SKILL.md" >"$d/SKILL.md.new"
+	echo 'git push --no-follow-tags origin "refs/heads/main:refs/heads/main"' >>"$d/SKILL.md"
+	expect_violation "$label: push appended to SKILL.md" "$d" skill-push
+
+	d="$(fresh)"
+	awk '{ print } /fan-out\.sh" publish "\$TASK_SLUG"/ { print "git push origin \"$TASK_BRANCH\"" }' "$d/SKILL.md" >"$d/SKILL.md.new"
 	mv "$d/SKILL.md.new" "$d/SKILL.md"
-	printf '%s\n' "git \\" '  push origin "$base_branch"' >>"$d/SKILL.md"
-	expect_violation "$label: base push moved to the end of SKILL.md as a continued command" "$d" option2-region
+	expect_violation "$label: push added inside the option-2 code block" "$d" skill-push
+
+	d="$(fresh)"
+	printf '%s\n' "git \\" '  push origin "$TASK_BRANCH"' >>"$d/SKILL.md"
+	expect_violation "$label: continued push appended to SKILL.md" "$d" skill-push
 
 	d="$(fresh)"
 	insert_before "$d/SKILL.md" '^### Phase 6' 'Then run `git'$'\t''push -u origin <branch>`.'

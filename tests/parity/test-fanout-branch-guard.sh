@@ -30,11 +30,11 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 
 g() { git -c user.name=t -c user.email=t@t.invalid -c commit.gpgsign=false "$@"; }
 
-# setup_in SCRIPT REPO -> sets SETUP_ERR (stderr) and SETUP_RC for `setup main 1-foo REPO`.
+# setup_in SCRIPT REPO -> sets SETUP_ERR (stderr) and SETUP_RC for `setup 1-foo REPO` (base: the checked-out main).
 # Not run in a command substitution, so SETUP_RC survives in this shell.
 setup_in() {
 	local script="$1" repo="$2" errfile="$TMP_ROOT/setup.err"
-	FANOUT_TEST_LITERAL_SLUG=1 bash "$script" setup main 1-foo "$repo" >/dev/null 2>"$errfile" && SETUP_RC=0 || SETUP_RC=$?
+	FANOUT_TEST_LITERAL_SLUG=1 bash "$script" setup 1-foo "$repo" >/dev/null 2>"$errfile" && SETUP_RC=0 || SETUP_RC=$?
 	SETUP_ERR="$(cat "$errfile")"
 }
 

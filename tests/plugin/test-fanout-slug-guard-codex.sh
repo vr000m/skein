@@ -24,17 +24,18 @@
 # refs/heads/fanout/main-<slug>. Without that half the fixed-point guard's
 # anti-collision purpose would be untested.
 #
-# BASE BRANCH. The base branch reaches `git worktree add` as a revision
+# BASE BRANCH. setup reads the base from the main checkout's current branch
+# (no caller-spelled base), and it reaches `git worktree add` as a revision
 # argument, so it is validated at the same boundary: a leading '-' (which git
-# would parse as an option) and anything `git check-ref-format` rejects are
-# refused with "refusing base branch".
+# would parse as an option), a detached HEAD, and a HEAD git cannot resolve are
+# all refused before any record, branch or worktree exists.
 #
 # TASK BINDING. The shape guards above can only ever say whether a slug is
 # WELL-FORMED, never whether it names the task the user approved. While the
 # model derived the slug itself, `7-delete-api` and `7-add-api` were equally
 # acceptable for approved task 7 -- and setup force-removes whatever worktree
 # already stands at the path it derives. So the slug is no longer accepted at
-# all in the skill's call shape: `setup <base> --plan <path> --task-id N
+# all in the skill's call shape: `setup --plan <path> --task-id N
 # --plan-sha256 <hex> <repo-root>` takes an ORDINAL and a plan DIGEST, and
 # re-derives task N's slug from the plan's own bytes with the same function
 # `tasks` published them with. The tests below assert the four halves of that:
@@ -42,7 +43,7 @@
 # a box mid-run does not renumber later tasks), a mismatched same-ID slug has no
 # input that produces it, an absent ordinal and a stale digest both refuse with
 # no worktree created, and the plan path is containment-guarded before it is
-# read. The positional `setup <base> <slug> <repo-root>` form is kept as a
+# read. The positional `setup <slug> <repo-root>` form is kept as a
 # test-only entry point, which is how the regex and fixed-point branches above
 # are still driven directly.
 #
@@ -104,19 +105,15 @@ printf 'seed\n' >"$SCRATCH/README.md"
 git -C "$SCRATCH" add README.md
 git -C "$SCRATCH" commit -q -m "seed"
 
-# run_setup_base <base-branch> <slug> — echo rc on line 1, output on the rest.
-run_setup_base() {
+# run_setup <slug> — echo rc on line 1, output on the rest. The base is the
+# scratch repo's checked-out branch, main.
+run_setup() {
 	local out rc
 	set +e
-	out="$(bash "$FANOUT_SH" setup "$1" "$2" "$SCRATCH" 2>&1)"
+	out="$(bash "$FANOUT_SH" setup "$1" "$SCRATCH" 2>&1)"
 	rc=$?
 	set -e
 	printf '%s\n%s\n' "$rc" "$out"
-}
-
-# run_setup <slug> — the same against the scratch repo's own branch, main.
-run_setup() {
-	run_setup_base main "$1"
 }
 
 # --- plan fixture: the checklist every task-binding test derives from --------
@@ -156,7 +153,7 @@ plan_sha() {
 run_setup_plan() {
 	local out rc plan="${3:-$PLAN}"
 	set +e
-	out="$(bash "$FANOUT_SH" setup main --plan "$plan" --task-id "$1" --plan-sha256 "$2" "$SCRATCH" 2>&1)"
+	out="$(bash "$FANOUT_SH" setup --plan "$plan" --task-id "$1" --plan-sha256 "$2" "$SCRATCH" 2>&1)"
 	rc=$?
 	set -e
 	printf '%s\n%s\n' "$rc" "$out"
@@ -257,13 +254,20 @@ expect_refused "(h2) slug '1-a-' (slugify strips the trailing '-') is refused" '
 LONG_SLUG="1-$(printf 'a%.0s' $(seq 1 49))"
 expect_refused "(i) a 51-character slug (slugify truncates to 50) is refused" "$LONG_SLUG"
 
-# expect_refused_base <label> <base-branch> — the base-branch guard fires.
+# expect_refused_base <label> <head-line> <message> — point the scratch HEAD at
+# <head-line> (written straight to .git/HEAD, since git refuses to create most
+# of these names), run setup, and require a refusal naming <message> with no
+# record, branch or worktree left behind. HEAD is restored to main afterwards.
 expect_refused_base() {
-	local label="$1" base="$2" raw rc out
-	raw="$(run_setup_base "$base" '1-ok-base')"
+	local label="$1" head_line="$2" message="$3" raw rc out
+	printf '%s\n' "$head_line" >"$SCRATCH/.git/HEAD"
+	raw="$(run_setup '1-ok-base')"
+	printf 'ref: refs/heads/main\n' >"$SCRATCH/.git/HEAD"
 	rc="$(printf '%s' "$raw" | head -1)"
 	out="$(printf '%s' "$raw" | tail -n +2)"
-	if [[ "$rc" -ne 0 && "$out" == *"refusing base branch"* ]]; then
+	if [[ "$rc" -ne 0 && "$out" == *"$message"* && ! -e "$SCRATCH/.git/skein-fanout/1-ok-base.rec" &&
+		! -d "$WORKDIR/repo-fanout-1-ok-base" ]] &&
+		! git -C "$SCRATCH" for-each-ref --format='%(refname)' | grep -q -- '-1-ok-base$'; then
 		pass "$label"
 	else
 		fail "$label (rc=$rc out='$out')"
@@ -273,10 +277,10 @@ expect_refused_base() {
 # --- (j) base-branch guard ---------------------------------------------------
 # A leading '-' is the case `git check-ref-format` cannot see: git would parse
 # it as an option to `worktree add`, so it is rejected on its own.
-expect_refused_base "(j1) base branch '-main' is refused" '-main'
-expect_refused_base "(j2) base branch 'ma in' is refused" 'ma in'
-expect_refused_base "(j3) base branch 'a..b' is refused" 'a..b'
-expect_refused_base "(j4) an empty base branch is refused" ''
+expect_refused_base "(j1) base branch '-main' is refused" 'ref: refs/heads/-main' 'refusing base branch'
+expect_refused_base "(j2) base branch 'ma in' is refused" 'ref: refs/heads/ma in' 'cannot read current branch'
+expect_refused_base "(j3) base branch 'a..b' is refused" 'ref: refs/heads/a..b' 'cannot read current branch'
+expect_refused_base "(j4) a detached HEAD (empty base branch) is refused" "$(git -C "$SCRATCH" rev-parse HEAD)" 'refusing base branch'
 
 # --- (k) task binding: the ordinal, not a slug, is what the caller supplies --
 write_plan
@@ -322,7 +326,7 @@ fi
 # quietly preferring one over the other: there is exactly one source of the
 # slug in this call shape.
 set +e
-k2b_out="$(bash "$FANOUT_SH" setup main --plan "$PLAN" --task-id 7 --plan-sha256 "$K_SHA" 7-delete-api-endpoint "$SCRATCH" 2>&1)"
+k2b_out="$(bash "$FANOUT_SH" setup --plan "$PLAN" --task-id 7 --plan-sha256 "$K_SHA" 7-delete-api-endpoint "$SCRATCH" 2>&1)"
 k2b_rc=$?
 set -e
 if [[ "$k2b_rc" -ne 0 && "$k2b_out" == *"exactly one <repo-root>"* ]] &&
@@ -462,7 +466,7 @@ done
 # (k11) the digest is mandatory on setup: an unpinned --plan is not a lesser
 # form of the call, it is the vulnerability the digest exists to close.
 set +e
-k11_out="$(bash "$FANOUT_SH" setup main --plan "$PLAN" --task-id 7 "$SCRATCH" 2>&1)"
+k11_out="$(bash "$FANOUT_SH" setup --plan "$PLAN" --task-id 7 "$SCRATCH" 2>&1)"
 k11_rc=$?
 set -e
 if [[ "$k11_rc" -ne 0 && "$k11_out" == *"--plan-sha256"* ]] && ! sibling_exists "7-add-api-endpoint"; then
@@ -544,7 +548,7 @@ fi
 # (m1) happy path, with the state file LYING about the branch: a real
 # setup-made worktree whose entry names `main`. The worktree goes, the branch
 # git actually attached to it goes, and `main` is untouched.
-m1_wt="$(bash "$FANOUT_SH" setup main 3-cleanup-ok "$SCRATCH")"
+m1_wt="$(bash "$FANOUT_SH" setup 3-cleanup-ok "$SCRATCH")"
 M1_STATE="$WORKDIR/m1-state.json"
 python3 - "$M1_STATE" "$SCRATCH" "$m1_wt" <<'PYEOF'
 import json, sys
@@ -644,7 +648,7 @@ git -C "$SCRATCH" branch -D not-a-fanout-branch >/dev/null 2>&1 || true
 # (n2) the real worktree directory deleted by hand before cleanup. git still
 # lists the entry (marked `prunable`) with its `branch` line, so the branch is
 # still deleted with no state-file fallback in play.
-n2_wt="$(bash "$FANOUT_SH" setup main 7-rmrf "$SCRATCH")"
+n2_wt="$(bash "$FANOUT_SH" setup 7-rmrf "$SCRATCH")"
 rm -rf "$n2_wt"
 N2_STATE="$WORKDIR/n2-state.json"
 python3 - "$N2_STATE" "$SCRATCH" "$n2_wt" <<'PYEOF'
@@ -740,7 +744,7 @@ done
 write_plan
 O_SHA="$(plan_sha)"
 set +e
-o_wt="$(bash "$FANOUT_SH" setup main --plan "$PLAN" --task-id 4 --plan-sha256 "$O_SHA" "$SCRATCH/." 2>&1)"
+o_wt="$(bash "$FANOUT_SH" setup --plan "$PLAN" --task-id 4 --plan-sha256 "$O_SHA" "$SCRATCH/." 2>&1)"
 o_rc=$?
 set -e
 O_STATE="$WORKDIR/o-state.json"
@@ -757,7 +761,9 @@ PYEOF
 set +e
 o_out="$(bash "$FANOUT_SH" cleanup "$O_STATE" 2>&1)"
 set -e
-if [[ "$o_rc" -eq 0 && "$o_wt" == "$WORKDIR/repo-fanout-4-fourth-thing" && ! -d "$o_wt" ]] &&
+# setup resolves the root physically (pwd -P), so compare against the physical
+# spelling of WORKDIR (macOS mktemp paths sit under the /var -> /private/var link).
+if [[ "$o_rc" -eq 0 && "$o_wt" == "$(cd -P -- "$WORKDIR" && pwd -P)/repo-fanout-4-fourth-thing" && ! -d "$o_wt" ]] &&
 	! git -C "$SCRATCH" rev-parse --verify --quiet 'refs/heads/fanout/main-4-fourth-thing' >/dev/null; then
 	pass "(o) setup with a repo root spelled '<repo>/.' builds a sibling worktree cleanup can remove"
 else
@@ -767,7 +773,7 @@ fi
 # (o2) a relative repo root is refused outright: `git -C` makes it meaningless
 # and every guard reasons about absolute paths.
 set +e
-o2_out="$(bash "$FANOUT_SH" setup main --plan "$PLAN" --task-id 4 --plan-sha256 "$O_SHA" "relative/repo" 2>&1)"
+o2_out="$(bash "$FANOUT_SH" setup --plan "$PLAN" --task-id 4 --plan-sha256 "$O_SHA" "relative/repo" 2>&1)"
 o2_rc=$?
 set -e
 if [[ "$o2_rc" -ne 0 && "$o2_out" == *"refusing repo root"* ]]; then
@@ -782,7 +788,7 @@ fi
 # stays for these guard tests, so it must be inert in the shipped script unless
 # FANOUT_TEST_LITERAL_SLUG=1 is set explicitly.
 set +e
-p1_out="$(env -u FANOUT_TEST_LITERAL_SLUG bash "$FANOUT_SH" setup main 7-delete-api "$SCRATCH" 2>&1)"
+p1_out="$(env -u FANOUT_TEST_LITERAL_SLUG bash "$FANOUT_SH" setup 7-delete-api "$SCRATCH" 2>&1)"
 p1_rc=$?
 set -e
 if [[ "$p1_rc" -ne 0 && "$p1_out" == *"refusing positional slug form"* && ! -d "$WORKDIR/repo-fanout-7-delete-api" ]] &&
