@@ -22,7 +22,8 @@ Helper modules for preflight and state handling:
 - `schema.py` — last-fenced-block extraction + role-specific report validation (raises `SchemaError`). Stdlib only.
 - `runner.py` — test-command subprocess wrapper with portable wall-clock timeout via `subprocess.run(timeout=...)`. Returns `TestResult(returncode, output, timed_out, duration_seconds)`.
 - `progress.py` — fix-loop progress signatures. Probes `git diff --cached --stat -w` once per process and falls back to sorted `--name-only` canonicalisation with a one-shot warning if local git rejects that flag combination. Stdlib only.
-- `ci_parity.py` — local CI entrypoint detection for the end-of-plan parity gate, with shared Just and npm probes for phase-test resolution. Detection priority: `just ci`, `make ci`, `npm run ci`, `cargo test --all`; workflow files are intentionally not detected (not locally executable). Stdlib only.
+- `repo_probes.py` — shared Just, Make and npm probes for phase tests, lint and local CI. Each takes the repository root and the recipe, target or script name. Stdlib only.
+- `ci_parity.py` — local CI entrypoint detection for the end-of-plan parity gate. Detection priority: `just ci`, `make ci`, `npm run ci`, `cargo test --all`; workflow files are intentionally not detected (not locally executable). Stdlib only.
 - `fileutil.py` — filesystem primitives: `atomic_write_result_file` (crash-safe write via `tempfile.mkstemp` + `os.replace`, used by the ci-parity result-file path), `validate_plan_id` (canonical 12-char lowercase-hex shape check), `ensure_under_directory` (resolved-path containment guard). Stdlib only.
 
 Deterministic tests under `tests/` (run via `uvx pytest plugins/skein/skills/conduct/tests/ -v && bash plugins/skein/skills/conduct/tests/test_skill_spawn_grep.sh`).
@@ -159,8 +160,8 @@ Resolve once per phase before spawning either worker. Use the first match:
 3. Probe repo defaults in this order:
    - `package.json` with a `scripts.test` entry → `npm test`. Parse JSON as UTF-8 with an optional leading BOM and require a nonempty string in the top-level `scripts` object.
    - `pyproject.toml` with `[tool.pytest.ini_options]` → `uvx pytest`.
-   - `Makefile` with a column-zero `test:` target → `make test`.
-   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. The recipe must appear under `recipes.test`. Reject it if it or any recipe reachable through its `dependencies` has a `confirm` attribute. Visit each recipe at most once. Each entry in its `parameters` must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe.
+   - `Makefile` with a column-zero `test:` target → `make test`. Accept optional space before the colon and double-colon rules. Ignore variable assignments such as `test := value`.
+   - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. The recipe must appear under `recipes.test`. Resolve dependency names relative to the declaring module, following each `::` segment through nested `modules` to the owning `recipes` map. Visit each resolved recipe at most once. Reject the root recipe if any dependency cannot be resolved or any reachable recipe, including the root, has a `confirm` attribute. Each root parameter must have a default or be a zero-minimum `star` parameter. If `just` is unavailable or parsing fails, continue as if there is no recipe.
 
 If no test command resolves and `--no-tests` is unset, hand back before spawning any worker, including in autonomous mode. Set `state.status = "awaiting_user"` and persist this blocker with the phase label and concrete plan path substituted:
 
@@ -333,7 +334,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 The gate resolves the CI command in this order. Workflows under `.github/workflows/` are intentionally NOT in scope — they require external tooling like `act` to run locally and would produce confusing soft-dep fall-through.
 
 1. `just ci` — local `justfile` or `Justfile` at repo root with an active `ci` recipe callable without arguments, using the same parser probe as Step 2b.
-2. `make ci` — `Makefile` at repo root with a `ci:` target.
+2. `make ci` — `Makefile` at repo root with a `ci:` rule, using the same Make probe as Step 2b.
 3. `npm run ci` — `package.json` with a `"ci"` script entry.
 4. `cargo test --all` — `Cargo.toml` at repo root.
 

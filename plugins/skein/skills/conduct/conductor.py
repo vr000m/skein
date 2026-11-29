@@ -37,12 +37,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
-from ci_parity import (
-    detect_ci_entrypoint,
-    justfile_has_recipe,
-    makefile_has_target,
-    package_json_has_script,
-)
+from ci_parity import detect_ci_entrypoint
 from fileutil import (
     atomic_write_result_file as _atomic_write_result_file,
 )
@@ -55,6 +50,11 @@ from lock import StateLock
 from marker import compute_plan_hash, marker_is_stale, read_marker, write_marker
 from parser import Phase, files_overlap, parse_phases
 from progress import compute_staged_diff_stat, iteration_signature
+from repo_probes import (
+    justfile_has_recipe,
+    makefile_has_target,
+    package_json_has_script,
+)
 from runner import TestResult, run_tests
 from schema import SchemaError, parse_report
 
@@ -1436,12 +1436,10 @@ def detect_lint_command(repo_root: Path) -> list[str] | None:
     if pcc.exists() and shutil.which("pre-commit"):
         return ["pre-commit", "run", "--all-files"]
 
-    if shutil.which("make") and makefile_has_target(repo_root / "Makefile", "lint"):
+    if shutil.which("make") and makefile_has_target(repo_root, "lint"):
         return ["make", "lint"]
 
-    if shutil.which("npm") and package_json_has_script(
-        repo_root / "package.json", "lint"
-    ):
+    if shutil.which("npm") and package_json_has_script(repo_root, "lint"):
         return ["npm", "run", "lint"]
 
     if shutil.which("ruff") and (
@@ -1478,14 +1476,14 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
     Probes in this order:
       1. ``package.json`` with a ``scripts.test`` entry → ``npm test``.
       2. ``pyproject.toml`` with ``[tool.pytest.ini_options]`` → ``uvx pytest``.
-      3. ``Makefile`` with a ``test:`` target → ``make test``.
+      3. ``Makefile`` with a ``test:`` rule (not an assignment) → ``make test``.
       4. ``justfile`` or ``Justfile`` with a callable ``test`` recipe and ``just``
          on PATH → ``just test`` from the repository root.
 
     Returns ``None`` if none match; the caller hands back before spawning
     unless ``--no-tests`` is set.
     """
-    if package_json_has_script(repo_root / "package.json", "test"):
+    if package_json_has_script(repo_root, "test"):
         return "npm test"
 
     pyproject = repo_root / "pyproject.toml"
@@ -1497,7 +1495,7 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
         if "[tool.pytest.ini_options]" in text:
             return "uvx pytest"
 
-    if makefile_has_target(repo_root / "Makefile", "test"):
+    if makefile_has_target(repo_root, "test"):
         return "make test"
 
     if justfile_has_recipe(repo_root, "test"):

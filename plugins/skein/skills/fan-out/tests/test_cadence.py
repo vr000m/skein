@@ -53,7 +53,7 @@ REPO_VIEW = [
 ]
 PUSH_SUBCOMMAND = "push"
 BRANCH_ONLY_ARGS = [PUSH_SUBCOMMAND, "--no-follow-tags", "--recurse-submodules=no"]
-BASE_PUSH_ARGS = [*BRANCH_ONLY_ARGS, "origin", "refs/heads/base:refs/heads/base"]
+BASE_PUSH_ARGS = [*BRANCH_ONLY_ARGS, "origin", "refs/heads/main:refs/heads/main"]
 TITLE = "Task with 'quotes', `backticks` and $literal text"
 
 
@@ -90,10 +90,15 @@ gh() {
         env={
             **os.environ,
             "TRACE": str(trace),
-            "base_branch": "base",
+            "base_branch": "main",
             "task_branch": TASK_BRANCH,
             "worktree": str(worktree),
             "task_name": TITLE,
+            "approved_task_slug": "1-task",
+            "run_task_slug": "1-task",
+            "run_base_branch": "main",
+            "run_worktree": str(worktree),
+            "run_task_branch": TASK_BRANCH,
             "GH_REPO": "github.example/upstream/project",
             "ORIGIN_URL": ORIGIN_URL,
             "ORIGIN_REPO": ORIGIN_REPO,
@@ -223,7 +228,7 @@ def test_option_two_pins_pr_repo_and_only_publishes_regular_local_report(
         "--repo",
         ORIGIN_REPO,
         "--base",
-        "base",
+        "main",
         "--head",
         TASK_BRANCH,
         "--title",
@@ -231,6 +236,41 @@ def test_option_two_pins_pr_repo_and_only_publishes_regular_local_report(
         *body,
     ]
     assert ("Omitted the worker report" in result.stderr) == (report_kind != "file")
+
+
+@pytest.mark.parametrize(
+    ("approved_slug", "setup_slug"),
+    [("1-task", "1-task"), ("2-unapproved", "1-task"), ("", "")],
+    ids=["approved", "different-slug", "missing-slugs"],
+)
+@pytest.mark.parametrize(
+    ("same_base", "same_path", "same_branch"),
+    itertools.product((False, True), repeat=3),
+)
+def test_option_two_requires_an_approved_setup_record(
+    tmp_path, approved_slug, setup_slug, same_base, same_path, same_branch
+):
+    worktree = tmp_path / "repo-fanout-1-task"
+    result, calls = run_option_two(
+        tmp_path,
+        worktree,
+        approved_task_slug=approved_slug,
+        run_task_slug=setup_slug,
+        run_base_branch="main" if same_base else "prior/base",
+        run_worktree=str(worktree if same_path else tmp_path / "repo-fanout-2-task"),
+        run_task_branch=TASK_BRANCH if same_branch else "fanout/prior-base-1-task",
+    )
+    assert result.returncode == 0
+    if (
+        approved_slug == setup_slug == "1-task"
+        and same_base
+        and same_path
+        and same_branch
+    ):
+        assert calls[-1][:3] == ["gh", "pr", "create"]
+    else:
+        assert calls == [LOOKUP, REPO_VIEW, ["git", *BASE_PUSH_ARGS]]
+        assert f"Skipped {TASK_BRANCH}" in result.stderr
 
 
 def git(repo, *args):
@@ -260,6 +300,28 @@ def setup(repo):
         text=True,
         check=True,
     )
+
+
+def test_option_two_skips_leftover_worktree_from_an_earlier_run(repo, tmp_path):
+    current_worktree = Path(setup(repo).stdout.strip())
+    leftover = tmp_path / "repo-fanout-2-leftover"
+    leftover_branch = "fanout/main-2-leftover"
+    git(repo, "worktree", "add", "-b", leftover_branch, str(leftover))
+    git(leftover, "commit", "--allow-empty", "-qm", "previous task")
+    inventory = git(repo, "worktree", "list", "--porcelain")
+    assert f"worktree {leftover}\n" in inventory
+    assert f"branch refs/heads/{leftover_branch}" in inventory
+
+    result, calls = run_option_two(
+        tmp_path,
+        leftover,
+        task_branch=leftover_branch,
+        approved_task_slug="2-leftover",
+        run_worktree=str(current_worktree),
+    )
+    assert result.returncode == 0
+    assert calls == [LOOKUP, REPO_VIEW, ["git", *BASE_PUSH_ARGS]]
+    assert f"Skipped {leftover_branch}" in result.stderr
 
 
 @pytest.mark.parametrize(
