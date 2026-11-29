@@ -55,14 +55,32 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
         return False
 
 
+_MAKE_HEADER = re.compile(r"^((?:\\.|[^\\:#])*):(?!:*=)(.*)$")
+_MAKE_TARGET_ASSIGNMENT = re.compile(
+    r"^[ \t]*(?:(?:export|unexport|override|private)[ \t]+)*"
+    r"[^\s:;=#]+[ \t]*(?::{1,3}|[?+!])?="
+)
+
+
 def makefile_has_target(repo_root: Path, target: str) -> bool:
     try:
         text = (repo_root / "Makefile").read_text()
-    except OSError:
+    except (OSError, UnicodeError):
         return False
-    # A colon followed by zero or more colons and '=' starts an assignment.
-    header = re.compile(rf"^{re.escape(target)}[ \t]*:(?!:*=)")
-    return any(header.match(line) for line in text.splitlines())
+
+    for line in text.splitlines():
+        if not line or line[0].isspace():
+            continue
+        header = _MAKE_HEADER.match(line)
+        if not header:
+            continue
+        targets, tail = header.groups()
+        if "=" in targets or target not in targets.split():
+            continue
+        # A target-specific variable assignment does not define a recipe target.
+        if not _MAKE_TARGET_ASSIGNMENT.match(tail.removeprefix(":")):
+            return True
+    return False
 
 
 def package_json_has_script(repo_root: Path, name: str) -> bool:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import textwrap
 import time
@@ -338,6 +339,25 @@ def test_npm_entrypoints_use_the_same_package_json_contract(
         ("{} :\n\ttrue\n", True),
         ("{}: dep\n", True),
         ("{}::\n\ttrue\n", True),
+        ("other {}:\n\ttrue\n", True),
+        ("{} other::\n\ttrue\n", True),
+        ("first\t{}\tlast : dep\n", True),
+        (r"escaped\:name {}: dep" + "\n", True),
+        (r"escaped\:name: {}" + "\n", False),
+        ("{}: dep # FOO = value\n", True),
+        ("{}: ; @FOO=value true\n", True),
+        ("{}: %.o: %.c\n", True),
+        ("{}: FOO = value\n", False),
+        ("{}\t: export FOO = value\n", False),
+        ("{}: override FOO := value\n", False),
+        ("{}: private FOO ?= value\n", False),
+        ("{} other: private override FOO += value\n", False),
+        ("other {}: unexport FOO != value\n", False),
+        ("{}: FOO::= value\n", False),
+        ("{}: FOO:::= value\n", False),
+        ("{}: FOO = value\n%: ; @true\n", False),
+        ("{}: FOO = value\n{} second: ; @true\n", True),
+        ("{} FOO = url:value\n", False),
         (" {}:\n\ttrue\n", False),
         ("\t{}:\n\ttrue\n", False),
         ("{} = x\n", False),
@@ -353,7 +373,7 @@ def test_npm_entrypoints_use_the_same_package_json_contract(
         ("# {}:\n", False),
     ],
 )
-def test_make_entrypoints_share_the_column_zero_probe(
+def test_make_entrypoints_share_the_rule_probe(
     tmp_path, monkeypatch, target_line, accepted
 ):
     from conduct.ci_parity import detect_ci_entrypoint
@@ -363,7 +383,9 @@ def test_make_entrypoints_share_the_column_zero_probe(
     )
     if target_line is not None:
         (tmp_path / "Makefile").write_text(
-            "".join(target_line.format(target) for target in ("ci", "test", "lint"))
+            "".join(
+                target_line.replace("{}", target) for target in ("ci", "test", "lint")
+            )
         )
     assert detect_ci_entrypoint(tmp_path) == (("make", "make ci") if accepted else None)
     assert conductor._repo_default_test_cmd(tmp_path) == (
@@ -476,15 +498,28 @@ def test_just_probe_visits_each_dump_entry_at_most_once(tmp_path, monkeypatch):
     assert not repo_probes.justfile_has_recipe(tmp_path, "test")
 
 
-def test_make_assignment_with_pattern_rule_does_not_mask_just_test(tmp_path):
-    (tmp_path / "Makefile").write_text("test := fixture\n%:\n\t@true\n")
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
+@pytest.mark.parametrize(
+    ("header", "runs_recipe"),
+    [
+        ("lint test: ; @touch make-ran", True),
+        ("test:: ; @touch make-ran", True),
+        ("test := fixture", False),
+        ("test\t: export TEST_MODE = 1", False),
+        ("test: override TEST_MODE := 1", False),
+    ],
+)
+def test_make_rules_and_masked_assignments_against_make(tmp_path, header, runs_recipe):
+    if not runs_recipe and shutil.which("just") is None:
+        pytest.skip("requires just for the fallback")
+    (tmp_path / "Makefile").write_text(header + "\n%:\n\t@true\n")
     (tmp_path / "justfile").write_text("test:\n  touch just-ran\n")
     subprocess.run(["make", "test"], cwd=tmp_path, check=True)
-    assert not (tmp_path / "just-ran").exists()
+    assert (tmp_path / "make-ran").exists() == runs_recipe
     command = conductor._repo_default_test_cmd(tmp_path)
-    assert command == "just test"
+    assert command == ("make test" if runs_recipe else "just test")
     subprocess.run(shlex.split(command), cwd=tmp_path, check=True)
-    assert (tmp_path / "just-ran").is_file()
+    assert (tmp_path / "just-ran").exists() == (not runs_recipe)
 
 
 @pytest.mark.parametrize(

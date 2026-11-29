@@ -23,12 +23,12 @@ Commands:
           not move when a worker ticks a box mid-run. <path> must sit inside
           <repo-root> with no '..' component and no symlink below the root.
           With --plan-sha256 the plan's shasum -a 256 digest must match.
-  setup   <base-branch> --plan <path> --task-id N --plan-sha256 <hex> <repo-root>
+  setup   --plan <path> --task-id N --plan-sha256 <hex> <repo-root>
           Create branch + worktree for checklist task N. The slug is DERIVED
           here from the plan the caller pinned by digest, never spelled by the
           caller, so a task id can only ever name the task that ordinal
           actually holds in that exact plan revision.
-  setup   <base-branch> <task-slug> <repo-root>    Create branch + worktree
+  setup   <task-slug> <repo-root>    Create branch + worktree
           Test-only call shape: the slug is spelled on the command line, so it
           derives nothing and pins nothing. Refused unless
           FANOUT_TEST_LITERAL_SLUG=1 is set. The skill always uses the --plan
@@ -36,6 +36,8 @@ Commands:
           [a-z0-9-]; and already in slugify normal form (no '--', no leading
           or trailing '-', 50 characters or fewer). Anything slugify would
           rewrite is refused. The same two guards apply to the derived slug.
+  inventory                                        List current-base task records at the repo root
+  publish <slug> <expected-tip-oid>                 Publish one approved tip from the repo root
   spawn   <worktree-path> <prompt-file> <log-file> [--model MODEL] [--effort LEVEL]  Launch codex
   status  <state-file>                              Check agent PIDs
   cancel  <state-file> [task-id]                    Kill agent(s)
@@ -111,6 +113,7 @@ fanout_checklist_lines() {
       if ($0 ~ /^[ \t]*- \[[ xX]\][ \t]+/) {
         n++
         title = $0
+        sub(/\r$/, "", title)
         sub(/^[ \t]*- \[[ xX]\][ \t]+/, "", title)
         sub(/[ \t]+$/, "", title)
         gsub(/\t/, " ", title)
@@ -383,10 +386,145 @@ cmd_tasks() {
 	done < <(fanout_checklist_lines "$plan_path")
 }
 
+fanout_error() {
+	printf 'fan-out: %s\n' "$1" >&2
+	exit 1
+}
+
+fanout_base_is_valid() {
+	[[ -n "$1" && "$1" != -* ]] && git check-ref-format "refs/heads/$1" >/dev/null 2>&1
+}
+
+fanout_branch_for() {
+	printf 'fanout/%s-%s' "$(slugify "$1")" "$2"
+}
+
+fanout_path_for() {
+	printf '%s/%s-fanout-%s' "$(dirname "$1")" "$(basename "$1")" "$2"
+}
+
+fanout_records_dir() {
+	local common
+	common="$(git -C "$1" rev-parse --git-common-dir)" || return 1
+	[[ -n "$common" ]] || return 1
+	[[ "$common" == /* ]] || common="$1/$common"
+	[[ ! -L "$common/skein-fanout" ]] || return 1
+	printf '%s/skein-fanout' "$common"
+}
+
+# Sets the caller's record_* locals. The fixed line order detects duplicate,
+# missing and extra keys while allowing values to contain '='.
+fanout_read_record() {
+	local file="$1" slug="$2" root="$3" raw key line value
+	[[ -f "$file" && ! -L "$file" && "$slug" =~ $FANOUT_TASK_SLUG_RE && "$(slugify "$slug")" == "$slug" ]] ||
+		return 1
+	# A successful NUL-delimited read means the file has a byte Bash would discard.
+	if IFS= read -r -d '' raw <"$file"; then return 1; fi
+	[[ "$raw" == *$'\n' ]] || return 1
+	{
+		for key in slug base branch worktree title; do
+			IFS= read -r line || return 1
+			[[ "$line" == "$key="* ]] || return 1
+			value="${line#*=}"
+			[[ -n "$value" && "$value" != *[[:cntrl:]]* ]] || return 1
+			case "$key" in
+			slug) [[ "$value" == "$slug" ]] || return 1 ;;
+			base) record_base="$value" ;;
+			branch) record_branch="$value" ;;
+			worktree) record_worktree="$value" ;;
+			title) record_title="$value" ;;
+			esac
+		done
+		if IFS= read -r line; then return 1; fi
+	} <<<"${raw%$'\n'}"
+	fanout_base_is_valid "$record_base" &&
+		[[ "$record_branch" == "$(fanout_branch_for "$record_base" "$slug")" &&
+		"$record_worktree" == "$(fanout_path_for "$root" "$slug")" ]]
+}
+
+fanout_main_root() {
+	[[ -d .git && ! -L .git ]] || fanout_error "run from the main checkout root"
+	pwd -P
+}
+
+cmd_inventory() {
+	[[ $# -eq 0 ]] || fanout_error "inventory takes no arguments"
+	local root records base file slug tip record_base record_branch record_worktree record_title
+	root="$(fanout_main_root)" || exit 1
+	base="$(git branch --show-current)" || fanout_error "inventory: cannot read current branch"
+	fanout_base_is_valid "$base" || fanout_error "inventory: check out a base branch"
+	records="$(fanout_records_dir "$root")" || fanout_error "inventory: cannot resolve record directory"
+	for file in "$records"/*.rec; do
+		[[ -e "$file" || -L "$file" ]] || continue
+		slug="${file##*/}"
+		slug="${slug%.rec}"
+		if ! fanout_read_record "$file" "$slug" "$root"; then
+			printf 'Skipped %q (invalid run record)\n' "$slug" >&2
+		elif [[ "$record_base" != "$base" ]]; then
+			printf 'Skipped %s (base %s)\n' "$slug" "$record_base" >&2
+		elif ! tip="$(git rev-parse --verify --quiet "refs/heads/$record_branch")"; then
+			printf 'Skipped %s (branch missing)\n' "$slug" >&2
+		else
+			printf '%s\t%s\t%s\t%s\t%s\n' "$slug" "$record_branch" "$record_worktree" "$tip" "$record_base"
+		fi
+	done
+}
+
+cmd_publish() {
+	local slug="${1:-}" expected_tip_oid="${2:-}"
+	[[ $# -eq 2 && -n "$slug" && -n "$expected_tip_oid" ]] ||
+		fanout_error "publish requires <slug> <expected-tip-oid>"
+	[[ "$slug" =~ $FANOUT_TASK_SLUG_RE ]] || fanout_error "publish: invalid slug"
+	[[ "$expected_tip_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fanout_error "publish: invalid expected tip OID"
+
+	local root records base tip record_base record_branch record_worktree record_title
+	root="$(fanout_main_root)" || exit 1
+	records="$(fanout_records_dir "$root")" || fanout_error "publish: cannot resolve record directory"
+	fanout_read_record "$records/$slug.rec" "$slug" "$root" ||
+		fanout_error "publish: missing or invalid run record for $slug"
+	base="$(git branch --show-current)" || fanout_error "publish: cannot read current branch"
+	[[ -n "$base" && "$base" == "$record_base" ]] ||
+		fanout_error "publish: recorded base $record_base does not match the current branch"
+	tip="$(git rev-parse --verify --quiet "refs/heads/$record_branch")" ||
+		fanout_error "publish: task branch is missing: $record_branch"
+	[[ "$tip" == "$expected_tip_oid" ]] ||
+		fanout_error "publish: task tip moved for $record_branch; expected $expected_tip_oid, found $tip. Refresh inventory and approval."
+
+	local origin_url origin_repo report
+	# Preserve trailing newlines until the single-value check has run.
+	origin_url="$(git remote get-url --push --all origin && printf '.')" ||
+		fanout_error "publish: origin push URL lookup failed"
+	[[ "$origin_url" == *$'\n.' ]] || fanout_error "publish: expected exactly one origin push URL"
+	origin_url="${origin_url%$'\n.'}"
+	[[ -n "$origin_url" && "$origin_url" != *[[:cntrl:]]* ]] ||
+		fanout_error "publish: expected exactly one origin push URL"
+	origin_repo="$(gh repo view --json url --jq '.url | sub("^https?://"; "")' -- "$origin_url")" ||
+		fanout_error "publish: origin repository lookup failed"
+	[[ -n "$origin_repo" && "$origin_repo" != *[[:cntrl:]]* ]] ||
+		fanout_error "publish: empty or invalid origin repository"
+
+	git push --no-follow-tags --recurse-submodules=no -- "$origin_url" "refs/heads/$base:refs/heads/$base" ||
+		fanout_error "publish: base push failed for $base"
+	git push --no-follow-tags --recurse-submodules=no -- "$origin_url" "$expected_tip_oid:refs/heads/$record_branch" ||
+		fanout_error "publish: task push failed for $record_branch"
+
+	local body_args
+	report="$record_worktree/.fan-out-result.md"
+	if [[ ! -L "$record_worktree" && -f "$report" && ! -L "$report" ]]; then
+		body_args=(--body-file "$report")
+	else
+		printf 'Omitted the worker report because it is missing or unsafe.\n' >&2
+		body_args=(--body 'Fan-out task report omitted.')
+	fi
+	gh pr create --repo "$origin_repo" --base "$base" --head "$record_branch" \
+		--title "Fan-out: $record_title" "${body_args[@]}" ||
+		fanout_error "publish: PR creation failed for $record_branch"
+	printf '%s\tpushed\n' "$record_branch"
+}
+
 # --- setup: create branch + worktree ---
 cmd_setup() {
-	local base_branch="${1:-}"
-	shift || true
+	local base_branch title
 
 	# Two call shapes: the derived `--plan <path> --task-id N --plan-sha256 <hex>
 	# <repo-root>` form the skill uses, where the caller names an ordinal and the
@@ -450,11 +588,13 @@ cmd_setup() {
 		# can drive the regex and fixed-point branches directly, and it is refused
 		# unless the caller opts in with FANOUT_TEST_LITERAL_SLUG=1.
 		if [[ "${FANOUT_TEST_LITERAL_SLUG:-}" != "1" ]]; then
-			echo "fan-out: refusing positional slug form (test-only; set FANOUT_TEST_LITERAL_SLUG=1). The skill uses: setup <base-branch> --plan <path> --task-id N --plan-sha256 <hex> <repo-root>" >&2
+			echo "fan-out: refusing positional slug form (test-only; set FANOUT_TEST_LITERAL_SLUG=1). The skill uses: setup --plan <path> --task-id N --plan-sha256 <hex> <repo-root>" >&2
 			exit 1
 		fi
-		task_slug="${1:-}"
-		repo_root="${2:-}"
+		[[ $# -eq 2 ]] || fanout_error "setup requires <task-slug> <repo-root>"
+		task_slug="$1"
+		repo_root="$2"
+		title="$task_slug"
 	fi
 
 	# NORMALISE repo_root ONCE, and reason about that single value everywhere
@@ -525,9 +665,7 @@ cmd_setup() {
 			echo "fan-out: no task $task_id in the plan's Implementation Checklist: $plan_path" >&2
 			exit 1
 		fi
-		# Field 2 of `<id>\t<slug>\t<title>`. The title (field 3) is deliberately
-		# not used for anything but the record itself.
-		task_slug="$(printf '%s' "$record" | cut -f2)"
+		IFS=$'\t' read -r task_id task_slug title <<<"$record"
 	fi
 
 	# Fail closed on any slug that is not <task-id>-<lowercase-slug>. In the
@@ -560,23 +698,29 @@ cmd_setup() {
 		exit 1
 	fi
 
-	# The base branch reaches `git worktree add` as a revision argument; validate it
-	# at the same boundary rather than trusting the caller.
-	# A leading '-' is rejected outright: `git worktree add` would parse it as an
-	# option, and the prefixed check-ref-format call cannot see it.
-	if [[ "$base_branch" == -* ]] || ! git check-ref-format "refs/heads/$base_branch" >/dev/null 2>&1; then
-		echo "fan-out: refusing base branch: $base_branch" >&2
-		exit 1
+	repo_root="$(cd -P -- "$repo_root" && pwd -P)" || fanout_error "setup: cannot open repo root"
+	[[ -d "$repo_root/.git" && ! -L "$repo_root/.git" ]] || fanout_error "setup: use the main checkout root"
+	base_branch="$(git -C "$repo_root" branch --show-current)" || fanout_error "setup: cannot read current branch"
+	fanout_base_is_valid "$base_branch" || fanout_error "setup: refusing base branch: $base_branch"
+	local branch_name worktree_path records
+	branch_name="$(fanout_branch_for "$base_branch" "$slug")"
+	worktree_path="$(fanout_path_for "$repo_root" "$slug")"
+	[[ "$worktree_path" != *[[:cntrl:]]* && -n "$title" && "$title" != *[[:cntrl:]]* ]] ||
+		fanout_error "setup: invalid worktree path or task title"
+	records="$(fanout_records_dir "$repo_root")" || fanout_error "setup: cannot resolve record directory"
+	mkdir -p -- "$records" || fanout_error "setup: cannot create record directory"
+	local target="$records/$slug.rec"
+	if [[ -L "$target" || (-e "$target" && ! -f "$target") ]]; then
+		fanout_error "setup: unsafe run record: $target"
 	fi
 
-	local base_slug
-	base_slug="$(slugify "$base_branch")"
-	local branch_name="fanout/${base_slug}-${slug}"
-	local repo_name
-	repo_name="$(basename "$repo_root")"
-	local parent_dir
-	parent_dir="$(dirname "$repo_root")"
-	local worktree_path="${parent_dir}/${repo_name}-fanout-${slug}"
+	local tmp
+	tmp="$(mktemp "$records/.record.XXXXXX")" || fanout_error "setup: cannot create temporary record"
+	if ! printf 'slug=%s\nbase=%s\nbranch=%s\nworktree=%s\ntitle=%s\n' \
+		"$slug" "$base_branch" "$branch_name" "$worktree_path" "$title" >"$tmp"; then
+		rm -f -- "$tmp"
+		fanout_error "setup: cannot write temporary record"
+	fi
 
 	# If worktree already exists, remove it so we get a clean reset
 	if [[ -d "$worktree_path" ]]; then
@@ -584,7 +728,7 @@ cmd_setup() {
 		git -C "$repo_root" worktree remove "$worktree_path" --force 2>/dev/null || true
 	fi
 
-	# Create or reset branch to base_branch tip (not HEAD, which may differ)
+	# Resolve the base through its full ref so same-named tags cannot shadow it.
 	local base_ref="refs/heads/$base_branch"
 	local old_tip unmerged_count
 	if old_tip="$(git -C "$repo_root" rev-parse --verify --quiet "refs/heads/$branch_name")" &&
@@ -593,7 +737,14 @@ cmd_setup() {
 		printf 'warning: resetting existing branch %s with %s unmerged commit(s); old tip %s\n' \
 			"$branch_name" "$unmerged_count" "$old_tip" >&2
 	fi
-	git -C "$repo_root" worktree add -q -B "$branch_name" "$worktree_path" "$base_ref"
+	if ! git -C "$repo_root" worktree add -q -B "$branch_name" "$worktree_path" "$base_ref"; then
+		rm -f -- "$tmp"
+		fanout_error "setup: worktree creation failed for $branch_name"
+	fi
+	if ! mv -f -- "$tmp" "$target"; then
+		rm -f -- "$tmp"
+		fanout_error "setup: cannot write run record: $target"
+	fi
 
 	echo "$worktree_path"
 }
@@ -964,7 +1115,9 @@ PYEOF
 	git -C "$repo_root" worktree prune 2>/dev/null || true
 
 	# Remove worktrees and branches
-	local worktree branch branch_ref tip checkout
+	local worktree branch branch_ref tip checkout records slug
+	local record_base record_branch record_worktree record_title
+	records="$(fanout_records_dir "$repo_root_phys")" || fanout_error "cleanup: cannot resolve record directory"
 	while IFS=$'\t' read -r worktree branch; do
 		[[ -n "$worktree" && -n "$branch" ]] || continue
 		if [[ -d "$worktree" ]]; then
@@ -986,6 +1139,12 @@ PYEOF
 		if git -C "$repo_root" update-ref --no-deref -d "$branch_ref" "$tip"; then
 			echo "Removed branch: $branch"
 			git -C "$repo_root" config --local --remove-section "branch.$branch" 2>/dev/null || true
+			slug="${worktree##*/}"
+			slug="${slug#"$(basename "$repo_root_phys")"-fanout-}"
+			if fanout_read_record "$records/$slug.rec" "$slug" "$repo_root_phys" &&
+				[[ "$record_branch" == "$branch" ]]; then
+				rm -f -- "$records/$slug.rec"
+			fi
 		else
 			echo "  Branch $branch could not be removed" >&2
 		fi
@@ -1006,6 +1165,8 @@ shift || true
 case "$cmd" in
 tasks) cmd_tasks "$@" ;;
 setup) cmd_setup "$@" ;;
+inventory) cmd_inventory "$@" ;;
+publish) cmd_publish "$@" ;;
 spawn) cmd_spawn "$@" ;;
 status) cmd_status "$@" ;;
 cancel) cmd_cancel "$@" ;;
