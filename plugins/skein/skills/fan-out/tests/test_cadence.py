@@ -1,276 +1,18 @@
+import hashlib
 import itertools
 import json
 import os
-import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 SKILL = Path(__file__).resolve().parents[1]
-PUSH_LIB = SKILL.parents[3] / "tests/parity/push-lib.sh"
+SCRIPT = SKILL / "fan-out.sh"
+TASK_SLUG = "1-task"
 TASK_BRANCH = "fanout/main-1-task"
-
-
-def option_two_commands(skill):
-    option = subprocess.run(
-        ["bash", "-c", 'source "$1" && option2_region "$2"', "bash", PUSH_LIB, skill],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return "\n".join(re.findall(r"```bash\n(.*?)\n```", option, re.DOTALL))
-
-
-def test_option_two_commands_exclude_unrelated_blocks_before_next_heading(tmp_path):
-    skill = tmp_path / "SKILL.md"
-    skill.write_text(
-        "For option 2 (PRs): do these two steps.\n"
-        "```bash\nfirst\n```\n\n"
-        "Then do the second step.\n"
-        "```bash\nsecond\n```\n\n"
-        "This paragraph ends the option.\n\n"
-        "An unrelated example follows.\n"
-        "```bash\noutside\n```\n"
-        "### Next heading\n"
-    )
-    assert option_two_commands(skill) == "first\nsecond"
-
-
-ORIGIN_URL = "git@github.example:fork/project.git"
-ORIGIN_REPO = "github.example/fork/project"
-LOOKUP = ["git", "remote", "get-url", "--push", "--all", "origin"]
-REPO_VIEW = [
-    "gh",
-    "repo",
-    "view",
-    "--json",
-    "url",
-    "--jq",
-    '.url | sub("^https?://"; "")',
-    "--",
-    ORIGIN_URL,
-]
-PUSH_SUBCOMMAND = "push"
-BRANCH_ONLY_ARGS = [PUSH_SUBCOMMAND, "--no-follow-tags", "--recurse-submodules=no"]
-BASE_PUSH_ARGS = [*BRANCH_ONLY_ARGS, "origin", "refs/heads/main:refs/heads/main"]
-TITLE = "Task with 'quotes', `backticks` and $literal text"
-
-
-def run_option_two(tmp_path, worktree, **overrides):
-    stubs = r"""
-trace() { printf '%s\0' "$@" >> "$TRACE"; printf '\n' >> "$TRACE"; }
-git() {
-    trace git "$@"
-    if [[ "$1" == "-C" ]]; then
-        if [[ "$3" == "remote" ]]; then
-            printf '%s\n' "$TASK_URL"
-        else
-            return "$TASK_STATUS"
-        fi
-    elif [[ "$1" == "remote" ]]; then
-        printf '%s\n' "$ORIGIN_URL"
-        return "$URL_STATUS"
-    else
-        return "$BASE_STATUS"
-    fi
-}
-gh() {
-    trace gh "$@"
-    if [[ "$1" == "repo" ]]; then
-        printf '%s\n' "$ORIGIN_REPO"
-        return "$VIEW_STATUS"
-    fi
-    return "$PR_STATUS"
-}
-"""
-    trace = tmp_path / "trace"
-    result = subprocess.run(
-        ["bash", "-c", stubs + option_two_commands(SKILL / "SKILL.md")],
-        env={
-            **os.environ,
-            "TRACE": str(trace),
-            "base_branch": "main",
-            "task_branch": TASK_BRANCH,
-            "worktree": str(worktree),
-            "task_name": TITLE,
-            "approved_task_slug": "1-task",
-            "run_task_slug": "1-task",
-            "run_base_branch": "main",
-            "run_worktree": str(worktree),
-            "run_task_branch": TASK_BRANCH,
-            "GH_REPO": "github.example/upstream/project",
-            "ORIGIN_URL": ORIGIN_URL,
-            "ORIGIN_REPO": ORIGIN_REPO,
-            "TASK_URL": ORIGIN_URL,
-            "URL_STATUS": "0",
-            "VIEW_STATUS": "0",
-            "BASE_STATUS": "0",
-            "TASK_STATUS": "0",
-            "PR_STATUS": "0",
-            **overrides,
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=5,
-    )
-    calls = [call.split("\0") for call in trace.read_text().split("\0\n") if call]
-    return result, calls
-
-
-@pytest.mark.parametrize(
-    ("base_ok", "task_ok", "pr_ok"), itertools.product((False, True), repeat=3)
-)
-def test_option_two_publication_requires_each_previous_step(
-    tmp_path, base_ok, task_ok, pr_ok
-):
-    worktree = tmp_path / "task with spaces"
-    result, calls = run_option_two(
-        tmp_path,
-        worktree,
-        BASE_STATUS="0" if base_ok else "11",
-        TASK_STATUS="0" if task_ok else "12",
-        PR_STATUS="0" if pr_ok else "13",
-    )
-    assert calls[:3] == [LOOKUP, REPO_VIEW, ["git", *BASE_PUSH_ARGS]]
-    task_ref = f"refs/heads/{TASK_BRANCH}"
-    task_push_args = [*BRANCH_ONLY_ARGS, "-u", "origin", f"{task_ref}:{task_ref}"]
-    assert calls[3:5] == (
-        [
-            ["git", "-C", str(worktree), *LOOKUP[1:]],
-            ["git", "-C", str(worktree), *task_push_args],
-        ]
-        if base_ok
-        else []
-    )
-    assert [call[:3] for call in calls[5:]] == (
-        [["gh", "pr", "create"]] if base_ok and task_ok else []
-    )
-    assert result.returncode == next(
-        (
-            status
-            for passed, status in [(base_ok, 11), (task_ok, 12), (pr_ok, 13)]
-            if not passed
-        ),
-        0,
-    )
-
-
-@pytest.mark.parametrize(
-    ("overrides", "steps"),
-    [
-        ({"URL_STATUS": "10"}, 1),
-        ({"ORIGIN_URL": ""}, 1),
-        ({"ORIGIN_URL": f"{ORIGIN_URL}\nhttps://other.example/fork/project"}, 1),
-        ({"VIEW_STATUS": "10"}, 2),
-        ({"ORIGIN_REPO": ""}, 2),
-        ({"TASK_URL": ""}, 4),
-        ({"TASK_URL": "https://other.example/fork/project"}, 4),
-    ],
-    ids=[
-        "no-origin",
-        "empty-url",
-        "multiple-urls",
-        "lookup-failed",
-        "empty-repo",
-        "missing-task-origin",
-        "different-task-origin",
-    ],
-)
-def test_option_two_requires_one_matching_push_destination(tmp_path, overrides, steps):
-    worktree = tmp_path / "task"
-    result, calls = run_option_two(tmp_path, worktree, **overrides)
-    expected = [LOOKUP, REPO_VIEW, ["git", *BASE_PUSH_ARGS]]
-    expected.append(["git", "-C", str(worktree), *LOOKUP[1:]])
-    assert calls == expected[:steps]
-    assert result.returncode != 0
-
-
-@pytest.mark.parametrize(
-    "report_kind",
-    ["file", "missing", "directory", "fifo", "link", "dangling", "worktree-link"],
-)
-def test_option_two_pins_pr_repo_and_only_publishes_regular_local_report(
-    tmp_path, report_kind
-):
-    worktree = tmp_path / "task with spaces"
-    report = worktree / ".fan-out-result.md"
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / report.name).write_text("Outside the worker tree\n")
-    if report_kind == "worktree-link":
-        worktree.symlink_to(outside, target_is_directory=True)
-    else:
-        worktree.mkdir()
-        if report_kind == "file":
-            report.write_text("Worker report with `backticks` and $literal text\n")
-        elif report_kind == "directory":
-            report.mkdir()
-        elif report_kind == "fifo":
-            os.mkfifo(report)
-        elif report_kind in {"link", "dangling"}:
-            report.symlink_to(
-                outside / (report.name if report_kind == "link" else "missing")
-            )
-
-    result, calls = run_option_two(tmp_path, worktree)
-    assert result.returncode == 0
-    body = (
-        ["--body-file", str(report)]
-        if report_kind == "file"
-        else ["--body", "Fan-out task report omitted."]
-    )
-    assert calls[-1] == [
-        "gh",
-        "pr",
-        "create",
-        "--repo",
-        ORIGIN_REPO,
-        "--base",
-        "main",
-        "--head",
-        TASK_BRANCH,
-        "--title",
-        f"Fan-out: {TITLE}",
-        *body,
-    ]
-    assert ("Omitted the worker report" in result.stderr) == (report_kind != "file")
-
-
-@pytest.mark.parametrize(
-    ("approved_slug", "setup_slug"),
-    [("1-task", "1-task"), ("2-unapproved", "1-task"), ("", "")],
-    ids=["approved", "different-slug", "missing-slugs"],
-)
-@pytest.mark.parametrize(
-    ("same_base", "same_path", "same_branch"),
-    itertools.product((False, True), repeat=3),
-)
-def test_option_two_requires_an_approved_setup_record(
-    tmp_path, approved_slug, setup_slug, same_base, same_path, same_branch
-):
-    worktree = tmp_path / "repo-fanout-1-task"
-    result, calls = run_option_two(
-        tmp_path,
-        worktree,
-        approved_task_slug=approved_slug,
-        run_task_slug=setup_slug,
-        run_base_branch="main" if same_base else "prior/base",
-        run_worktree=str(worktree if same_path else tmp_path / "repo-fanout-2-task"),
-        run_task_branch=TASK_BRANCH if same_branch else "fanout/prior-base-1-task",
-    )
-    assert result.returncode == 0
-    if (
-        approved_slug == setup_slug == "1-task"
-        and same_base
-        and same_path
-        and same_branch
-    ):
-        assert calls[-1][:3] == ["gh", "pr", "create"]
-    else:
-        assert calls == [LOOKUP, REPO_VIEW, ["git", *BASE_PUSH_ARGS]]
-        assert f"Skipped {TASK_BRANCH}" in result.stderr
 
 
 def git(repo, *args):
@@ -292,36 +34,371 @@ def repo(tmp_path):
     return root
 
 
-def setup(repo):
+def fanout(repo, *args, env=None, check=True, script=SCRIPT):
     return subprocess.run(
-        ["bash", str(SKILL / "fan-out.sh"), "setup", "main", "1-task", repo],
-        env={**os.environ, "FANOUT_TEST_LITERAL_SLUG": "1"},
+        ["bash", script, *args],
+        cwd=repo,
+        env=env,
         capture_output=True,
         text=True,
-        check=True,
+        check=check,
     )
 
 
-def test_option_two_skips_leftover_worktree_from_an_earlier_run(repo, tmp_path):
-    current_worktree = Path(setup(repo).stdout.strip())
-    leftover = tmp_path / "repo-fanout-2-leftover"
-    leftover_branch = "fanout/main-2-leftover"
-    git(repo, "worktree", "add", "-b", leftover_branch, str(leftover))
-    git(leftover, "commit", "--allow-empty", "-qm", "previous task")
-    inventory = git(repo, "worktree", "list", "--porcelain")
-    assert f"worktree {leftover}\n" in inventory
-    assert f"branch refs/heads/{leftover_branch}" in inventory
+def record_file(repo, slug=TASK_SLUG):
+    return repo / ".git" / "skein-fanout" / f"{slug}.rec"
 
-    result, calls = run_option_two(
-        tmp_path,
-        leftover,
-        task_branch=leftover_branch,
-        approved_task_slug="2-leftover",
-        run_worktree=str(current_worktree),
+
+def setup(repo):
+    return fanout(
+        repo,
+        "setup",
+        TASK_SLUG,
+        repo,
+        env={**os.environ, "FANOUT_TEST_LITERAL_SLUG": "1"},
     )
-    assert result.returncode == 0
-    assert calls == [LOOKUP, REPO_VIEW, ["git", *BASE_PUSH_ARGS]]
-    assert f"Skipped {leftover_branch}" in result.stderr
+
+
+@pytest.fixture
+def publication(repo, tmp_path):
+    origin = tmp_path / "bare origin"
+    git(repo, "init", "--bare", "-q", str(origin))
+    git(repo, "remote", "add", "origin", str(tmp_path / "fetch-only"))
+    git(repo, "remote", "set-url", "--push", "origin", str(origin))
+    plan = repo / "tasks.md"
+    plan.write_text("## Implementation Checklist\n- [ ] Task: owner's review; next\n")
+    worktree = Path(
+        fanout(
+            repo,
+            "setup",
+            "--plan",
+            plan,
+            "--task-id",
+            "1",
+            "--plan-sha256",
+            hashlib.sha256(plan.read_bytes()).hexdigest(),
+            repo,
+        ).stdout.strip()
+    )
+    slug = "1-task-owner-s-review-next"
+    branch = f"fanout/main-{slug}"
+    git(worktree, "commit", "--allow-empty", "-qm", "worker result")
+    tip = git(repo, "rev-parse", f"refs/heads/{branch}")
+    return origin, worktree, slug, branch, tip
+
+
+@pytest.fixture
+def trace(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.jsonl"
+    stub = (
+        f"#!{sys.executable}\n"
+        + r"""
+import json
+import os
+import sys
+
+tool = os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+command = args[2:] if args[:1] == ["-C"] else args
+step = ""
+if tool == "gh":
+    step = "repo lookup" if args[:2] == ["repo", "view"] else "PR creation"
+elif command[:2] == ["remote", "get-url"]:
+    step = "URL lookup"
+elif command[:1] == ["push"]:
+    step = "base push" if command[-1].startswith("refs/heads/") else "task push"
+with open(os.environ["CALL_LOG"], "a") as f:
+    f.write(json.dumps([step, os.getcwd(), tool, args]) + "\n")
+if step and step == os.environ.get("FAIL_STEP"):
+    sys.exit(47)
+if step == "URL lookup" and os.environ.get("EMPTY_URL"):
+    sys.stdout.write(os.environ["EMPTY_URL"].replace("no output", ""))
+    sys.exit(0)
+if tool == "gh":
+    if step == "repo lookup":
+        print(os.environ.get("ORIGIN_REPO", "example.invalid/owner/project"))
+    sys.exit(0)
+git = os.environ["REAL_GIT"]
+os.execv(git, [git, *args])
+"""
+    )
+    for tool in ("git", "gh"):
+        path = bin_dir / tool
+        path.write_text(stub)
+        path.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        "CALL_LOG": str(log),
+        "REAL_GIT": shutil.which("git"),
+    }
+
+    def calls():
+        return (
+            [json.loads(line) for line in log.read_text().splitlines()]
+            if log.exists()
+            else []
+        )
+
+    return env, calls
+
+
+def test_inventory_recovers_only_live_current_base_records(repo, tmp_path):
+    worktree = Path(setup(repo).stdout.strip())
+    git(worktree, "commit", "--allow-empty", "-qm", "worker")
+    live_tip = git(worktree, "rev-parse", "HEAD")
+    git(repo, "switch", "-c", "other")
+    fanout(
+        repo,
+        "setup",
+        "2-other",
+        repo,
+        env={**os.environ, "FANOUT_TEST_LITERAL_SLUG": "1"},
+    )
+    git(repo, "switch", "main")
+    removed = fanout(
+        repo,
+        "setup",
+        "3-gone",
+        repo,
+        env={**os.environ, "FANOUT_TEST_LITERAL_SLUG": "1"},
+    ).stdout.strip()
+    git(repo, "worktree", "remove", removed)
+    git(repo, "branch", "-D", "fanout/main-3-gone")
+    leftover = tmp_path / "repo-fanout-4-leftover"
+    git(repo, "worktree", "add", "-b", "fanout/main-4-leftover", str(leftover))
+
+    inventory = fanout(repo, "inventory")
+    assert inventory.stdout.splitlines() == [
+        f"{TASK_SLUG}\t{TASK_BRANCH}\t{worktree}\t{live_tip}\tmain"
+    ]
+    assert "Skipped 2-other (base other)" in inventory.stderr
+    assert "Skipped 3-gone (branch missing)" in inventory.stderr
+    for slug, reason in [
+        ("2-other", "does not match the current branch"),
+        ("3-gone", "task branch is missing"),
+        ("4-leftover", "missing or invalid run record"),
+    ]:
+        result = fanout(repo, "publish", slug, live_tip, check=False)
+        assert result.returncode == 1
+        assert reason in result.stderr
+
+
+def test_publish_uses_main_checkout_and_pinned_argv(repo, publication, trace):
+    origin, worktree, slug, branch, tip = publication
+    env, calls = trace
+    base = git(repo, "rev-parse", "HEAD")
+    report = worktree / ".fan-out-result.md"
+    report.write_text("Summary\n")
+    git(repo, "tag", "annotated", "-m", "never push this", base)
+    git(repo, "config", "push.followTags", "true")
+    git(repo, "config", "push.recurseSubmodules", "on-demand")
+    git(repo, "config", f"branch.{branch}.description", "preserved")
+    assert fanout(repo, "inventory").stdout.split("\t")[3] == tip
+
+    result = fanout(repo, "publish", slug, tip, env=env)
+    journal = calls()
+    assert all(Path(cwd).resolve() == repo.resolve() for _, cwd, _, _ in journal)
+    assert all(
+        Path(args[1]).resolve() == repo.resolve()
+        for _, _, tool, args in journal
+        if tool == "git" and args[:1] == ["-C"]
+    )
+    assert [step for step, _, _, _ in journal if step] == [
+        "URL lookup",
+        "repo lookup",
+        "base push",
+        "task push",
+        "PR creation",
+    ]
+    logged_args = {step: args for step, _, _, args in journal if step}
+    assert logged_args["repo lookup"][-2:] == ["--", str(origin)]
+    push_flags = [
+        "push",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+        "--",
+        str(origin),
+    ]
+    assert logged_args["base push"] == [*push_flags, "refs/heads/main:refs/heads/main"]
+    assert logged_args["task push"] == [*push_flags, f"{tip}:refs/heads/{branch}"]
+    assert logged_args["PR creation"] == [
+        "pr",
+        "create",
+        "--repo",
+        "example.invalid/owner/project",
+        "--base",
+        "main",
+        "--head",
+        branch,
+        "--title",
+        "Fan-out: Task: owner's review; next",
+        "--body-file",
+        str(report),
+    ]
+    assert git(origin, "rev-parse", "refs/heads/main") == base
+    assert git(origin, "rev-parse", f"refs/heads/{branch}") == tip
+    assert git(origin, "tag", "--list") == ""
+    assert git(repo, "config", "--get-regexp", f"^branch[.]{branch}[.]") == (
+        f"branch.{branch}.description preserved"
+    )
+    assert result.stdout == f"{branch}\tpushed\n"
+
+
+def test_publish_does_not_read_worker_git_metadata(repo, publication, trace):
+    origin, worktree, slug, branch, tip = publication
+    env, _ = trace
+    (worktree / ".git").write_text("gitdir: missing-git-directory\n")
+    assert fanout(repo, "publish", slug, tip, env=env).stdout == f"{branch}\tpushed\n"
+    assert git(origin, "rev-parse", f"refs/heads/{branch}") == tip
+
+
+@pytest.mark.parametrize(
+    "report_kind", ["missing", "symlink", "directory", "worktree-symlink"]
+)
+def test_publish_omits_unsafe_report(repo, tmp_path, publication, trace, report_kind):
+    _, worktree, slug, _, tip = publication
+    env, calls = trace
+    report = worktree / ".fan-out-result.md"
+    if report_kind == "symlink":
+        target = tmp_path / "report"
+        target.write_text("external data")
+        report.symlink_to(target)
+    elif report_kind == "directory":
+        report.mkdir()
+    elif report_kind == "worktree-symlink":
+        moved = worktree.with_name("moved")
+        worktree.rename(moved)
+        (moved / report.name).write_text("external data")
+        worktree.symlink_to(moved, target_is_directory=True)
+    result = fanout(repo, "publish", slug, tip, env=env)
+    assert "Omitted the worker report" in result.stderr
+    assert calls()[-1][-1][-2:] == ["--body", "Fan-out task report omitted."]
+
+
+@pytest.mark.parametrize(
+    "failure", ["URL lookup", "repo lookup", "base push", "task push", "PR creation"]
+)
+def test_publish_aborts_at_first_failed_step(repo, publication, trace, failure):
+    _, _, slug, _, tip = publication
+    env, calls = trace
+    result = fanout(
+        repo, "publish", slug, tip, env={**env, "FAIL_STEP": failure}, check=False
+    )
+    assert result.returncode == 1
+    assert failure.replace("repo lookup", "repository lookup") in result.stderr
+    steps = ["URL lookup", "repo lookup", "base push", "task push", "PR creation"]
+    assert [step for step, _, _, _ in calls() if step] == steps[
+        : steps.index(failure) + 1
+    ]
+    assert "pushed" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("other-base", "does not match the current branch"),
+        ("detached", "does not match the current branch"),
+        ("moved", "task tip moved"),
+        ("missing", "missing or invalid run record"),
+        ("deleted-branch", "task branch is missing"),
+        ("two-urls", "exactly one origin push URL"),
+        ("newline-url", "exactly one origin push URL"),
+        ("trailing-newline-url", "exactly one origin push URL"),
+        ("empty-url", "exactly one origin push URL"),
+        ("no-url-output", "exactly one origin push URL"),
+        ("empty-origin-repo", "empty or invalid origin repository"),
+        ("empty-slug", "requires <slug>"),
+        ("empty-oid", "requires <slug>"),
+        ("from-worker", "main checkout root"),
+    ],
+)
+def test_publish_rejects_unapproved_inputs(repo, publication, trace, case, message):
+    origin, worktree, slug, branch, tip = publication
+    env, calls = trace
+    cwd = repo
+    if case == "other-base":
+        git(repo, "switch", "-c", "other")
+    elif case == "detached":
+        git(repo, "switch", "--detach")
+    elif case == "moved":
+        git(worktree, "commit", "--allow-empty", "-qm", "new worker tip")
+    elif case == "missing":
+        record_file(repo, slug).unlink()
+    elif case == "deleted-branch":
+        git(repo, "worktree", "remove", str(worktree))
+        git(repo, "branch", "-D", branch)
+    elif case == "two-urls":
+        git(repo, "config", "--add", "remote.origin.pushurl", str(origin) + "-second")
+    elif case in {"newline-url", "trailing-newline-url"}:
+        value = {
+            "newline-url": f"{origin}\nother",
+            "trailing-newline-url": f"{origin}\n",
+        }[case]
+        git(repo, "config", "remote.origin.pushurl", value)
+    elif case in {"empty-url", "no-url-output"}:
+        env["EMPTY_URL"] = "\n" if case == "empty-url" else "no output"
+    elif case == "empty-origin-repo":
+        env["ORIGIN_REPO"] = ""
+    elif case == "empty-slug":
+        slug = ""
+    elif case == "empty-oid":
+        tip = ""
+    elif case == "from-worker":
+        cwd = worktree
+
+    result = fanout(cwd, "publish", slug, tip, env=env, check=False)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert not any(
+        step in {"base push", "task push", "PR creation"} for step, *_ in calls()
+    )
+    assert git(origin, "for-each-ref") == ""
+
+
+@pytest.mark.parametrize("key", ["slug", "base", "branch", "worktree", "title"])
+@pytest.mark.parametrize("value", ["", "unexpected", None])
+def test_invalid_run_record_is_skipped(repo, publication, key, value):
+    _, _, slug, _, tip = publication
+    if key == "title" and value == "unexpected":
+        value = "unexpected\tcontrol"
+    path = record_file(repo, slug)
+    path.write_text(
+        "".join(
+            line
+            if not line.startswith(key + "=")
+            else (f"{key}={value}\n" if value is not None else "")
+            for line in path.read_text().splitlines(keepends=True)
+        )
+    )
+    inventory = fanout(repo, "inventory")
+    assert inventory.stdout == ""
+    assert "invalid run record" in inventory.stderr
+    result = fanout(repo, "publish", slug, tip, check=False)
+    assert result.returncode == 1
+    assert "missing or invalid run record" in result.stderr
+
+
+def test_setup_and_publish_treat_base_branch_as_data(repo, publication, trace):
+    origin, _, _, _, _ = publication
+    env, calls = trace
+    base = "owner's;draft"
+    git(repo, "switch", "-c", base)
+    worktree = Path(setup(repo).stdout.strip())
+    git(worktree, "commit", "--allow-empty", "-qm", "worker")
+    inventory = fanout(repo, "inventory")
+    slug, branch, _, tip, actual_base = inventory.stdout.strip().split("\t")
+    assert actual_base == base
+    assert f"base={base}\n" in record_file(repo).read_text()
+    fanout(repo, "publish", slug, tip, env=env)
+    assert git(origin, "rev-parse", f"refs/heads/{base}") == git(
+        repo, "rev-parse", "HEAD"
+    )
+    assert git(origin, "rev-parse", f"refs/heads/{branch}") == tip
+    assert calls()[-1][-1][4:6] == ["--base", base]
 
 
 @pytest.mark.parametrize(
@@ -379,6 +456,7 @@ def test_cleanup_uses_checked_out_base_regardless_of_tracking(repo, upstream, me
     )
     assert not worktree.exists()
     assert not state.exists()
+    assert record_file(repo).exists() is (not merged)
 
 
 @pytest.mark.parametrize("change", ["advance", "delete", "swap-during-check"])
