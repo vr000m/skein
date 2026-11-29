@@ -24,6 +24,7 @@ Subagent replies are scripted by ``StubSpawner`` per (role, iteration).
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import os
 import re
@@ -55,6 +56,7 @@ from conduct.marker import compute_plan_hash, marker_is_stale, write_marker
 from conduct.runner import (
     TestResult as _TestResult,
 )  # rename — pytest tries to collect any class named Test*
+from conduct.tests._scaffold import StubTestRunner
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -307,26 +309,8 @@ def _stage(repo: Path, path: str, content: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test runner stub
+# Test result fixtures
 # ---------------------------------------------------------------------------
-
-
-@dataclass
-class StubTestRunner:
-    """Returns scripted _TestResult per call. Runs out of script → assertion."""
-
-    queue: list[_TestResult] = field(default_factory=list)
-    calls: list[tuple[str, float]] = field(default_factory=list)
-    working_dirs: list[Path | None] = field(default_factory=list)
-
-    def __call__(
-        self, cmd: str, timeout: float, cwd: Path | None = None
-    ) -> _TestResult:
-        self.calls.append((cmd, timeout))
-        self.working_dirs.append(cwd)
-        if not self.queue:
-            raise AssertionError(f"test runner exhausted (cmd={cmd!r})")
-        return self.queue.pop(0)
 
 
 def _passing() -> _TestResult:
@@ -512,7 +496,7 @@ def test_state_file_id_disambiguates_same_basename_plans(repo):
 
 
 def test_existing_state_requires_explicit_resume(repo):
-    plan = _scratch_plan(repo, PLAN_TWO_PHASES)
+    plan = _scratch_plan(repo, PLAN_TWO_PHASES, "a plan with 'quotes'.md")
     first_spawner = StubSpawner(repo)
     first_spawner.script(
         "implementer",
@@ -860,15 +844,40 @@ def test_missing_test_command_hands_back_before_spawning(repo, autonomous, capsy
     assert state["phase_index"] == 0
     resume = f"/conduct --resume {plan}" + (" --autonomous" if autonomous else "")
     assert result.next_command == f"Run: {resume}"
-    assert state["blocker"].splitlines() == [
-        "Phase 1 has no test command. Choose one way to resume:",
-        f"- Pass --test-cmd: {resume} --test-cmd '<cmd>'",
-        f"- Add a **Test command:** slot, then resume: {resume}",
-        f"- Explicitly skip tests: {resume} --no-tests",
-    ]
+    skill = Path(conductor.__file__).with_name("SKILL.md").read_text()
+    step = skill.split("### Step 2b", 1)[1].split("### Step 3", 1)[0]
+    example = re.findall(r"^```text\n(.*?)\n```$", step, re.MULTILINE | re.DOTALL)
+    assert len(example) == 1
+    assert state["blocker"] == example[0].replace("<label>", "1").replace(
+        "/conduct --resume <plan-path>", resume
+    )
     advisory = "Unfinished phases with no test command: 1 (No test command)"
     assert advisory in capsys.readouterr().err
     assert advisory in result.summary
+
+
+@pytest.mark.parametrize(
+    ("line", "allowed"),
+    [
+        (
+            "- Choose a new check: /conduct --resume <plan-path> --test-cmd '<cmd>'",
+            True,
+        ),
+        ("- Continue: /conduct --resume <plan-path>", True),
+        ("- Start another run: /conduct <plan-path>", False),
+        ("- Continue: /conduct --resume <plan-path> then /deep-review", False),
+    ],
+)
+def test_skill_spawn_guard_accepts_resume_handoff_shape(tmp_path, line, allowed):
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    script = tests_dir / "test_skill_spawn_grep.sh"
+    shutil.copyfile(Path(__file__).with_name(script.name), script)
+    (tmp_path / "SKILL.md").write_text(f"{line}\n")
+    result = subprocess.run(
+        ["bash", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == (0 if allowed else 1), result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(
@@ -970,30 +979,42 @@ def test_resume_option_cases_cover_dataclass_and_cli_contract():
     assert set(re.findall(r"--[a-z-]+", hint)) == documented
 
 
-@pytest.mark.parametrize(
-    "selected",
-    [[], RESUME_OPTION_CASES, *([case] for case in RESUME_OPTION_CASES)],
-    ids=["all-off", "all-on", *(args[0] for _, _, args in RESUME_OPTION_CASES)],
-)
-def test_resume_round_trips_default_and_nondefault_options(tmp_path, selected):
-    plan = tmp_path / "plan with 'quotes'.md"
-    opts = ConductOptions(
-        plan,
-        tmp_path,
-        lambda req: "",
-        **{name: value for name, value, _ in selected},
+@pytest.mark.parametrize("name", ["plan.md", "a plan with 'quotes' & $meta.md"])
+def test_conduct_handback_commands_round_trip_all_option_combinations(tmp_path, name):
+    plan = tmp_path / name
+    for enabled in itertools.product((False, True), repeat=len(RESUME_OPTION_CASES)):
+        selected = [case for case, on in zip(RESUME_OPTION_CASES, enabled) if on]
+        opts = ConductOptions(
+            plan,
+            tmp_path,
+            lambda req: "",
+            **{name: value for name, value, _ in selected},
+        )
+        result = conductor._resume_required_result(opts, {})
+        argv = shlex.split(result.next_command.removeprefix("Run: "))
+        expected_flags = [arg for _, _, args in selected for arg in args]
+        assert argv == ["/conduct", "--resume", str(plan), *expected_flags]
+        assert shlex.split(result.diagnostic.removeprefix("Run: ")) == [
+            "/conduct",
+            "--abort-run",
+            str(plan),
+        ]
+
+
+def test_conduct_test_modules_use_one_cwd_recording_runner(tmp_path):
+    from conduct.tests import test_autonomous_mode, test_ci_parity
+
+    assert (
+        test_autonomous_mode.StubTestRunner
+        is test_ci_parity.StubTestRunner
+        is StubTestRunner
     )
-    argv = shlex.split(conductor._resume_command(opts))
-    assert argv[:3] == ["/conduct", "--resume", str(plan)]
-    flags = []
-    for arg in argv[3:]:
-        if arg.startswith("--"):
-            flags.append([arg])
-        else:
-            assert flags
-            flags[-1].append(arg)
-    assert len(flags) == len(selected)
-    assert {tuple(flag) for flag in flags} == {tuple(args) for _, _, args in selected}
+    runner = StubTestRunner(queue=[_passing()])
+    with pytest.raises(TypeError):
+        runner("check", 3.0)
+    runner("check", 3.0, tmp_path)
+    assert runner.calls == [("check", 3.0)]
+    assert runner.working_dirs == [tmp_path]
 
 
 def _assert_skipped_trailers(repo: Path, plan: Path) -> None:
@@ -1047,16 +1068,39 @@ def test_no_tests_runs_passing_validation_and_commits(repo):
     _assert_skipped_trailers(repo, plan)
 
 
-def test_no_tests_with_failing_validation_hands_back_before_commit(repo):
-    plan = _scratch_plan(repo, PLAN_VALIDATION_ONLY)
+@pytest.mark.parametrize("hook_retry", [False, True])
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_no_tests_with_failing_validation_hands_back_before_commit(
+    repo, hook_retry, timed_out
+):
+    plan = _scratch_plan(repo, PLAN_VALIDATION_ONLY, "a plan with 'quotes'.md")
     spawner = _phase_spawner(repo)
-    runner = StubTestRunner(queue=[_failing("validation failed")])
+    failure = _TestResult(
+        returncode=-1 if timed_out else 1,
+        output="validation failed",
+        timed_out=timed_out,
+        duration_seconds=0.01,
+    )
+    queue = [failure]
+    if hook_retry:
+        hook = repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text('#!/bin/sh\necho "hook says no" >&2\nexit 1\n')
+        hook.chmod(0o755)
+        spawner.script("implementer", 1, lambda req, r: _impl_report(1, ["src/a.py"]))
+        queue.insert(0, _passing())
+    runner = StubTestRunner(queue=queue)
     head = _git(["rev-parse", "HEAD"], repo).stdout
 
     result = conduct(ConductOptions(plan, repo, spawner, runner, no_tests=True))
     assert result.status == "awaiting_user"
     assert result.summary == "Phase 1 validation failed"
-    assert runner.calls == [("python scripts/validate.py", 300.0)]
+    assert runner.calls == [("python scripts/validate.py", 300.0)] * (1 + hook_retry)
+    assert shlex.split(result.next_command.removeprefix("Run: ")) == [
+        "/conduct",
+        "--resume",
+        str(plan),
+        "--no-tests",
+    ]
     assert result.state["completed_phases"] == []
     assert _git(["rev-parse", "HEAD"], repo).stdout == head
 
@@ -1878,7 +1922,7 @@ def test_resume_across_simulated_restart_picks_up_at_next_phase(repo):
 
 
 def test_resume_rejects_state_from_different_plan_path(repo):
-    plan = _scratch_plan(repo, PLAN_TWO_PHASES)
+    plan = _scratch_plan(repo, PLAN_TWO_PHASES, "a plan with 'quotes'.md")
     other_plan = repo / "tmp" / "20260422-scratch.md"
     other_plan.parent.mkdir(parents=True)
     other_plan.write_text(textwrap.dedent(PLAN_TWO_PHASES))
@@ -1911,6 +1955,8 @@ def test_resume_rejects_state_from_different_plan_path(repo):
     )
     assert result.status == "preflight_fail"
     assert "state does not match current reviewed plan" in result.summary
+    abort = result.diagnostic.splitlines()[-1].removeprefix("Run: ")
+    assert shlex.split(abort) == ["/conduct", "--abort-run", str(plan)]
     assert spawner.calls == []
 
 
@@ -2074,6 +2120,8 @@ def test_resume_blocks_when_reviewed_edit_changes_completed_phase_prefix(repo):
     assert result.status == "blocked"
     assert "completed phase prefix" in result.summary
     assert "position 1" in (result.diagnostic or "")
+    abort = result.diagnostic.splitlines()[-1].removeprefix("Run: ")
+    assert shlex.split(abort) == ["/conduct", "--abort-run", str(plan)]
 
 
 def test_completed_phase_window_accepts_codex_suffix_after_checked_claude_phases():
@@ -2787,13 +2835,14 @@ def test_resume_blocks_legacy_paused_state_without_stash_metadata(repo):
 
 
 def test_delegation_unavailable_result_hard_stops_with_clear_message():
-    plan = Path("docs/dev_plans/example.md")
+    plan = Path("docs/dev_plans/a plan with 'quotes'.md")
     result = delegation_unavailable_result(plan)
     assert result.status == "preflight_fail"
     assert "Delegated subagents unavailable" in result.diagnostic
     assert "requires spawn_agent and wait_agent support." in result.diagnostic
     assert "close_agent" not in result.diagnostic
-    assert str(plan) in result.diagnostic
+    invocation = result.diagnostic[result.diagnostic.index("/conduct") :]
+    assert shlex.split(invocation) == ["/conduct", str(plan)]
 
 
 def _check_iteration_bound(state: dict, opts: ConductOptions, signature: str):

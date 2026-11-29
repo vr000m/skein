@@ -19,6 +19,7 @@ from conduct import conductor
 from conduct.conductor import ConductOptions, SpawnRequest, _state_path, conduct
 from conduct.marker import compute_plan_hash, write_marker
 from conduct.runner import TestResult as _TestResult
+from conduct.tests._scaffold import StubTestRunner
 
 
 def _git(args: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
@@ -137,18 +138,6 @@ def _wire_normal_phase(spawner: StubSpawner, label: str) -> None:
 
     spawner.script("implementer", label, 0, impl)
     spawner.script("test-writer", label, 0, lambda req, r: _test_report(label))
-
-
-@dataclass
-class StubTestRunner:
-    queue: list[_TestResult] = field(default_factory=list)
-    calls: list[tuple[str, float]] = field(default_factory=list)
-
-    def __call__(self, cmd: str, timeout: float, cwd: Path) -> _TestResult:
-        self.calls.append((cmd, timeout))
-        if not self.queue:
-            raise AssertionError(f"test runner exhausted (cmd={cmd!r})")
-        return self.queue.pop(0)
 
 
 def _passing() -> _TestResult:
@@ -298,31 +287,80 @@ def test_detect_ci_entrypoint_priority_and_empty(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("package", "accepted"),
     [
-        (b'{"scripts":{"ci":"verify","test":"check"}}', True),
-        (b'\xef\xbb\xbf{"scripts":{"ci":"verify","test":"check"}}', True),
-        (rb'{"scripts":{"c\u0069":"verify","t\u0065st":"check"}}', True),
-        (b'{"scripts":{},"config":{"ci":"verify","test":"check"}}', False),
-        (b'{"config":{"scripts":{"ci":"verify","test":"check"}}}', False),
-        (b'{"scripts":["ci","test"]}', False),
-        (b'{"scripts":{"ci":false,"test":false}}', False),
-        (b'{"scripts":{"ci":"","test":""}}', False),
-        (b'{"scripts":{"ci":"verify","test":"check"}', False),
-        (b'["scripts","ci","test"]', False),
-        (b'\xff{"scripts":{"ci":"verify","test":"check"}}', False),
+        (b'{"scripts":{"TASK":"check"}}', True),
+        (b'\xef\xbb\xbf{"scripts":{"TASK":"check"}}', True),
+        (rb'{"scripts":{"ESCAPED_TASK":"check"}}', True),
+        (b'{"scripts":{},"config":{"TASK":"check"}}', False),
+        (b'{"config":{"scripts":{"TASK":"check"}}}', False),
+        (b'{"scripts":["TASK"]}', False),
+        (b'{"scripts":{"TASK":false}}', False),
+        (b'{"scripts":{"TASK":""}}', False),
+        (b'{"scripts":{"TASK":"check"}', False),
+        (b'["scripts","TASK"]', False),
+        (b'\xff{"scripts":{"TASK":"check"}}', False),
     ],
 )
 def test_npm_entrypoints_use_the_same_package_json_contract(
-    tmp_path, package, accepted
+    tmp_path, monkeypatch, package, accepted
 ):
     from conduct.ci_parity import detect_ci_entrypoint
 
-    (tmp_path / "package.json").write_bytes(package)
+    monkeypatch.setattr(
+        conductor.shutil, "which", lambda tool: tool if tool == "npm" else None
+    )
+    scripts = tmp_path / "package.json"
     (tmp_path / "Cargo.toml").touch()
+    scripts.write_bytes(
+        package.replace(b"ESCAPED_TASK", rb"c\u0069").replace(b"TASK", b"ci")
+    )
     assert detect_ci_entrypoint(tmp_path) == (
         ("npm", "npm run ci") if accepted else ("cargo", "cargo test --all")
     )
+    scripts.write_bytes(
+        package.replace(b"ESCAPED_TASK", rb"t\u0065st").replace(b"TASK", b"test")
+    )
     assert conductor._repo_default_test_cmd(tmp_path) == (
         "npm test" if accepted else None
+    )
+    scripts.write_bytes(
+        package.replace(b"ESCAPED_TASK", rb"l\u0069nt").replace(b"TASK", b"lint")
+    )
+    assert conductor.detect_lint_command(tmp_path) == (
+        ["npm", "run", "lint"] if accepted else None
+    )
+
+
+@pytest.mark.parametrize(
+    ("target_line", "accepted"),
+    [
+        (None, False),
+        ("{}:\n\ttrue\n", True),
+        ("{} :\n\ttrue\n", True),
+        (" {}:\n\ttrue\n", False),
+        ("\t{}:\n\ttrue\n", False),
+        ("{} := not_a_target\n", True),
+        ("{}_other:\n\ttrue\n", False),
+        ("# {}:\n", False),
+    ],
+)
+def test_make_entrypoints_share_the_column_zero_probe(
+    tmp_path, monkeypatch, target_line, accepted
+):
+    from conduct.ci_parity import detect_ci_entrypoint
+
+    monkeypatch.setattr(
+        conductor.shutil, "which", lambda tool: tool if tool == "make" else None
+    )
+    if target_line is not None:
+        (tmp_path / "Makefile").write_text(
+            "".join(target_line.format(target) for target in ("ci", "test", "lint"))
+        )
+    assert detect_ci_entrypoint(tmp_path) == (("make", "make ci") if accepted else None)
+    assert conductor._repo_default_test_cmd(tmp_path) == (
+        "make test" if accepted else None
+    )
+    assert conductor.detect_lint_command(tmp_path) == (
+        ["make", "lint"] if accepted else None
     )
 
 

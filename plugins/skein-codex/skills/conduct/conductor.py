@@ -13,7 +13,7 @@ Here we factor the loop into a function with three injectable seams:
   request describing what role to spawn and the rendered prompt context;
   returns the raw text the subagent would have printed (must end in a fenced
   ```json block per the schema in implementer-prompt.md / test-writer-prompt.md).
-- ``test_runner_fn(cmd, timeout) -> TestResult`` — defaults to ``runner.run_tests``;
+- ``test_runner_fn(cmd, timeout, cwd) -> TestResult`` — defaults to ``runner.run_tests``;
   tests can inject scripted results without spawning subprocesses.
 - ``lint_check_fn() -> Optional[str]`` — defaults to no-op; tests inject a stub
   that returns a diagnostic string when a pre-existing lint failure is seeded.
@@ -42,6 +42,7 @@ from typing import Any, Literal
 from .ci_parity import (
     detect_ci_entrypoint,
     justfile_has_recipe,
+    makefile_has_target,
     package_json_has_script,
 )
 from .fileutil import (
@@ -254,7 +255,8 @@ def delegation_unavailable_result(plan_path: str | Path) -> ConductResult:
         summary="delegation unavailable",
         diagnostic=(
             f"{DELEGATION_UNAVAILABLE_MESSAGE}\n"
-            f"Run this skill in a Codex session with agent delegation support: /conduct {plan_path}"
+            f"Run this skill in a Codex session with agent delegation support: "
+            f"{_conduct_command(plan_path)}"
         ),
     )
 
@@ -742,8 +744,9 @@ def _phase_prefix_mismatch_result(
         diagnostic=(
             f"{detail}\n"
             "A reviewed structural edit changed phases that were already marked "
-            "complete. Run /conduct --abort-run and restart, or restore the "
-            "completed phase prefix before resuming."
+            "complete. Abort and restart, or restore the "
+            "completed phase prefix before resuming.\n"
+            f"Run: {_conduct_command(opts.plan_path, '--abort-run')}"
         ),
     )
 
@@ -762,7 +765,7 @@ def _resume_required_result(opts: ConductOptions, state: dict) -> ConductResult:
         state=state,
         summary=summary,
         next_command=f"Run: {_resume_command(opts)}",
-        diagnostic=f"Run: /conduct --abort-run {opts.plan_path}",
+        diagnostic=f"Run: {_conduct_command(opts.plan_path, '--abort-run')}",
     )
 
 
@@ -779,7 +782,7 @@ def _state_mismatch_result(
             f"Stored plan_content_hash: {state.get('plan_content_hash', '<missing>')}\n"
             f"Current plan_path: {opts.plan_path}\n"
             f"Current plan_content_hash: {current_plan_hash}\n"
-            f"Run: /conduct --abort-run {opts.plan_path}"
+            f"Run: {_conduct_command(opts.plan_path, '--abort-run')}"
         ),
     )
 
@@ -1267,6 +1270,7 @@ def _run_validation_if_present(
             status="awaiting_user",
             state=state,
             summary=state["blocker"],
+            next_command=f"Run: {_resume_command(opts)}",
             diagnostic=_diagnostic_tail(validation.output),
         )
     warnings.append("validation passed")
@@ -1292,24 +1296,13 @@ def detect_lint_command(repo_root: Path) -> list[str] | None:
     if pcc.exists() and shutil.which("pre-commit"):
         return ["pre-commit", "run", "--all-files"]
 
-    makefile = repo_root / "Makefile"
-    if makefile.exists() and shutil.which("make"):
-        try:
-            text = makefile.read_text()
-        except OSError:
-            text = ""
-        for line in text.splitlines():
-            if line.startswith(("lint:", "lint :")):
-                return ["make", "lint"]
+    if shutil.which("make") and makefile_has_target(repo_root / "Makefile", "lint"):
+        return ["make", "lint"]
 
-    pkg = repo_root / "package.json"
-    if pkg.exists() and shutil.which("npm"):
-        try:
-            text = pkg.read_text()
-        except OSError:
-            text = ""
-        if '"scripts"' in text and '"lint"' in text:
-            return ["npm", "run", "lint"]
+    if shutil.which("npm") and package_json_has_script(
+        repo_root / "package.json", "lint"
+    ):
+        return ["npm", "run", "lint"]
 
     if shutil.which("ruff") and (
         (repo_root / "pyproject.toml").exists()
@@ -1362,15 +1355,8 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
         if "[tool.pytest.ini_options]" in text:
             return "uvx pytest"
 
-    makefile = repo_root / "Makefile"
-    if makefile.exists():
-        try:
-            text = makefile.read_text()
-        except OSError:
-            text = ""
-        for line in text.splitlines():
-            if line.startswith(("test:", "test :")):
-                return "make test"
+    if makefile_has_target(repo_root / "Makefile", "test"):
+        return "make test"
 
     if justfile_has_recipe(repo_root, "test"):
         return "just test"
@@ -1445,7 +1431,19 @@ def _worker_blocker_result(
 
 
 def _resume_command(opts: ConductOptions) -> str:
-    args = ["/conduct", "--resume", str(opts.plan_path)]
+    return _conduct_command(opts.plan_path, "--resume", resume_options=opts)
+
+
+def _conduct_command(
+    plan_path: str | Path,
+    action: Literal["--resume", "--abort-run"] | None = None,
+    *,
+    resume_options: ConductOptions | None = None,
+) -> str:
+    args = ["/conduct", *([action] if action else []), str(plan_path)]
+    if action != "--resume" or resume_options is None:
+        return shlex.join(args)
+    opts = resume_options
     for flag, enabled in (
         ("--autonomous", opts.autonomous),
         ("--no-tests", opts.no_tests),

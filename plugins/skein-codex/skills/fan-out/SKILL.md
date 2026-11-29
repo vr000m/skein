@@ -315,7 +315,7 @@ case "$origin_url" in
 esac
 origin_repo=$(gh repo view --json url --jq '.url | sub("^https?://"; "")' -- "$origin_url") || exit $?
 [ -n "$origin_repo" ] || exit 1
-git push origin "refs/heads/$base_branch:refs/heads/$base_branch" || exit $?
+git push --no-follow-tags --recurse-submodules=no origin "refs/heads/$base_branch:refs/heads/$base_branch" || exit $?
 ```
 
 After the base push succeeds, retain `origin_url` and `origin_repo` as data and run this block for each successful task. Set `task_branch` and `worktree` from Phase 5 and `task_name` from the plan. The task's push URL must match the base's. Report a branch as `pushed` only after its own push succeeds. Report any task push or PR creation failure. If the report is missing or unsafe, report that it was omitted and use the fixed body.
@@ -325,7 +325,7 @@ if [ "$task_url" != "$origin_url" ]; then
   printf '%s\n' 'Task origin push URL differs from the base origin push URL.' >&2
   exit 1
 fi
-git -C "$worktree" push -u origin "refs/heads/$task_branch:refs/heads/$task_branch" || exit $?
+git -C "$worktree" push --no-follow-tags --recurse-submodules=no -u origin "refs/heads/$task_branch:refs/heads/$task_branch" || exit $?
 report="$worktree/.fan-out-result.md"
 if [ ! -L "$worktree" ] && [ -f "$report" ] && [ ! -L "$report" ]; then
   body_args=(--body-file "$report")

@@ -1,4 +1,4 @@
-"""CI parity entrypoint detection (stdlib only)."""
+"""CI parity entrypoint detection and shared repo probes (stdlib only)."""
 
 from __future__ import annotations
 
@@ -45,15 +45,13 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
         return False
 
 
-def _makefile_has_ci(path: Path) -> bool:
+def makefile_has_target(path: Path, target: str) -> bool:
     try:
         text = path.read_text()
     except OSError:
         return False
-    for line in text.splitlines():
-        if line.startswith(("ci:", "ci :")):
-            return True
-    return False
+    prefixes = (f"{target}:", f"{target} :")
+    return any(line.startswith(prefixes) for line in text.splitlines())
 
 
 def package_json_has_script(path: Path, name: str) -> bool:
@@ -72,8 +70,7 @@ def detect_ci_entrypoint(repo_root: Path) -> tuple[str, str] | None:
     if justfile_has_recipe(repo_root, "ci"):
         return ("just", "just ci")
 
-    makefile = repo_root / "Makefile"
-    if makefile.exists() and _makefile_has_ci(makefile):
+    if makefile_has_target(repo_root / "Makefile", "ci"):
         return ("make", "make ci")
 
     if package_json_has_script(repo_root / "package.json", "ci"):

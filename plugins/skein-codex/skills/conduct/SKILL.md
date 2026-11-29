@@ -238,7 +238,7 @@ On non-zero exit → Step 6. On zero exit → Step 5b (if a validation command i
 
 If the phase declares a `**Validation cmd:**` slot, run it via the same `runner.run_tests` subprocess wrapper after tests pass or are skipped under `--no-tests`. Semantics differ from Step 5 in two ways:
 
-1. **No fix loop on failure.** A non-zero exit or timeout sets `state.status = "awaiting_user"` with `state.blocker = "Phase <label> validation failed"`, persists the blocker state, and hands back with the last 2000 bytes of validation output as the diagnostic. Validation failures do not append a completed-phase entry and do not create a third `commit_sha: null` state branch.
+1. **No fix loop on failure.** A non-zero exit or timeout sets `state.status = "awaiting_user"` with `state.blocker = "Phase <label> validation failed"`, persists the blocker state, and hands back with the Step 9 resume command and the last 2000 bytes of validation output. Validation failures do not append a completed-phase entry and do not create a third `commit_sha: null` state branch.
 2. **Same trust boundary as Test command.** The plan author chose this shell command. Review it with the same care as `Test command:` before you run `/conduct`.
 
 On zero exit, append `"validation passed"` to the phase warnings and continue to Step 7.
@@ -276,7 +276,7 @@ Pre-commit hook scope: `scripts/check-prompt-parity.sh` is invoked from `justfil
 
 Step 9 has two branches: the ordinary success transition and hard-stop handback. The ordinary branch is mode-aware; hard-stops hand back regardless of `--autonomous`.
 
-Build every suggested resume command with `/conduct`, `--resume`, the plan path and the invocation's non-default run options from the CLI table. Shell-quote the plan path and option values. Include `--no-tests`, `--test-cmd` and `--autonomous` when supplied. Apply the same rule for existing state, hook edits outside the staged set and CI-parity handbacks. For the missing CI result handback, add `--skip-ci-parity` once. For the missing test command handback, append the suggested action flag from Step 2b when applicable.
+Build every suggested conduct command from `/conduct`, the action flag when needed, and the plan path. Shell-quote the plan path and option values. For `--resume`, carry the invocation's non-default run options from the CLI table, including `--no-tests`, `--test-cmd` and `--autonomous` when supplied. Apply the same rule for existing state, validation failures, hook edits outside the staged set and CI-parity handbacks. For the missing CI result handback, add `--skip-ci-parity` once. For the missing test command handback, append the suggested action flag from Step 2b when applicable. For `--abort-run`, use only the action and plan path.
 
 #### Step 9a — Successful Phase Boundary
 
