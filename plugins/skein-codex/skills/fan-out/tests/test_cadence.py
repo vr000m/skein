@@ -45,8 +45,10 @@ def fanout(repo, *args, env=None, check=True, script=SCRIPT):
     )
 
 
-def record_file(repo, slug=TASK_SLUG):
-    return repo / ".git" / "skein-fanout" / f"{slug}.rec"
+def record_file(repo, slug=TASK_SLUG, branch=None):
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    key = (branch or f"fanout/main-{slug}").removeprefix("fanout/")
+    return common / "skein-fanout" / f"{key}.rec"
 
 
 def setup(repo):
@@ -97,14 +99,20 @@ def trace(tmp_path):
         + r"""
 import json
 import os
+import subprocess
 import sys
+from pathlib import Path
 
 tool = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 command = args[2:] if args[:1] == ["-C"] else args
 step = ""
 if tool == "gh":
-    step = "repo lookup" if args[:2] == ["repo", "view"] else "PR creation"
+    step = {
+        ("repo", "view"): "repo lookup",
+        ("pr", "list"): "PR lookup",
+        ("pr", "create"): "PR creation",
+    }[tuple(args[:2])]
 elif command[:2] == ["remote", "get-url"]:
     step = "URL lookup"
 elif command[:1] == ["push"]:
@@ -118,9 +126,32 @@ if step == "URL lookup" and os.environ.get("EMPTY_URL"):
     sys.exit(0)
 if tool == "gh":
     if step == "repo lookup":
+        if os.environ.get("PINNED_URL") and args[-1] != os.environ["PINNED_URL"]:
+            sys.exit("wrong repository pinned")
+        if os.environ.get("CHANGE_PUSH_URL"):
+            subprocess.run(
+                [os.environ["REAL_GIT"], "remote", "set-url", "--push", "origin",
+                 os.environ["CHANGE_PUSH_URL"]],
+                check=True,
+            )
         print(os.environ.get("ORIGIN_REPO", "example.invalid/owner/project"))
+    else:
+        pr_store = Path(os.environ["PR_STORE"])
+        prs = json.loads(pr_store.read_text()) if pr_store.exists() else []
+        pr = [args[args.index(flag) + 1] for flag in ("--repo", "--head")]
+        if step == "PR lookup":
+            print(os.environ.get("PR_LOOKUP_OUTPUT", json.dumps(pr in prs)))
+        elif pr in prs:
+            sys.exit("PR already open")
+        else:
+            pr_store.write_text(json.dumps([*prs, pr]))
     sys.exit(0)
 git = os.environ["REAL_GIT"]
+if command[:1] == ["merge"] and os.environ.get("ADVANCE_MERGE_REF"):
+    subprocess.run(
+        [git, "update-ref", os.environ["ADVANCE_MERGE_REF"], os.environ["NEW_TIP"]],
+        check=True,
+    )
 os.execv(git, [git, *args])
 """
     )
@@ -133,6 +164,7 @@ os.execv(git, [git, *args])
         **os.environ,
         "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
         "CALL_LOG": str(log),
+        "PR_STORE": str(tmp_path / "prs.json"),
         "REAL_GIT": shutil.which("git"),
     }
 
@@ -178,7 +210,7 @@ def test_inventory_recovers_only_live_current_base_records(repo, tmp_path):
     assert "Skipped 2-other (base other)" in inventory.stderr
     assert "Skipped 3-gone (branch missing)" in inventory.stderr
     for slug, reason in [
-        ("2-other", "does not match the current branch"),
+        ("2-other", "missing or invalid run record"),
         ("3-gone", "task branch is missing"),
         ("4-leftover", "missing or invalid run record"),
     ]:
@@ -210,8 +242,11 @@ def test_publish_uses_main_checkout_and_pinned_argv(repo, publication, trace):
     assert [step for step, _, _, _ in journal if step] == [
         "URL lookup",
         "repo lookup",
+        "URL lookup",
         "base push",
+        "URL lookup",
         "task push",
+        "PR lookup",
         "PR creation",
     ]
     logged_args = {step: args for step, _, _, args in journal if step}
@@ -221,10 +256,20 @@ def test_publish_uses_main_checkout_and_pinned_argv(repo, publication, trace):
         "--no-follow-tags",
         "--recurse-submodules=no",
         "--",
-        str(origin),
+        "origin",
     ]
     assert logged_args["base push"] == [*push_flags, "refs/heads/main:refs/heads/main"]
     assert logged_args["task push"] == [*push_flags, f"{tip}:refs/heads/{branch}"]
+    assert logged_args["PR lookup"][:8] == [
+        "pr",
+        "list",
+        "--repo",
+        "example.invalid/owner/project",
+        "--head",
+        branch,
+        "--state",
+        "open",
+    ]
     assert logged_args["PR creation"] == [
         "pr",
         "create",
@@ -280,7 +325,8 @@ def test_publish_omits_unsafe_report(repo, tmp_path, publication, trace, report_
 
 
 @pytest.mark.parametrize(
-    "failure", ["URL lookup", "repo lookup", "base push", "task push", "PR creation"]
+    "failure",
+    ["URL lookup", "repo lookup", "base push", "task push", "PR lookup", "PR creation"],
 )
 def test_publish_aborts_at_first_failed_step(repo, publication, trace, failure):
     _, _, slug, _, tip = publication
@@ -290,7 +336,16 @@ def test_publish_aborts_at_first_failed_step(repo, publication, trace, failure):
     )
     assert result.returncode == 1
     assert failure.replace("repo lookup", "repository lookup") in result.stderr
-    steps = ["URL lookup", "repo lookup", "base push", "task push", "PR creation"]
+    steps = [
+        "URL lookup",
+        "repo lookup",
+        "URL lookup",
+        "base push",
+        "URL lookup",
+        "task push",
+        "PR lookup",
+        "PR creation",
+    ]
     assert [step for step, _, _, _ in calls() if step] == steps[
         : steps.index(failure) + 1
     ]
@@ -300,8 +355,8 @@ def test_publish_aborts_at_first_failed_step(repo, publication, trace, failure):
 @pytest.mark.parametrize(
     ("case", "message"),
     [
-        ("other-base", "does not match the current branch"),
-        ("detached", "does not match the current branch"),
+        ("other-base", "missing or invalid run record"),
+        ("detached", "check out a base branch"),
         ("moved", "task tip moved"),
         ("missing", "missing or invalid run record"),
         ("deleted-branch", "task branch is missing"),
@@ -359,7 +414,7 @@ def test_publish_rejects_unapproved_inputs(repo, publication, trace, case, messa
     assert git(origin, "for-each-ref") == ""
 
 
-@pytest.mark.parametrize("key", ["slug", "base", "branch", "worktree", "title"])
+@pytest.mark.parametrize("key", ["v", "slug", "base", "branch", "worktree", "title"])
 @pytest.mark.parametrize("value", ["", "unexpected", None])
 def test_invalid_run_record_is_skipped(repo, publication, key, value):
     _, _, slug, _, tip = publication
@@ -377,6 +432,8 @@ def test_invalid_run_record_is_skipped(repo, publication, key, value):
     inventory = fanout(repo, "inventory")
     assert inventory.stdout == ""
     assert "invalid run record" in inventory.stderr
+    if key == "v":
+        assert "unsupported run record version" in inventory.stderr
     result = fanout(repo, "publish", slug, tip, check=False)
     assert result.returncode == 1
     assert "missing or invalid run record" in result.stderr
@@ -392,7 +449,7 @@ def test_setup_and_publish_treat_base_branch_as_data(repo, publication, trace):
     inventory = fanout(repo, "inventory")
     slug, branch, _, tip, actual_base = inventory.stdout.strip().split("\t")
     assert actual_base == base
-    assert f"base={base}\n" in record_file(repo).read_text()
+    assert f"base={base}\n" in record_file(repo, branch=branch).read_text()
     fanout(repo, "publish", slug, tip, env=env)
     assert git(origin, "rev-parse", f"refs/heads/{base}") == git(
         repo, "rev-parse", "HEAD"
@@ -531,3 +588,287 @@ def test_cleanup_keeps_branch_when_worktree_removal_fails(repo):
 
     assert git(worktree, "symbolic-ref", "HEAD") == f"refs/heads/{TASK_BRANCH}"
     assert git(worktree, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("depth", [2, 3])
+@pytest.mark.parametrize("rewrite", ["insteadOf", "pushInsteadOf", "mixed"])
+def test_push_and_pr_resolve_same_named_origin(
+    repo, publication, trace, tmp_path, depth, rewrite
+):
+    origin, _, slug, branch, tip = publication
+    env, _ = trace
+    alias = "skein-fixture:origin"
+    if rewrite == "insteadOf":
+        git(repo, "remote", "set-url", "--push", "origin", alias)
+    else:
+        git(repo, "config", "--unset-all", "remote.origin.pushurl")
+        git(repo, "remote", "set-url", "origin", alias)
+
+    destinations = [origin]
+    for i in range(1, depth):
+        destination = tmp_path / f"wrong-origin-{i}"
+        git(repo, "init", "--bare", "-q", str(destination))
+        destinations.append(destination)
+    for i, (source, destination) in enumerate(
+        zip([alias, *destinations], destinations)
+    ):
+        method = (
+            "insteadOf"
+            if rewrite == "insteadOf" or (rewrite == "mixed" and i > 0)
+            else "pushInsteadOf"
+        )
+        git(repo, "config", f"url.{destination}.{method}", str(source))
+
+    assert git(repo, "remote", "get-url", "--push", "origin") == str(origin)
+    fanout(repo, "publish", slug, tip, env={**env, "PINNED_URL": str(origin)})
+    assert git(origin, "rev-parse", "refs/heads/main") == git(repo, "rev-parse", "HEAD")
+    assert git(origin, "rev-parse", f"refs/heads/{branch}") == tip
+    for destination in destinations[1:]:
+        assert git(destination, "for-each-ref") == ""
+
+
+def test_publish_refuses_origin_change_after_pinning(
+    repo, publication, trace, tmp_path
+):
+    origin, _, slug, _, tip = publication
+    env, calls = trace
+    changed = tmp_path / "different origin"
+    git(repo, "init", "--bare", "-q", str(changed))
+    result = fanout(
+        repo,
+        "publish",
+        slug,
+        tip,
+        env={**env, "CHANGE_PUSH_URL": str(changed)},
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "origin push URL changed after pinning" in result.stderr
+    assert not any(
+        step in {"base push", "task push", "PR lookup", "PR creation"}
+        for step, *_ in calls()
+    )
+    assert git(origin, "for-each-ref") == git(changed, "for-each-ref") == ""
+
+
+@pytest.mark.parametrize("bases", [("main", "feature/other"), ("topic-x", "topic/x")])
+def test_same_slug_remains_publishable_on_original_base(
+    repo, publication, trace, bases
+):
+    origin, _, _, _, _ = publication
+    first, second = bases
+    if first != "main":
+        git(repo, "switch", "-c", first)
+    first_worktree = Path(setup(repo).stdout.strip())
+    branch = git(first_worktree, "branch", "--show-current")
+    first_record = record_file(repo, branch=branch)
+    original_record = first_record.read_text()
+    assert original_record.splitlines()[:4] == [
+        "v=1",
+        f"slug={TASK_SLUG}",
+        f"base={first}",
+        f"branch={branch}",
+    ]
+    git(first_worktree, "commit", "--allow-empty", "-qm", "first worker")
+    tip = git(first_worktree, "rev-parse", "HEAD")
+
+    git(repo, "switch", "-c", second)
+    second_worktree = Path(setup(repo).stdout.strip())
+    other_branch = git(second_worktree, "branch", "--show-current")
+    assert first_worktree != second_worktree
+    assert branch != other_branch
+    assert f"base={second}\n" in record_file(repo, branch=other_branch).read_text()
+    assert first_record.read_text() == original_record
+
+    git(repo, "switch", first)
+    rows = fanout(repo, "inventory").stdout.splitlines()
+    assert f"{TASK_SLUG}\t{branch}\t{first_worktree}\t{tip}\t{first}" in rows
+    assert all(other_branch not in row for row in rows)
+    env, _ = trace
+    assert (
+        fanout(repo, "publish", TASK_SLUG, tip, env=env).stdout == f"{branch}\tpushed\n"
+    )
+    assert git(origin, "rev-parse", f"refs/heads/{branch}") == tip
+
+
+def test_setup_in_main_checkout_with_separate_git_dir(repo, tmp_path):
+    common = tmp_path / "separate git dir"
+    git(repo, "init", "--separate-git-dir", str(common))
+    assert (repo / ".git").is_file()
+    worktree = Path(setup(repo).stdout.strip())
+    assert record_file(repo).parent.parent == common
+    assert TASK_BRANCH in fanout(repo, "inventory").stdout
+    tip = git(worktree, "rev-parse", "HEAD")
+    assert fanout(repo, "merge", TASK_SLUG, tip).stdout == f"{TASK_BRANCH}\tmerged\n"
+    assert "main checkout root" in fanout(worktree, "inventory", check=False).stderr
+    subdir = repo / "nested"
+    subdir.mkdir()
+    assert "main checkout root" in fanout(subdir, "inventory", check=False).stderr
+
+
+def test_later_cleanup_drops_orphan_and_revisits_kept_branch(repo):
+    worktree = Path(setup(repo).stdout.strip())
+    git(worktree, "commit", "--allow-empty", "-qm", "worker")
+    tip = git(worktree, "rev-parse", "HEAD")
+    state = repo / ".fan-out-state.json"
+    state.write_text(json.dumps({"repo_root": str(repo), "agents": []}))
+    assert "Keeping branch" in fanout(repo, "cleanup", state).stderr
+    assert not worktree.exists() and not state.exists() and record_file(repo).is_file()
+    other = "2-orphan"
+    orphan_worktree = fanout(
+        repo, "setup", other, repo, env={**os.environ, "FANOUT_TEST_LITERAL_SLUG": "1"}
+    ).stdout.strip()
+    git(repo, "worktree", "remove", orphan_worktree)
+    orphan_branch = f"fanout/main-{other}"
+    git(repo, "branch", "-D", orphan_branch)
+    assert "branch missing" in fanout(repo, "inventory").stderr
+    assert record_file(repo, other).exists()
+    git(repo, "merge", "--no-ff", "--no-edit", tip)
+    result = fanout(repo, "cleanup")
+    assert "Removed branch" in result.stdout
+    assert f"Removed orphan run record for {other}" in result.stderr
+    assert not record_file(repo).exists() and not record_file(repo, other).exists()
+    assert git(repo, "branch", "--list", TASK_BRANCH) == ""
+    assert fanout(repo, "inventory").stdout == ""
+
+
+def test_publish_retries_a_partially_published_batch(repo, publication, trace):
+    origin, _, first, first_branch, first_tip = publication
+    second_worktree = Path(setup(repo).stdout.strip())
+    git(second_worktree, "commit", "--allow-empty", "-qm", "second worker")
+    second_tip = git(second_worktree, "rev-parse", "HEAD")
+    env, calls = trace
+    fanout(repo, "publish", first, first_tip, env=env)
+    result = fanout(
+        repo,
+        "publish",
+        TASK_SLUG,
+        second_tip,
+        env={**env, "FAIL_STEP": "PR creation"},
+        check=False,
+    )
+    assert result.returncode == 1
+    refs = git(origin, "show-ref")
+    journal_start = len(calls())
+    assert fanout(repo, "publish", first, first_tip, env=env).stdout == (
+        f"{first_branch}\talready-published\n"
+    )
+    assert "PR creation" not in [step for step, *_ in calls()[journal_start:]]
+    assert fanout(repo, "publish", TASK_SLUG, second_tip, env=env).stdout == (
+        f"{TASK_BRANCH}\tpushed\n"
+    )
+    assert git(origin, "show-ref") == refs
+
+
+@pytest.mark.parametrize("command", ["setup", "tasks"])
+@pytest.mark.parametrize("valid_digest", [False, True])
+def test_plan_hash_and_parser_share_one_snapshot(repo, tmp_path, command, valid_digest):
+    plan = repo / "task plan.md"
+    plan.write_text("## Implementation Checklist\n- [ ] Original task\n")
+    digest = hashlib.sha256(plan.read_bytes()).hexdigest() if valid_digest else "a" * 64
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shasum = bin_dir / "shasum"
+    shasum.write_text(f"""#!{sys.executable}
+import os
+import subprocess
+import sys
+from pathlib import Path
+subprocess.run([os.environ["REAL_SHASUM"], *sys.argv[1:]], check=True)
+Path(os.environ["HASHED_PLAN"]).write_text(sys.argv[-1])
+Path(os.environ["LIVE_PLAN"]).write_text("## Implementation Checklist\\n- [ ] Replacement task\\n")
+""")
+    shasum.chmod(0o755)
+    hashed = tmp_path / "hashed"
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        "LIVE_PLAN": str(plan),
+        "HASHED_PLAN": str(hashed),
+        "REAL_SHASUM": shutil.which("shasum"),
+    }
+    args = ["--task-id", "1"] if command == "setup" else []
+    result = fanout(
+        repo,
+        command,
+        "--plan",
+        plan,
+        *args,
+        "--plan-sha256",
+        digest,
+        repo,
+        env=env,
+        check=False,
+    )
+    assert "Replacement task" in plan.read_text()
+    if valid_digest:
+        assert result.returncode == 0, result.stderr
+        assert "1-original-task" in result.stdout
+        assert "1-replacement-task" not in result.stdout
+    else:
+        assert result.returncode == 1
+        assert "sha256 mismatch" in result.stderr
+        assert not result.stdout
+    assert not Path(hashed.read_text()).exists()
+
+
+@pytest.mark.parametrize("case", ["merged", "moved", "wrong-base", "conflict", "dirty"])
+def test_merge_validates_and_merges_approved_tip(repo, case, trace):
+    conflict = repo / "shared"
+    conflict.write_text("base\n")
+    git(repo, "add", "shared")
+    git(repo, "commit", "-qm", "shared base")
+    worktree = Path(setup(repo).stdout.strip())
+    (worktree / "shared").write_text("task\n")
+    git(worktree, "commit", "-qam", "task branch change")
+    approved = git(worktree, "rev-parse", "HEAD")
+    if case == "moved":
+        git(worktree, "commit", "--allow-empty", "-qm", "unapproved commit")
+    elif case == "wrong-base":
+        git(repo, "switch", "-c", "wrong-base")
+    elif case in {"conflict", "dirty"}:
+        conflict.write_text("local\n")
+        if case == "conflict":
+            git(repo, "commit", "-qam", "conflicting local commit")
+    before = git(repo, "rev-parse", "HEAD")
+    base_status = git(repo, "status", "--porcelain")
+    env, calls = trace
+    result = fanout(repo, "merge", TASK_SLUG, approved, env=env, check=False)
+    if case == "merged":
+        assert result.returncode == 0
+        assert result.stdout.endswith(f"{TASK_BRANCH}\tmerged\n")
+        assert git(repo, "log", "-1", "--format=%s%n%P") == (
+            f"Merge fan-out task {TASK_SLUG}\n{before} {approved}"
+        )
+    else:
+        assert result.returncode == 1
+        assert {
+            "moved": "task tip moved",
+            "wrong-base": "missing or invalid run record",
+            "conflict": "merge aborted",
+            "dirty": "requires a clean index",
+        }[case] in result.stderr
+        assert git(repo, "rev-parse", "HEAD") == before
+        assert git(repo, "status", "--porcelain") == base_status
+        assert not (repo / ".git" / "MERGE_HEAD").exists()
+    assert not any(step for step, *_ in calls())
+
+
+def test_merge_uses_approved_oid_if_task_branch_moves_at_merge(repo, trace):
+    worktree = Path(setup(repo).stdout.strip())
+    git(worktree, "commit", "--allow-empty", "-qm", "approved tip")
+    tip = git(worktree, "rev-parse", "HEAD")
+    git(worktree, "commit", "--allow-empty", "-qm", "new tip")
+    new_tip = git(worktree, "rev-parse", "HEAD")
+    git(worktree, "reset", "--hard", tip)
+    env, _ = trace
+    ref = f"refs/heads/{TASK_BRANCH}"
+    fanout(
+        repo,
+        "merge",
+        TASK_SLUG,
+        tip,
+        env={**env, "ADVANCE_MERGE_REF": ref, "NEW_TIP": new_tip},
+    )
+    assert git(repo, "rev-parse", ref) == new_tip
+    assert git(repo, "rev-parse", "HEAD^2") == tip

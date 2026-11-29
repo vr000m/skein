@@ -175,7 +175,7 @@ re-hash the plan just to get past the guard.
    unchanged for the branch and worktree names, which is what prevents two tasks that
    slugify alike from colliding.
 
-   This creates branch `fanout/<base-slug>-<slug>` and worktree at `../<repo>-fanout-<slug>`, where `<slug>` is the `<task-id>-<task-slug>` string the script derived for task `N`.
+   Use the branch and sibling worktree path returned by Git and the helper. Setup keys each record by its task branch and gives different bases separate worktrees for the same task slug.
 
 
 2. **Build agent prompt**: Read `$SKILL_DIR/agent-prompt.md` and extract only the fenced `Template` block before replacing placeholders; discard the preamble and trailing text. This prevents preamble occurrences such as `{{TOOLCHAIN_CONTEXT}}` from becoming a second operational prompt region.
@@ -293,14 +293,13 @@ Options 1, 3 and 4 push nothing; branches stay local until the caller's single b
 
 ### Phase 6: Merge (on `/fan-out merge` or user choosing option 1)
 
-Use the task branches selected from Phase 5 inventory.
-
-For each successful task branch, in order, pass the inventory branch and task name as data in `TASK_BRANCH` and `TASK_NAME`.
+From the main checkout root, merge each selected successful task in order using
+its slug and full tip OID from Phase 5 inventory.
 ```bash
-git merge --no-ff "$TASK_BRANCH" -m "Merge fan-out task: $TASK_NAME"
+"$SKILL_DIR/fan-out.sh" merge "$TASK_SLUG" "$EXPECTED_TIP_OID"
 ```
 - Run tests after each merge if a test command is known
-- Stop and report if merge conflicts arise
+- Stop and report if the helper refuses a moved tip or aborts a conflicting merge
 - Never squash (per global `AGENTS.md` preferences)
 - The merge path never pushes; the branches stay local and the single batched push is the caller's gate.
 
@@ -318,10 +317,11 @@ row, in order. Supply the slug and full OID from that row as arguments.
 "$SKILL_DIR/fan-out.sh" publish "$TASK_SLUG" "$EXPECTED_TIP_OID"
 ```
 
-Each call gets the title and worktree from the setup record, pushes the base and
-the approved tip to origin's verified push URL, and creates the PR there. Stop
-option 2 on the first failure and report the failed step. If a tip moved, show
-a new inventory and get approval before retrying.
+Each call gets the title and worktree from the setup record and publishes through
+the named origin remote with the PR repository pinned to its resolved push URL.
+Stop and report the first failure. A retry of an approved row leaves matching remote
+refs as-is and returns `already-published` if its open PR exists in the pinned repo.
+If a tip moved, refresh inventory and get approval for the new tip before retrying.
 
 ### Review Gauntlet Auto-Chain
 
@@ -346,15 +346,15 @@ Run with the fan-out base branch checked out in the original repository:
 "${SKILL_DIR}/fan-out.sh" cleanup .fan-out-state.json
 ```
 
-This removes the worktrees, task branches merged into the local base, their run records, and
-`.fan-out-state.json`. Any unmerged `fanout/*` branches stay local regardless of their configured upstream.
-Which worktrees and branches those are is decided by `git worktree list`, not by the state
-file: a worktree qualifies only if it is a sibling of the repo root named
-`<repo-name>-fanout-<task-id>-<slug>` (the same `<task-id>-<slug>` shape `setup` accepts, so
-cleanup can never act on a name setup could not have created) AND git has it attached to a
-branch under `fanout/`, and the branch
-deleted is the one git attached to it. A worktree the state file names that git does not
-attribute to fan-out is reported and left alone.
+Git's worktree listing identifies fan-out siblings attached to branches under
+`fanout/`. Cleanup removes those worktrees and reports any state-file paths that
+Git does not attribute to fan-out. It also checks versioned run records for task
+branches whose worktrees were removed earlier. It deletes a branch and its record
+after verifying its tip is merged into the checked-out base and the branch is
+free of worktrees. Any unmerged `fanout/*` branches stay local regardless of their
+configured upstream. Cleanup drops valid records whose branch is missing and removes
+`.fan-out-state.json`. If the state file is already gone, run the helper as
+`fan-out.sh cleanup` from the main checkout root to revisit the records.
 
 ### Viewing Logs (on `/fan-out logs N`)
 
@@ -379,8 +379,8 @@ tail -100 <worktree>/fan-out.log
 - **Model**: inherited from the Codex harness by default. Codex does not pin model names in this mirror; override with `--model` or `FANOUT_MODEL` only when the user explicitly requests it or the current runtime requires it.
 - **Effort intent**: `--effort medium` / `FANOUT_EFFORT=medium` by default (mechanical — the worker executes an already-scoped task under the two-tier policy). If the configured Codex CLI advertises a first-class `--effort` flag, `fan-out.sh` passes it; otherwise it warns and continues, so use `FANOUT_EXTRA_ARGS` for runtime-specific config/profile flags that request reasoning effort. For genuinely hard tasks, request a higher effort and add a one-line why-note in the invocation (e.g. "high: slice touches concurrency-sensitive locking logic").
 - **Max agents**: 5 (override with `--max-agents 3`)
-- **Worktree location**: `../<repo-name>-fanout-<slug>` (sibling to repo)
-- **Branch naming**: `fanout/<base-slug>-<task-id>-<task-slug>` (the `<task-id>-<task-slug>` half is the slug the caller passed, used verbatim)
+- **Worktree location**: `../<repo-name>-fanout-<slug>`, with a base digest suffix for bases other than `main`
+- **Branch naming**: `fanout/<base-slug>-<slug>`, with a base digest suffix when normalization or the base/task split could cause collisions
 
 ## Integration Seams
 

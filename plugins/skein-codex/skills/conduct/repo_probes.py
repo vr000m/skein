@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -55,30 +57,54 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
         return False
 
 
-_MAKE_HEADER = re.compile(r"^((?:\\.|[^\\:#])*):(?!:*=)(.*)$")
-_MAKE_TARGET_ASSIGNMENT = re.compile(
-    r"^[ \t]*(?:(?:export|unexport|override|private)[ \t]+)*"
-    r"[^\s:;=#]+[ \t]*(?::{1,3}|[?+!])?="
-)
-
-
 def makefile_has_target(repo_root: Path, target: str) -> bool:
-    try:
-        text = (repo_root / "Makefile").read_text()
-    except (OSError, UnicodeError):
+    """Detect an explicit rule in GNU Make's database before it builds goals."""
+    if not (repo_root / "Makefile").is_file():
         return False
 
-    for line in text.splitlines():
-        if not line or line[0].isspace():
+    # Capture the parsed database before Make promotes .PHONY prerequisites
+    # to targets, searches implicit rules, or remakes included makefiles.
+    # Question mode alone can still run recursive recipes.
+    marker = "skein: end of Makefile probe"
+    try:
+        with tempfile.TemporaryDirectory(prefix="skein-make-") as scratch:
+            stop = Path(scratch).resolve() / "stop.mk"
+            stop.write_text(f"$(error {marker})\n", encoding="ascii")
+            env = {**os.environ, "LC_ALL": "C"}
+            for name in ("MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKEFILES"):
+                env.pop(name, None)
+            result = subprocess.run(
+                ["make", "-sqp", "-f", "Makefile", "-f", str(stop), "--", target],
+                cwd=repo_root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+                encoding="utf-8",
+                errors="surrogateescape",
+                timeout=5,
+            )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if (
+        result.returncode != 2
+        or result.stderr.strip() != f"{stop}:1: *** {marker}.  Stop."
+    ):
+        return False
+
+    _, section, database = result.stdout.rpartition("\n# Files\n")
+    if not section:
+        return False
+    header = re.compile(rf"^{re.escape(target)}::?(?=[ \t]|$)")
+    for entry in database.split("\n\n"):
+        line = entry.lstrip("\n").partition("\n")[0]
+        match = header.match(line)
+        if match is None:
             continue
-        header = _MAKE_HEADER.match(line)
-        if not header:
-            continue
-        targets, tail = header.groups()
-        if "=" in targets or target not in targets.split():
-            continue
-        # A target-specific variable assignment does not define a recipe target.
-        if not _MAKE_TARGET_ASSIGNMENT.match(tail.removeprefix(":")):
+        # Make 3.81 reports newer assignment operators as prerequisites.
+        if not {"=", ":=", "::=", ":::=", "?=", "+=", "!="}.intersection(
+            line[match.end() :].split()
+        ):
             return True
     return False
 
