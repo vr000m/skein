@@ -221,6 +221,7 @@ def test_npm_entrypoints_use_the_same_package_json_contract(
     )
 
 
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
 @pytest.mark.parametrize(
     ("target_line", "accepted"),
     [
@@ -228,6 +229,8 @@ def test_npm_entrypoints_use_the_same_package_json_contract(
         ("{}:\n\ttrue\n", True),
         ("{} :\n\ttrue\n", True),
         ("{}: dep\n", True),
+        ("{}:\n", True),
+        ("{}::\n", True),
         ("{}::\n\ttrue\n", True),
         ("other {}:\n\ttrue\n", True),
         ("{} other::\n\ttrue\n", True),
@@ -236,7 +239,16 @@ def test_npm_entrypoints_use_the_same_package_json_contract(
         (r"escaped\:name: {}" + "\n", False),
         ("{}: dep # FOO = value\n", True),
         ("{}: ; @FOO=value true\n", True),
-        ("{}: %.o: %.c\n", True),
+        ("{}: %: %.c\n", True),
+        (".PHONY: {}\nall:\n", False),
+        (".PHONY: {}\n{}:\n", True),
+        ("all: {}\n%: ; @touch unexpected\n", False),
+        ("{} other: " + chr(92) + "\n    MODE = check\n", False),
+        ("define HELP\n{}: run the tests\nendef\n", False),
+        ("{}:\ninclude missing.mk\n", False),
+        ("all:\n\t{}:\n", False),
+        ("{}: ; +touch unexpected\n", True),
+        ("{}: ; $(MAKE) -f unrelated.mk\n", True),
         ("{}: FOO = value\n", False),
         ("{}\t: export FOO = value\n", False),
         ("{}: override FOO := value\n", False),
@@ -248,7 +260,7 @@ def test_npm_entrypoints_use_the_same_package_json_contract(
         ("{}: FOO = value\n%: ; @true\n", False),
         ("{}: FOO = value\n{} second: ; @true\n", True),
         ("{} FOO = url:value\n", False),
-        (" {}:\n\ttrue\n", False),
+        (" {}:\n\ttrue\n", True),
         ("\t{}:\n\ttrue\n", False),
         ("{} = x\n", False),
         ("{} := x\n", False),
@@ -266,22 +278,57 @@ def test_npm_entrypoints_use_the_same_package_json_contract(
 def test_make_entrypoints_share_the_rule_probe(
     tmp_path, monkeypatch, target_line, accepted
 ):
+    make = shutil.which("make")
     monkeypatch.setattr(
-        conductor_mod.shutil, "which", lambda tool: tool if tool == "make" else None
+        conductor_mod.shutil, "which", lambda tool: make if tool == "make" else None
     )
+    makefile = tmp_path / "Makefile"
     if target_line is not None:
-        (tmp_path / "Makefile").write_text(
-            "".join(
-                target_line.replace("{}", target) for target in ("ci", "test", "lint")
-            )
-        )
+        makefile.write_text(target_line.replace("{}", "ci"))
     assert detect_ci_entrypoint(tmp_path) == (("make", "make ci") if accepted else None)
+    if target_line is not None:
+        makefile.write_text(target_line.replace("{}", "test"))
     assert conductor_mod._repo_default_test_cmd(tmp_path) == (
         "make test" if accepted else None
     )
+    if target_line is not None:
+        makefile.write_text(target_line.replace("{}", "lint"))
     assert conductor_mod.detect_lint_command(tmp_path) == (
         ["make", "lint"] if accepted else None
     )
+    assert not (tmp_path / "unexpected").exists()
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
+@pytest.mark.parametrize(
+    ("directive", "expected"), [("-include", True), ("include", False)]
+)
+def test_make_probe_does_not_remake_includes(tmp_path, directive, expected):
+    from repo_probes import makefile_has_target
+
+    (tmp_path / "Makefile").write_text(
+        f"{directive} missing.mk\nmissing.mk: ; +touch missing.mk\ntest:\n"
+    )
+    assert makefile_has_target(tmp_path, "test") is expected
+    assert not (tmp_path / "missing.mk").exists()
+
+
+def test_make_probe_fails_closed_without_make_or_on_timeout(tmp_path, monkeypatch):
+    from repo_probes import makefile_has_target
+
+    (tmp_path / "Makefile").write_text("test:\n")
+    with monkeypatch.context() as missing_make:
+        missing_make.setenv("PATH", str(tmp_path))
+        assert not makefile_has_target(tmp_path, "test")
+
+    def time_out(argv, **kwargs):
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["env"]["LC_ALL"] == "C"
+        assert kwargs["timeout"] > 0
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", time_out)
+    assert not makefile_has_target(tmp_path, "test")
 
 
 @pytest.mark.parametrize(
@@ -451,7 +498,10 @@ def test_conduct_consumers_share_repo_root_probes(tmp_path):
         assert not probe(tmp_path, "missing")
 
 
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
 def test_ci_entrypoint_falls_back_when_just_is_unavailable(tmp_path, monkeypatch):
+    make = shutil.which("make")
+    (tmp_path / "make").symlink_to(make)
     monkeypatch.setenv("PATH", str(tmp_path))
     (tmp_path / "justfile").write_text("ci:\n  true\n")
     _seed_makefile(tmp_path)

@@ -34,11 +34,12 @@ Commands:
           rewrite is refused. The same two guards apply to the derived slug.
   inventory                                        List current-base task records at the repo root
   publish <slug> <expected-tip-oid>                 Publish one approved tip from the repo root
+  merge   <slug> <expected-tip-oid>                 Merge one approved tip from the repo root
   spawn   <worktree-path> <prompt-file> <log-file> [--model MODEL] [--effort LEVEL]  Launch claude -p
   status  <state-file>                              Check agent PIDs
   cancel  <state-file> [task-id]                    Kill agent(s)
-  cleanup <state-file>                              Remove worktrees, branches
-                                                    and the state file
+  cleanup [<state-file>]                            Remove worktrees and merged branches;
+                                                    with no file, revisit run records only
   help                                              Show this message
 
 Environment:
@@ -129,6 +130,18 @@ fanout_task_record() {
 # both expect it. Called only AFTER the containment walk has passed.
 fanout_plan_sha256() {
 	shasum -a 256 "$1" | awk '{print $1}'
+}
+
+fanout_snapshot_plan() {
+	local path="$1" expected="$2" actual
+	plan_snapshot="$(mktemp)" || fanout_error "cannot create plan snapshot"
+	trap 'rm -f -- "$plan_snapshot"' EXIT
+	cat -- "$path" >"$plan_snapshot" || fanout_error "cannot read plan: $path"
+	if [[ -n "$expected" ]]; then
+		actual="$(fanout_plan_sha256 "$plan_snapshot")" || fanout_error "cannot hash plan: $path"
+		[[ "$actual" == "$expected" ]] ||
+			fanout_error "refusing plan (sha256 mismatch; the plan changed since it was read): $path"
+	fi
 }
 
 # The ONE definition of an accepted task slug: <task-id>-<slug> -- digits, then
@@ -291,7 +304,7 @@ fanout_canonical_worktree() {
 # once per fan-out, shows the user those records, and then names ordinals from
 # it -- so the identity the user approves and the identity `setup` re-derives
 # come from the same function over the same bytes.
-cmd_tasks() {
+cmd_tasks() (
 	local plan_path="" plan_sha="" repo_root=""
 
 	while [[ $# -gt 0 ]]; do
@@ -356,21 +369,15 @@ cmd_tasks() {
 	# Optional here and mandatory on `setup`: this call is what the caller uses to
 	# LEARN the digest, so requiring one would be circular. `setup` is the call
 	# that acts, and that one always pins.
-	if [[ -n "$plan_sha" ]]; then
-		local actual_sha
-		actual_sha="$(fanout_plan_sha256 "$plan_path")"
-		if [[ -z "$actual_sha" || "$actual_sha" != "$plan_sha" ]]; then
-			echo "fan-out: refusing plan (sha256 mismatch; the plan changed since it was read): $plan_path" >&2
-			exit 1
-		fi
-	fi
+	plan_snapshot=""
+	fanout_snapshot_plan "$plan_path" "$plan_sha"
 
 	local id title
 	while IFS=$'\t' read -r id title; do
 		[[ -n "$id" ]] || continue
 		printf '%s\t%s\t%s\n' "$id" "$id-$(slugify "$title")" "$title"
-	done < <(fanout_checklist_lines "$plan_path")
-}
+	done < <(fanout_checklist_lines "$plan_snapshot")
+)
 
 fanout_error() {
 	printf 'fan-out: %s\n' "$1" >&2
@@ -381,12 +388,27 @@ fanout_base_is_valid() {
 	[[ -n "$1" && "$1" != -* ]] && git check-ref-format "refs/heads/$1" >/dev/null 2>&1
 }
 
+fanout_base_digest() {
+	printf '%s' "$1" | shasum -a 256 | awk '{print $1}'
+}
+
 fanout_branch_for() {
-	printf 'fanout/%s-%s' "$(slugify "$1")" "$2"
+	local base="$1" slug="$2" base_slug suffix=""
+	base_slug="$(slugify "$base")"
+	# Slugification can collapse distinct bases. A digit after a hyphen
+	# can also make the base/task boundary ambiguous in the legacy name.
+	if [[ "$base" != "$base_slug" || "$base" =~ -[0-9] ]]; then
+		suffix="--$(fanout_base_digest "$base")" || return 1
+	fi
+	printf 'fanout/%s-%s%s' "$base_slug" "$slug" "$suffix"
 }
 
 fanout_path_for() {
-	printf '%s/%s-fanout-%s' "$(dirname "$1")" "$(basename "$1")" "$2"
+	local suffix=""
+	if [[ "$3" != main ]]; then
+		suffix="--$(fanout_base_digest "$3")" || return 1
+	fi
+	printf '%s/%s-fanout-%s%s' "$(dirname "$1")" "$(basename "$1")" "$2" "$suffix"
 }
 
 fanout_records_dir() {
@@ -398,23 +420,30 @@ fanout_records_dir() {
 	printf '%s/skein-fanout' "$common"
 }
 
+fanout_write_record() {
+	printf 'v=1\nslug=%s\nbase=%s\nbranch=%s\nworktree=%s\ntitle=%s\n' "$@"
+}
+
 # Sets the caller's record_* locals. The fixed line order detects duplicate,
 # missing and extra keys while allowing values to contain '='.
 fanout_read_record() {
-	local file="$1" slug="$2" root="$3" raw key line value
-	[[ -f "$file" && ! -L "$file" && "$slug" =~ $FANOUT_TASK_SLUG_RE && "$(slugify "$slug")" == "$slug" ]] ||
-		return 1
+	local file="$1" root="$2" raw key line value
+	[[ -f "$file" && ! -L "$file" ]] || return 1
 	# A successful NUL-delimited read means the file has a byte Bash would discard.
 	if IFS= read -r -d '' raw <"$file"; then return 1; fi
 	[[ "$raw" == *$'\n' ]] || return 1
 	{
+		if ! IFS= read -r line || [[ "$line" != v=1 ]]; then
+			printf 'fan-out: unsupported run record version in %q (expected v=1)\n' "$file" >&2
+			return 1
+		fi
 		for key in slug base branch worktree title; do
 			IFS= read -r line || return 1
 			[[ "$line" == "$key="* ]] || return 1
 			value="${line#*=}"
 			[[ -n "$value" && "$value" != *[[:cntrl:]]* ]] || return 1
 			case "$key" in
-			slug) [[ "$value" == "$slug" ]] || return 1 ;;
+			slug) record_slug="$value" ;;
 			base) record_base="$value" ;;
 			branch) record_branch="$value" ;;
 			worktree) record_worktree="$value" ;;
@@ -423,76 +452,119 @@ fanout_read_record() {
 		done
 		if IFS= read -r line; then return 1; fi
 	} <<<"${raw%$'\n'}"
-	fanout_base_is_valid "$record_base" &&
-		[[ "$record_branch" == "$(fanout_branch_for "$record_base" "$slug")" &&
-		"$record_worktree" == "$(fanout_path_for "$root" "$slug")" ]]
+	[[ "$record_slug" =~ $FANOUT_TASK_SLUG_RE && "$(slugify "$record_slug")" == "$record_slug" ]] &&
+		fanout_base_is_valid "$record_base" &&
+		[[ "${file##*/}" == "${record_branch#fanout/}.rec" &&
+			"$record_branch" == "$(fanout_branch_for "$record_base" "$record_slug")" &&
+			"$record_worktree" == "$(fanout_path_for "$root" "$record_slug" "$record_base")" ]]
 }
 
 fanout_main_root() {
-	[[ -d .git && ! -L .git ]] || fanout_error "run from the main checkout root"
-	pwd -P
+	local root top git_dir common
+	root="$(pwd -P)" || return 1
+	[[ ! -L "$root/.git" ]] || fanout_error "run from the main checkout root"
+	top="$(git rev-parse --show-toplevel 2>/dev/null)" &&
+		git_dir="$(git rev-parse --absolute-git-dir)" &&
+		common="$(git rev-parse --git-common-dir)" &&
+		[[ "$(git rev-parse --is-inside-work-tree)" == true ]] &&
+		[[ "$(fanout_canonical_path "$top")" == "$root" ]] ||
+		fanout_error "run from the main checkout root"
+	[[ "$common" == /* ]] || common="$root/$common"
+	[[ "$(fanout_canonical_path "$git_dir")" == "$(fanout_canonical_path "$common")" ]] ||
+		fanout_error "run from the main checkout root"
+	printf '%s\n' "$root"
 }
 
 cmd_inventory() {
 	[[ $# -eq 0 ]] || fanout_error "inventory takes no arguments"
-	local root records base file slug tip record_base record_branch record_worktree record_title
+	local root records base file tip record_slug record_base record_branch record_worktree record_title
 	root="$(fanout_main_root)" || exit 1
 	base="$(git branch --show-current)" || fanout_error "inventory: cannot read current branch"
 	fanout_base_is_valid "$base" || fanout_error "inventory: check out a base branch"
 	records="$(fanout_records_dir "$root")" || fanout_error "inventory: cannot resolve record directory"
 	for file in "$records"/*.rec; do
 		[[ -e "$file" || -L "$file" ]] || continue
-		slug="${file##*/}"
-		slug="${slug%.rec}"
-		if ! fanout_read_record "$file" "$slug" "$root"; then
-			printf 'Skipped %q (invalid run record)\n' "$slug" >&2
+		if ! fanout_read_record "$file" "$root"; then
+			printf 'Skipped %q (invalid run record)\n' "${file##*/}" >&2
 		elif [[ "$record_base" != "$base" ]]; then
-			printf 'Skipped %s (base %s)\n' "$slug" "$record_base" >&2
+			printf 'Skipped %s (base %s)\n' "$record_slug" "$record_base" >&2
 		elif ! tip="$(git rev-parse --verify --quiet "refs/heads/$record_branch")"; then
-			printf 'Skipped %s (branch missing)\n' "$slug" >&2
+			printf 'Skipped %s (branch missing)\n' "$record_slug" >&2
 		else
-			printf '%s\t%s\t%s\t%s\t%s\n' "$slug" "$record_branch" "$record_worktree" "$tip" "$record_base"
+			printf '%s\t%s\t%s\t%s\t%s\n' "$record_slug" "$record_branch" "$record_worktree" "$tip" "$record_base"
 		fi
 	done
 }
 
-cmd_publish() {
-	local slug="${1:-}" expected_tip_oid="${2:-}"
-	[[ $# -eq 2 && -n "$slug" && -n "$expected_tip_oid" ]] ||
-		fanout_error "publish requires <slug> <expected-tip-oid>"
-	[[ "$slug" =~ $FANOUT_TASK_SLUG_RE ]] || fanout_error "publish: invalid slug"
-	[[ "$expected_tip_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fanout_error "publish: invalid expected tip OID"
+fanout_validate_task() {
+	local action="$1" slug="${2:-}" expected_tip_oid="${3:-}"
+	[[ $# -eq 3 && -n "$slug" && -n "$expected_tip_oid" ]] ||
+		fanout_error "$action requires <slug> <expected-tip-oid>"
+	[[ "$slug" =~ $FANOUT_TASK_SLUG_RE && "$(slugify "$slug")" == "$slug" ]] ||
+		fanout_error "$action: invalid slug"
+	[[ "$expected_tip_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+		fanout_error "$action: invalid expected tip OID"
 
-	local root records base tip record_base record_branch record_worktree record_title
+	local root records branch tip record_slug record_base
 	root="$(fanout_main_root)" || exit 1
-	records="$(fanout_records_dir "$root")" || fanout_error "publish: cannot resolve record directory"
-	fanout_read_record "$records/$slug.rec" "$slug" "$root" ||
-		fanout_error "publish: missing or invalid run record for $slug"
-	base="$(git branch --show-current)" || fanout_error "publish: cannot read current branch"
-	[[ -n "$base" && "$base" == "$record_base" ]] ||
-		fanout_error "publish: recorded base $record_base does not match the current branch"
+	base="$(git branch --show-current)" || fanout_error "$action: cannot read current branch"
+	fanout_base_is_valid "$base" || fanout_error "$action: check out a base branch"
+	records="$(fanout_records_dir "$root")" || fanout_error "$action: cannot resolve record directory"
+	branch="$(fanout_branch_for "$base" "$slug")" || fanout_error "$action: cannot determine task branch"
+	fanout_read_record "$records/${branch#fanout/}.rec" "$root" ||
+		fanout_error "$action: missing or invalid run record for $slug on base $base"
+	[[ "$record_base" == "$base" && "$record_slug" == "$slug" ]] ||
+		fanout_error "$action: run record does not match the current base and slug"
 	tip="$(git rev-parse --verify --quiet "refs/heads/$record_branch")" ||
-		fanout_error "publish: task branch is missing: $record_branch"
+		fanout_error "$action: task branch is missing: $record_branch"
 	[[ "$tip" == "$expected_tip_oid" ]] ||
-		fanout_error "publish: task tip moved for $record_branch; expected $expected_tip_oid, found $tip. Refresh inventory and approval."
+		fanout_error "$action: task tip moved for $record_branch; expected $expected_tip_oid, found $tip. Refresh inventory and approval."
+}
 
-	local origin_url origin_repo report
+fanout_origin_push_url() {
+	local url
 	# Preserve trailing newlines until the single-value check has run.
-	origin_url="$(git remote get-url --push --all origin && printf '.')" ||
+	url="$(git remote get-url --push --all origin && printf '.')" ||
 		fanout_error "publish: origin push URL lookup failed"
-	[[ "$origin_url" == *$'\n.' ]] || fanout_error "publish: expected exactly one origin push URL"
-	origin_url="${origin_url%$'\n.'}"
-	[[ -n "$origin_url" && "$origin_url" != *[[:cntrl:]]* ]] ||
+	[[ "$url" == *$'\n.' ]] || fanout_error "publish: expected exactly one origin push URL"
+	url="${url%$'\n.'}"
+	[[ -n "$url" && "$url" != *[[:cntrl:]]* ]] ||
 		fanout_error "publish: expected exactly one origin push URL"
+	printf '%s\n' "$url"
+}
+
+cmd_publish() {
+	local base record_branch record_worktree record_title
+	fanout_validate_task publish "$@"
+	local expected_tip_oid="$2" origin_url current_url origin_repo report existing
+	origin_url="$(fanout_origin_push_url)" || exit 1
 	origin_repo="$(gh repo view --json url --jq '.url | sub("^https?://"; "")' -- "$origin_url")" ||
 		fanout_error "publish: origin repository lookup failed"
 	[[ -n "$origin_repo" && "$origin_repo" != *[[:cntrl:]]* ]] ||
 		fanout_error "publish: empty or invalid origin repository"
 
-	git push --no-follow-tags --recurse-submodules=no -- "$origin_url" "refs/heads/$base:refs/heads/$base" ||
+	# Git resolves a named remote the same way as remote get-url --push;
+	# using the expanded URL as the push operand would rewrite it again.
+	current_url="$(fanout_origin_push_url)" || exit 1
+	[[ "$current_url" == "$origin_url" ]] || fanout_error "publish: origin push URL changed after pinning the PR repository"
+	git push --no-follow-tags --recurse-submodules=no -- origin "refs/heads/$base:refs/heads/$base" ||
 		fanout_error "publish: base push failed for $base"
-	git push --no-follow-tags --recurse-submodules=no -- "$origin_url" "$expected_tip_oid:refs/heads/$record_branch" ||
+	current_url="$(fanout_origin_push_url)" || exit 1
+	[[ "$current_url" == "$origin_url" ]] || fanout_error "publish: origin push URL changed after pinning the PR repository"
+	git push --no-follow-tags --recurse-submodules=no -- origin "$expected_tip_oid:refs/heads/$record_branch" ||
 		fanout_error "publish: task push failed for $record_branch"
+
+	existing="$(gh pr list --repo "$origin_repo" --head "$record_branch" --state open \
+		--json isCrossRepository --jq 'any(.[]; .isCrossRepository == false)')" ||
+		fanout_error "publish: PR lookup failed for $record_branch"
+	case "$existing" in
+	true)
+		printf '%s\talready-published\n' "$record_branch"
+		return 0
+		;;
+	false) ;;
+	*) fanout_error "publish: invalid PR lookup result for $record_branch" ;;
+	esac
 
 	local body_args
 	report="$record_worktree/.fan-out-result.md"
@@ -508,8 +580,25 @@ cmd_publish() {
 	printf '%s\tpushed\n' "$record_branch"
 }
 
+cmd_merge() {
+	local base record_branch record_worktree record_title dirty
+	fanout_validate_task merge "$@"
+	dirty="$(git status --porcelain --untracked-files=no)" || fanout_error "merge: cannot check working tree"
+	if [[ -n "$dirty" ]] || git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+		fanout_error "merge: requires a clean index and tracked working tree with no merge in progress"
+	fi
+	if ! git merge --quiet --no-ff -m "Merge fan-out task $1" -- "$2"; then
+		if git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+			git merge --abort || fanout_error "merge: failed and could not abort for $record_branch"
+			fanout_error "merge: failed for $record_branch; merge aborted"
+		fi
+		fanout_error "merge: failed for $record_branch"
+	fi
+	printf '%s\tmerged\n' "$record_branch"
+}
+
 # --- setup: create branch + worktree ---
-cmd_setup() {
+cmd_setup() (
 	local base_branch title
 
 	# Two call shapes: the derived `--plan <path> --task-id N --plan-sha256 <hex>
@@ -634,20 +723,10 @@ cmd_setup() {
 			exit 1
 		fi
 
-		# DIGEST AFTER THE WALK, never before: hashing first would open the file
-		# through a path the guard has not accepted yet. The digest is what binds
-		# the ordinal to a plan REVISION -- without it, editing the checklist
-		# between the `tasks` call the user approved and this call would silently
-		# re-point every ordinal at a different task.
-		local actual_sha
-		actual_sha="$(fanout_plan_sha256 "$plan_path")"
-		if [[ -z "$actual_sha" || "$actual_sha" != "$plan_sha" ]]; then
-			echo "fan-out: refusing plan (sha256 mismatch; the plan changed since it was read): $plan_path" >&2
-			exit 1
-		fi
-
+		plan_snapshot=""
+		fanout_snapshot_plan "$plan_path" "$plan_sha"
 		local record
-		if ! record="$(fanout_task_record "$plan_path" "$task_id")"; then
+		if ! record="$(fanout_task_record "$plan_snapshot" "$task_id")"; then
 			echo "fan-out: no task $task_id in the plan's Implementation Checklist: $plan_path" >&2
 			exit 1
 		fi
@@ -684,25 +763,24 @@ cmd_setup() {
 		exit 1
 	fi
 
-	repo_root="$(cd -P -- "$repo_root" && pwd -P)" || fanout_error "setup: cannot open repo root"
-	[[ -d "$repo_root/.git" && ! -L "$repo_root/.git" ]] || fanout_error "setup: use the main checkout root"
+	repo_root="$(cd -P -- "$repo_root" && fanout_main_root)" || fanout_error "setup: use the main checkout root"
 	base_branch="$(git -C "$repo_root" branch --show-current)" || fanout_error "setup: cannot read current branch"
 	fanout_base_is_valid "$base_branch" || fanout_error "setup: refusing base branch: $base_branch"
 	local branch_name worktree_path records
-	branch_name="$(fanout_branch_for "$base_branch" "$slug")"
-	worktree_path="$(fanout_path_for "$repo_root" "$slug")"
+	branch_name="$(fanout_branch_for "$base_branch" "$slug")" || fanout_error "setup: cannot determine task branch"
+	worktree_path="$(fanout_path_for "$repo_root" "$slug" "$base_branch")" || fanout_error "setup: cannot determine worktree path"
 	[[ "$worktree_path" != *[[:cntrl:]]* && -n "$title" && "$title" != *[[:cntrl:]]* ]] ||
 		fanout_error "setup: invalid worktree path or task title"
 	records="$(fanout_records_dir "$repo_root")" || fanout_error "setup: cannot resolve record directory"
 	mkdir -p -- "$records" || fanout_error "setup: cannot create record directory"
-	local target="$records/$slug.rec"
+	local target="$records/${branch_name#fanout/}.rec"
 	if [[ -L "$target" || (-e "$target" && ! -f "$target") ]]; then
 		fanout_error "setup: unsafe run record: $target"
 	fi
 
 	local tmp
 	tmp="$(mktemp "$records/.record.XXXXXX")" || fanout_error "setup: cannot create temporary record"
-	if ! printf 'slug=%s\nbase=%s\nbranch=%s\nworktree=%s\ntitle=%s\n' \
+	if ! fanout_write_record \
 		"$slug" "$base_branch" "$branch_name" "$worktree_path" "$title" >"$tmp"; then
 		rm -f -- "$tmp"
 		fanout_error "setup: cannot write temporary record"
@@ -733,7 +811,7 @@ cmd_setup() {
 	fi
 
 	echo "$worktree_path"
-}
+)
 
 # --- spawn: launch claude agent in background ---
 cmd_spawn() {
@@ -932,8 +1010,73 @@ elif target != 'all' and killed == 0:
 PYEOF
 }
 
+# Both registered worktrees and run records can identify branches for cleanup.
+fanout_cleanup_branches() {
+	local root="$1" branches="$2" records file branch ref tip checkout rc
+	local record_slug record_base record_branch record_worktree record_title
+	records="$(fanout_records_dir "$root")" || fanout_error "cleanup: cannot resolve record directory"
+	for file in "$records"/*.rec; do
+		[[ -e "$file" || -L "$file" ]] || continue
+		if ! fanout_read_record "$file" "$root"; then
+			printf 'Skipped %q (invalid run record)\n' "${file##*/}" >&2
+			continue
+		fi
+		ref="refs/heads/$record_branch"
+		if git -C "$root" show-ref --verify --quiet "$ref"; then
+			case $'\n'"$branches" in
+			*$'\n'"$record_branch"$'\n'*) ;;
+			*) branches+="$record_branch"$'\n' ;;
+			esac
+		else
+			rc=$?
+			if [[ "$rc" -eq 1 ]]; then
+				rm -f -- "$file"
+				printf 'Removed orphan run record for %s (branch missing)\n' "$record_slug" >&2
+			else
+				printf 'Skipped %s (cannot verify branch)\n' "$record_slug" >&2
+			fi
+		fi
+	done
+
+	while IFS= read -r branch; do
+		[[ -n "$branch" ]] || continue
+		ref="refs/heads/$branch"
+		if ! tip="$(git -C "$root" rev-parse --verify --quiet "$ref")" ||
+			! git -C "$root" merge-base --is-ancestor "$tip" HEAD; then
+			echo "  Keeping branch $branch: its tip is not known to be merged into the checked-out base" >&2
+			continue
+		fi
+		# update-ref locks the ref but does not check registered worktrees.
+		if ! checkout="$(git -C "$root" branch --list --format='%(worktreepath)' -- "$branch")" ||
+			[[ -n "$checkout" ]]; then
+			echo "  Keeping branch $branch: could not verify it is free of worktrees" >&2
+			continue
+		fi
+		if git -C "$root" update-ref --no-deref -d "$ref" "$tip"; then
+			echo "Removed branch: $branch"
+			git -C "$root" config --local --remove-section "branch.$branch" 2>/dev/null || true
+			file="$records/${branch#fanout/}.rec"
+			if fanout_read_record "$file" "$root" && [[ "$record_branch" == "$branch" ]]; then
+				rm -f -- "$file"
+			fi
+		else
+			echo "  Branch $branch could not be removed" >&2
+		fi
+	done <<<"$branches"
+}
+
 # --- cleanup: remove worktrees and branches ---
 cmd_cleanup() {
+	[[ $# -le 1 ]] || fanout_error "cleanup takes at most one state file"
+	if [[ $# -eq 0 ]]; then
+		local root
+		root="$(fanout_main_root)" || exit 1
+		if [[ -e .fan-out-state.json || -L .fan-out-state.json ]]; then
+			fanout_error "cleanup: pass .fan-out-state.json while fan-out state exists"
+		fi
+		fanout_cleanup_branches "$root" ""
+		return
+	fi
 	local state_file="$1"
 
 	if [[ ! -f "$state_file" ]]; then
@@ -1022,22 +1165,10 @@ PYEOF
 		exit 1
 	fi
 
-	# THE STATE FILE IS UNTRUSTED, SO IT CHOOSES NOTHING. Every worktree cleanup
-	# removes and every branch it deletes comes from git's own worktree listing
-	# for THIS checkout, filtered to what `setup` can produce: a path
-	# `fanout_worktree_is_ours` accepts (absolute, no '..', a sibling of the repo
-	# root, named `<repo-name>-fanout-<task-id>-<slug>`) that git has attached to a branch under
-	# `refs/heads/fanout/`. Both halves must hold, so a worktree that merely
-	# borrows the sibling naming pattern, or one sitting on an unrelated branch,
-	# is not a target however the state file describes it. There is no second
-	# authority: `agents[]` is read for a diagnostic only, and naming a path there
-	# cannot make cleanup run a git command against it.
-	#
-	# Read the listing ONCE, before any removal makes it stale. It is also the
-	# whole authority for branch names -- a worktree whose directory was deleted
-	# by hand is still listed (git marks the entry `prunable`) and still carries
-	# its `branch` line, so there is nothing left for a state-file branch
-	# fallback to do and none is kept.
+	# Only Git's own listing supplies worktrees for removal. A qualifying path
+	# must look like a setup-created sibling and carry a branch under fanout/.
+	# Read it before pruning so that a missing but registered worktree still
+	# supplies its branch. Paths from the state file are diagnostic only.
 	local owned_map
 	owned_map="$(git -C "$repo_root" worktree list --porcelain 2>/dev/null |
 		awk '
@@ -1061,8 +1192,7 @@ PYEOF
 	done <<<"$owned_map"
 
 	# Diagnostic pass over the state file. Anything it names that git does not
-	# attribute to fan-out is reported and left exactly as it is; no git command
-	# runs for it, and nothing here can add a target to the loop below.
+	# attribute to fan-out is reported and left exactly as it is.
 	local named_worktrees named named_canon
 	named_worktrees="$(
 		python3 - "$state_file" <<'PYEOF'
@@ -1087,41 +1217,16 @@ PYEOF
 	# The ownership snapshot above still covers branches from pruned worktrees.
 	git -C "$repo_root" worktree prune 2>/dev/null || true
 
-	# Remove worktrees and branches
-	local worktree branch branch_ref tip checkout records slug
-	local record_base record_branch record_worktree record_title
-	records="$(fanout_records_dir "$repo_root_phys")" || fanout_error "cleanup: cannot resolve record directory"
+	local worktree branch branches=""
 	while IFS=$'\t' read -r worktree branch; do
 		[[ -n "$worktree" && -n "$branch" ]] || continue
 		if [[ -d "$worktree" ]]; then
 			echo "Removing worktree: $worktree"
 			git -C "$repo_root" worktree remove "$worktree" --force 2>/dev/null || true
 		fi
-		branch_ref="refs/heads/$branch"
-		if ! tip="$(git -C "$repo_root" rev-parse --verify "$branch_ref" 2>/dev/null)" ||
-			! git -C "$repo_root" merge-base --is-ancestor "$tip" HEAD; then
-			echo "  Keeping branch $branch: its tip is not known to be merged into the checked-out base" >&2
-			continue
-		fi
-		# Preserve the checked-out guard from branch deletion: update-ref only locks the ref.
-		if ! checkout="$(git -C "$repo_root" branch --list --format='%(worktreepath)' -- "$branch")" ||
-			[[ -n "$checkout" ]]; then
-			echo "  Keeping branch $branch: could not verify it is free of worktrees" >&2
-			continue
-		fi
-		if git -C "$repo_root" update-ref --no-deref -d "$branch_ref" "$tip"; then
-			echo "Removed branch: $branch"
-			git -C "$repo_root" config --local --remove-section "branch.$branch" 2>/dev/null || true
-			slug="${worktree##*/}"
-			slug="${slug#"$(basename "$repo_root_phys")"-fanout-}"
-			if fanout_read_record "$records/$slug.rec" "$slug" "$repo_root_phys" &&
-				[[ "$record_branch" == "$branch" ]]; then
-				rm -f -- "$records/$slug.rec"
-			fi
-		else
-			echo "  Branch $branch could not be removed" >&2
-		fi
+		branches+="$branch"$'\n'
 	done <<<"$owned"
+	fanout_cleanup_branches "$repo_root_phys" "$branches"
 
 	# Prune worktree references
 	git -C "$repo_root" worktree prune 2>/dev/null || true
@@ -1140,6 +1245,7 @@ tasks) cmd_tasks "$@" ;;
 setup) cmd_setup "$@" ;;
 inventory) cmd_inventory "$@" ;;
 publish) cmd_publish "$@" ;;
+merge) cmd_merge "$@" ;;
 spawn) cmd_spawn "$@" ;;
 status) cmd_status "$@" ;;
 cancel) cmd_cancel "$@" ;;
