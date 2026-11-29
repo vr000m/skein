@@ -93,9 +93,19 @@ def makefile_has_target(repo_root: Path, target: str) -> bool:
             )
     except (OSError, subprocess.SubprocessError):
         return False
-    if (
-        result.returncode != 2
-        or result.stderr.strip() != f"{stop}:1: *** {marker}.  Stop."
+    diagnostics = result.stderr.splitlines()
+    if result.returncode != 2 or diagnostics[-1:] != [
+        f"{stop}:1: *** {marker}.  Stop."
+    ]:
+        return False
+    # GNU Make can defer a failed mandatory include until its remake phase.
+    if any(
+        re.fullmatch(
+            r".+:\d+: (?!warning: ).+: (?:No such file or directory|Not a directory|Is a directory|"
+            r"Permission denied|Too many levels of symbolic links)",
+            line,
+        )
+        for line in diagnostics[:-1]
     ):
         return False
 

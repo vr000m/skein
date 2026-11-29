@@ -249,6 +249,10 @@ def test_npm_entrypoints_use_the_same_package_json_contract(
         ("all:\n\t{}:\n", False),
         ("{}: ; +touch unexpected\n", True),
         ("{}: ; $(MAKE) -f unrelated.mk\n", True),
+        ("$(warning using default compiler)\n{}: ; @true\n", True),
+        ("{}: ; @false\n{}: ; @true\n", True),
+        ("X := $(shell ls /skein-make-probe-missing-directory)\n{}: ; @true\n", True),
+        ("{}: ; @true\n$(error early parse failure)\n", False),
         ("{}: FOO = value\n", False),
         ("{}\t: export FOO = value\n", False),
         ("{}: override FOO := value\n", False),
@@ -297,6 +301,35 @@ def test_make_entrypoints_share_the_rule_probe(
         ["make", "lint"] if accepted else None
     )
     assert not (tmp_path / "unexpected").exists()
+
+
+@pytest.mark.parametrize("returncode", [0, 2])
+@pytest.mark.parametrize(
+    "diagnostic", ["terminal marker", "wrong marker", "after marker"]
+)
+@pytest.mark.parametrize("file_section", [False, True])
+def test_make_probe_needs_status_terminal_marker_and_database(
+    tmp_path, monkeypatch, returncode, diagnostic, file_section
+):
+    from repo_probes import makefile_has_target
+
+    (tmp_path / "Makefile").write_text("test:\n")
+
+    def make_result(argv, **kwargs):
+        stop = Path(argv[argv.index("Makefile") + 2])
+        marker = f"{stop}:1: *** skein: end of Makefile probe.  Stop."
+        stderr = {
+            "terminal marker": f"earlier warning\n{marker}\n",
+            "wrong marker": f"{stop}:1: *** other error.  Stop.\n",
+            "after marker": f"{marker}\nlater diagnostic\n",
+        }[diagnostic]
+        stdout = ("\n# Files\n" if file_section else "\n") + "test:\n"
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+
+    monkeypatch.setattr(subprocess, "run", make_result)
+    assert makefile_has_target(tmp_path, "test") is (
+        returncode == 2 and diagnostic == "terminal marker" and file_section
+    )
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
