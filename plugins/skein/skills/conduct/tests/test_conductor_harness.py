@@ -24,14 +24,16 @@ Subagent replies are scripted by ``StubSpawner`` per (role, iteration).
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import textwrap
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 import conductor as conductor_mod
@@ -537,6 +539,7 @@ def test_missing_test_command_hands_back_before_spawning(repo, autonomous, capsy
             ["--run-ci-parity", "--ci-cmd", "make ci TARGET='fast path'"],
         ),
         ({"skip_ci_parity": True}, ["--skip-ci-parity"]),
+        ({"test_cmd_override": ""}, []),
     ],
 )
 def test_missing_test_command_resume_options_round_trip(repo, options, run_args):
@@ -554,6 +557,73 @@ def test_missing_test_command_resume_options_round_trip(repo, options, run_args)
         resume,
         [*resume, "--no-tests"],
     ]
+
+
+RESUME_OPTION_CASES = [
+    ("autonomous", True, ["--autonomous"]),
+    ("no_tests", True, ["--no-tests"]),
+    ("no_progress_detection", True, ["--no-progress-detection"]),
+    ("run_ci_parity", True, ["--run-ci-parity"]),
+    ("skip_ci_parity", True, ["--skip-ci-parity"]),
+    (
+        "test_cmd_override",
+        "make test TARGET='fast path'",
+        ["--test-cmd", "make test TARGET='fast path'"],
+    ),
+    ("test_timeout", 12.5, ["--test-timeout", "12.5"]),
+    ("max_iterations", 4, ["--max-iterations", "4"]),
+    ("max_iterations_ceiling", 10, ["--max-iterations-ceiling", "10"]),
+    ("stall_threshold", 3, ["--stall-threshold", "3"]),
+    ("max_phases", 2, ["--max-phases", "2"]),
+    (
+        "ci_cmd",
+        "make ci TARGET='fast path'",
+        ["--ci-cmd", "make ci TARGET='fast path'"],
+    ),
+]
+
+
+def test_resume_option_cases_cover_dataclass_and_cli_contract():
+    serialized = {name for name, _, _ in RESUME_OPTION_CASES}
+    positional_or_forced = {"plan_path", "resume"}
+    internal = {
+        "repo_root",
+        "spawn",
+        "test_runner",
+        "lint_check",
+        "ci_parity_spawn",
+        "on_handback",
+    }
+    assert {
+        field.name for field in fields(ConductOptions)
+    } == serialized | positional_or_forced | internal
+
+    skill = Path(conductor_mod.__file__).with_name("SKILL.md").read_text()
+    documented = set(re.findall(r"^\| `(--[a-z-]+)[ `]", skill, re.MULTILINE))
+    action_flags = {"--resume", "--status", "--pause-phase", "--abort-run"}
+    assert documented == action_flags | {args[0] for _, _, args in RESUME_OPTION_CASES}
+
+
+def test_resume_round_trips_every_default_and_nondefault_option_combination(tmp_path):
+    plan = tmp_path / "plan with 'quotes'.md"
+    for choices in itertools.product((False, True), repeat=len(RESUME_OPTION_CASES)):
+        selected = [
+            case
+            for case, enabled in zip(RESUME_OPTION_CASES, choices, strict=True)
+            if enabled
+        ]
+        opts = ConductOptions(
+            plan,
+            tmp_path,
+            lambda req: "",
+            **{name: value for name, value, _ in selected},
+        )
+        assert shlex.split(conductor_mod._resume_command(opts)) == [
+            "/conduct",
+            "--resume",
+            str(plan),
+            *(arg for _, _, args in selected for arg in args),
+        ]
 
 
 def _assert_skipped_trailers(repo: Path) -> None:
@@ -595,6 +665,12 @@ def test_no_tests_runs_passing_validation_and_commits(repo):
     assert "validation passed" in result.summary
     assert runner.calls == [("python scripts/validate.py", 300.0)]
     assert result.state["completed_phases"][0]["tests"] == "skipped"
+    assert shlex.split(result.next_command.removeprefix("Run: ")) == [
+        "/conduct",
+        "--resume",
+        str(plan),
+        "--no-tests",
+    ]
     _assert_skipped_trailers(repo)
 
 
@@ -1130,7 +1206,85 @@ def test_repo_default_test_cmd_probe_order_prefers_package_json(tmp_path):
     (tmp_path / "pyproject.toml").unlink()
     assert _repo_default_test_cmd(tmp_path) == "make test"
     (tmp_path / "Makefile").unlink()
-    assert _repo_default_test_cmd(tmp_path) == "just test"
+    assert (
+        _repo_default_test_cmd(tmp_path)
+        == f"cd {shlex.quote(str(tmp_path.resolve()))} && just test"
+    )
+
+
+@pytest.mark.parametrize(
+    "recipe", ["test:\n  @echo root", "[confirm]\ntest:\n  @echo root", "ci:", None]
+)
+@pytest.mark.parametrize("make", [False, True])
+@pytest.mark.parametrize("pyproject", [False, True])
+@pytest.mark.parametrize(
+    ("package", "has_test_script"),
+    [
+        (None, False),
+        ('{"scripts":{"test":"jest"}}', True),
+        (r'{"scripts":{"t\u0065st":"jest"}}', True),
+        ('{"scripts":{"lint":"true"},"directories":{"test":"tests"}}', False),
+        ('{"config":{"scripts":{"test":"true"}}}', False),
+        ('{"scripts":["test"]}', False),
+        ('{"scripts":{"test":false}}', False),
+        ('{"scripts":{"test":""}}', False),
+        ('{"scripts":{"test":', False),
+        ("[]", False),
+    ],
+)
+def test_repo_default_test_command_resolution_matrix(
+    tmp_path, package, has_test_script, pyproject, make, recipe
+):
+    if package is not None:
+        (tmp_path / "package.json").write_text(package)
+    if pyproject:
+        (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
+    if make:
+        (tmp_path / "Makefile").write_text("test:\n\ttrue\n")
+    if recipe is not None:
+        (tmp_path / "justfile").write_text(f"{recipe}\n")
+
+    expected = next(
+        (
+            command
+            for present, command in (
+                (has_test_script, "npm test"),
+                (pyproject, "uvx pytest"),
+                (make, "make test"),
+                (
+                    recipe == "test:\n  @echo root",
+                    f"cd {shlex.quote(str(tmp_path.resolve()))} && just test",
+                ),
+            )
+            if present
+        ),
+        None,
+    )
+    assert _repo_default_test_cmd(tmp_path) == expected
+
+
+@pytest.mark.parametrize("nested_recipe", [False, True])
+@pytest.mark.parametrize("root_recipe", [False, True])
+def test_repo_default_just_runs_the_recipe_it_probed_from_nested_cwd(
+    tmp_path, monkeypatch, root_recipe, nested_recipe
+):
+    root = tmp_path / "repo with 'quotes'"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    if root_recipe:
+        (root / "justfile").write_text("test:\n  @echo root\n")
+    if nested_recipe:
+        (nested / "justfile").write_text("test:\n  @echo nested\n")
+    monkeypatch.chdir(nested)
+
+    cmd = _repo_default_test_cmd(root)
+    if root_recipe:
+        assert cmd is not None
+        result = conductor_mod.run_tests(cmd, timeout=5)
+        assert result.returncode == 0
+        assert result.output.strip() == "root"
+    else:
+        assert cmd is None
 
 
 @pytest.mark.parametrize(
@@ -1164,6 +1318,8 @@ def test_repo_default_test_cmd_recognizes_callable_just_recipe(
     tmp_path, filename, contents, expected
 ):
     (tmp_path / filename).write_text(f"{contents}\n")
+    if expected is not None:
+        expected = f"cd {shlex.quote(str(tmp_path.resolve()))} && {expected}"
     assert _repo_default_test_cmd(tmp_path) == expected
 
 
@@ -1182,7 +1338,9 @@ def test_phase_with_justfile_only_uses_test_recipe_or_hands_back(repo, recipe):
     result = conduct(ConductOptions(plan, repo, spawner, runner))
     assert result.status == "awaiting_user"
     if recipe == "test":
-        assert runner.calls == [("just test", 300.0)]
+        assert runner.calls == [
+            (f"cd {shlex.quote(str(repo.resolve()))} && just test", 300.0)
+        ]
         assert result.state["completed_phases"][0]["tests"] == "passed"
     else:
         assert spawner.calls == runner.calls == []

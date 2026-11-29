@@ -25,7 +25,7 @@ from pathlib import Path
 
 
 def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
-    """Detect an active local recipe with no required arguments."""
+    """Detect an active local recipe callable without arguments or confirmation."""
     if not any((repo_root / name).is_file() for name in ("justfile", "Justfile")):
         return False
     # Dump parses platform attributes and parameters without evaluating defaults
@@ -39,14 +39,16 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
             check=True,
             timeout=5,
         )
-        parameters = json.loads(parsed.stdout)["recipes"][recipe]["parameters"]
+        entry = json.loads(parsed.stdout)["recipes"][recipe]
+        if any("confirm" in attribute for attribute in entry["attributes"]):
+            return False
+        return all(
+            parameter["default"] is not None
+            or (parameter["kind"] == "star" and not parameter.get("min"))
+            for parameter in entry["parameters"]
+        )
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return False
-    return all(
-        parameter["default"] is not None
-        or (parameter["kind"] == "star" and not parameter.get("min"))
-        for parameter in parameters
-    )
 
 
 def _makefile_has_ci(path: Path) -> bool:

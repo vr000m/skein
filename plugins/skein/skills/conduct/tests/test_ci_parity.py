@@ -24,6 +24,7 @@ so the production write path is tested end-to-end.
 from __future__ import annotations
 
 import json
+import shlex
 import time
 from pathlib import Path
 
@@ -152,6 +153,8 @@ def test_detect_ignores_indented_targets(tmp_path: Path) -> None:
         ("ci := 'value'", False),
         ("text := '''\nci:\n'''\nother:", False),
         ("[windows]\nci:\nother:", False),
+        ("[confirm]\nci:", False),
+        ('[confirm("Run the checks?")]\nci *args:', False),
         ('ci \\\n  profile="quick":', True),
         ("ci:\ninvalid !", False),
     ],
@@ -327,6 +330,14 @@ def test_ci_parity_fail_sets_ci_failed_and_handback(repo, lock_counter):
     assert result.status == "ci_failed"
     assert "3 tests failed" in (result.state.get("blocker") or "")
     assert result.state["ci_parity_result"]["status"] == "failed"
+    assert shlex.split(result.next_command.removeprefix("Run: ")) == [
+        "/conduct",
+        "--resume",
+        str(plan),
+        "--autonomous",
+        "--ci-cmd",
+        "echo ci",
+    ]
 
 
 def test_ci_parity_failed_state_can_resume_and_rerun_gate(repo, lock_counter):
@@ -1099,7 +1110,7 @@ def test_ci_parity_missing_result_file_at_resume_counter_increments(repo):
     written_at = time.time()
     _seed_awaiting_state(repo, plan, written_at)
 
-    def resume_once():
+    def resume_once(**options):
         return conduct(
             ConductOptions(
                 plan_path=plan,
@@ -1108,6 +1119,7 @@ def test_ci_parity_missing_result_file_at_resume_counter_increments(repo):
                 test_runner=StubTestRunner(),
                 ci_cmd="echo ci",
                 resume=True,
+                **options,
             )
         )
 
@@ -1116,9 +1128,19 @@ def test_ci_parity_missing_result_file_at_resume_counter_increments(repo):
     assert r1.state["ci_parity_missing_resume_count"] == 1
     r2 = resume_once()
     assert r2.state["ci_parity_missing_resume_count"] == 2
-    r3 = resume_once()
+    r3 = resume_once(autonomous=True, no_tests=True)
     assert r3.status == "blocked"
     assert "3 resume attempts" in (r3.state.get("blocker") or "")
+    assert shlex.split(r3.next_command.removeprefix("Run: ")) == [
+        "/conduct",
+        "--resume",
+        str(plan),
+        "--autonomous",
+        "--no-tests",
+        "--skip-ci-parity",
+        "--ci-cmd",
+        "echo ci",
+    ]
 
 
 def test_ci_parity_resume_during_awaiting_without_result_file(repo):
