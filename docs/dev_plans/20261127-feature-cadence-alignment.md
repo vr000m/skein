@@ -1,6 +1,6 @@
 # Task: Align fan-out and conduct with the commit/push cadence
 
-**Status**: Not Started
+**Status**: In Review (implementation complete; gauntlet capped at round 10, see Issues & Solutions)
 **Component**: planning-skills
 **Assigned to**: Claude
 **Priority**: Medium
@@ -25,13 +25,13 @@ The decisions below were settled in a grill with the maintainer on 2026-11-27 (Q
 
 - fan-out workers never run `git push`. The worker prompt says so (same prohibition register as the conduct implementer and test-writer prompts) and keeps committing on its branch.
 - The fan-out conductor never pushes on the merge path (option 1). `fanout/*` branches stay local; the single batched push happens after integration tests and `review-gauntlet`.
-- The fan-out conductor pushes only on option 2 (individual PRs). Choosing option 2 is the push authorization; options 1, 3 and 4 state that nothing is pushed. Exact summary wording: `local` for an unpushed branch, `pushed` only after an option-2 push, and the option-2 paragraph states that wording. Option 2 pushes the base branch first, then each task branch (D8): `gh pr create --base <base>` needs the base on the remote, and a stale remote base inflates each PR diff. The push of an already-current base is a no-op. Phase 1 records the observed `gh` behaviour in `## Findings`; it does not change the decision.
+- The fan-out conductor pushes only on option 2 (individual PRs). Choosing option 2 is the push authorization; options 1, 3 and 4 state that nothing is pushed. Exact summary wording: `local` for an unpushed branch, `pushed` only after an option-2 push, and the option-2 paragraph states that wording. Option 2 publishes through `fan-out.sh publish`, which pushes the base branch first and then the approved task tip OID to its `fanout/*` branch (D8, superseded 2026-11-29: the pushes moved from SKILL.md prose into the script). `gh pr create --base <base>` needs the base on the remote, and a stale remote base inflates each PR diff. Phase 1 records the observed `gh` behaviour in `## Findings`; it does not change the decision.
 - conduct resolves the test command once, at phase start (flag, then plan slot, then repo default), before any worker spawns. The repo default gains a `justfile` probe for a `test` recipe only: `just test`. There is no `just ci` per-phase fallback (see Architecture Decisions D2). The probe is additive, appended after the existing three probes, so every repo that resolves a command today resolves the same one.
 - When no test command resolves and `--no-tests` is unset, conduct hands back before spawning any worker: `state.status = "awaiting_user"` with a blocker naming the three exits (`--test-cmd`, a `**Test command:**` slot, `--no-tests`) and the exact `--resume` command for each. This holds in autonomous mode too, and in a headless run (`fan-out` can spawn conduct as a subprocess, so a slice plan without a `Test command` slot now stops instead of committing with a warning; the migration note says so). `conduct()` also prints an entry-time advisory listing every unfinished phase that has no resolvable command, so an autonomous run learns about a later commandless phase up front. `--resume` spawns each worker exactly once.
 - `--no-tests` is an explicit opt-in that applies only to a phase where no command resolved (a resolved command still runs). The flag is per invocation: it is not written to state, so each `--resume` of that phase must pass it again. The phase commits with the trailer `Tests: skipped (no test command)`, placed in the trailer paragraph before `Conducted-By` (which stays last), and the state entry records `tests: "skipped"`. A present `**Validation cmd:**` still runs under `--no-tests` in both mirrors; its failure still hands back. A `Validation cmd` alone never replaces tests: the no-command handback precedes validation, identically in Claude and Codex.
 - The pre-commit-hook retry path reuses the command and `tests_status` resolved at phase start, carried on the `_CommitHookFailure` exception (D9). Nothing is written to state: every `--resume` re-resolves, so a new `--test-cmd`, `--no-tests` or slot edit takes effect. The retry path has no resolution, skip warning or handback branch of its own.
 - Pi conduct is unchanged. It already forbids completing a phase with skipped tests (Pi `SKILL.md:72`) and has no `--test-cmd` or `--no-tests`; the plan records "Pi: already compliant". The new Phase 2 assertion in `tests/pi/test_orchestration_routes.py` pins the claim; `just pi-tests` runs it. The shared `dev-plan` template wording is harness-neutral and names no flags, because the Pi copy must stay byte-identical to the Codex copy (`tests/pi/test_plan_composition.py`).
-- A drift-guard test fails when any file under `plugins/` gains a `git push` or `git -C ... push` instruction outside a per-file pinned allowlist (counts pin occurrences, not lines; `git stash push` is not a push). The allowlist covers the fan-out option-2 pushes, the release skills, the existing "Do NOT run ... git push" prohibitions, and every other push-bearing file the Phase 3 inventory finds. Each allowlisted fact has one owning test (see Integration Seams).
+- A drift-guard test fails when any file under `plugins/` gains a `git push` or `git -C ... push` instruction outside a per-file pinned allowlist (counts pin occurrences, not lines; `git stash push` is not a push). The allowlist covers the two pushes in each mirror's `fan-out.sh publish`, the release skills, the existing "Do NOT run ... git push" prohibitions, and every other push-bearing file the Phase 3 inventory finds. Each allowlisted fact has one owning test (see Integration Seams).
 - `AGENTS.md` documents the cadence invariant in one place and a hygiene-test rule pins it.
 - Mirror rule: the Codex half of every mirrored edit lands first via `codex:rescue`, then the Claude half is aligned, in one commit. Phases 1-2 run by hand outside `conduct` (conduct workers never spawn subagents, so they cannot run `codex:rescue`); Phase 3 touches no mirrored prose and may run under `conduct`. `agent-prompt.md` passes the normalised compare in `scripts/check-prompt-parity.sh` (the pair is not byte-identical; the edited "When Done" text is identical in both). `${CLAUDE_PLUGIN_ROOT}` and `"$SKILL_DIR"` anchors are never collapsed.
 
@@ -63,7 +63,7 @@ Operator run order (not worker tasks):
 
 - Worker `agent-prompt.md` "When Done": delete the push step, renumber, and add the prohibition ("Do NOT run `git push`; commit on your branch only").
 - Conductor `SKILL.md` Phase 5: remove step 3 (push unpushed branches); change the summary examples from `pushed` to `local`.
-- Conductor `SKILL.md` option 2: the anchor is the "For option 2 (PRs)" paragraph in Phase 6 (the `gh pr create --base ... --head ...` block). Add inside it two pushes: first the base branch (`git push -u origin <base>`), then `git -C <worktree> push -u origin <branch>` for each successful branch (D8). State that choosing option 2 authorizes the pushes and that the summary then reports those branches as `pushed`. Phase 5's options list states that options 1, 3 and 4 push nothing.
+- Conductor `SKILL.md` option 2: the anchor is the "For option 2 (PRs)" paragraph in Phase 6 (the `gh pr create --base ... --head ...` block). It calls `fan-out.sh inventory` and `fan-out.sh publish <slug> <expected-tip-oid>` and contains no push itself (D8 superseded 2026-11-29). State that choosing option 2 authorizes the base and task pushes `publish` performs and that the summary then reports those branches as `pushed`. Phase 5's options list states that options 1, 3 and 4 push nothing.
 - Phase 6: add one line that the merge path leaves branches local and the batched push is the caller's gate.
 - Phase 7 (cleanup): state that unmerged `fanout/*` branches (options 3 and 4, failed tasks) stay local after cleanup, and replace "the merged branches" accordingly (`SKILL.md:328`, Codex twin).
 - `fan-out.sh` setup (both mirrors, before `git worktree add -B`): when `fanout/<slug>` already exists with commits not reachable from the base, print a warning to stderr naming the branch, the commit count and the old tip SHA, then continue (D12). The old tip stays recoverable from the printed SHA and the reflog.
@@ -102,7 +102,7 @@ Operator run order (not worker tasks):
 **Goal:** The cadence rule has one documented home and a test that fails on the next ungated push instruction.
 
 - First, take the push inventory on the tree after Phases 1-2: scan all of `plugins/` for `git push` and `git -C ... push` (not `git stash push`), classify each hit as prohibition, documentation or live instruction, and record the table in `## Findings`. Known hits beyond the release skills and worker prompts: conduct `SKILL.md` and `ci-parity-prompt.md` (1 per mirror), `deep-review/SKILL.md` (3 Claude, 2 Codex) and `rubric.md` (1 per mirror), Codex `release/native-launch.md` (2), and any Pi prompt carrier under `plugins/skein-pi/lib/`. A live instruction is a bug: fix it, do not allowlist it.
-- New `tests/parity/test-no-ungated-push.sh` owns every per-file count: pass only for the inventory's pinned per-file occurrence counts (prohibition lines are pinned per file, not keyword-matched; the fan-out option-2 pushes are two per mirror, base plus task branches; the release skills are pinned by occurrence, per mirror including Pi); zero push occurrences in non-Markdown files under `plugins/`. A clean copy of the tree passes first (positive control), and a `git stash push` line passes. Mutant set (each must fail, and the failure message must name the mutated file and the rule): a push in an unlisted skill file; one extra push appended to an existing line and one added line in each release `SKILL.md`; a second fan-out push outside option 2; a `git -C` form push; a push on a line containing "never" placed in a conduct worker prompt; a push in a `.sh` file and one in a `plugins/skein-pi/lib/` file. Assert `AGENTS.md` names the guard path and `CHANGELOG.md` `[Unreleased]` mentions `--no-tests`. It asserts its own registration in `parity-tests`. Register in `justfile` `parity-tests`.
+- New `tests/parity/test-no-ungated-push.sh` owns every per-file count: pass only for the inventory's pinned per-file occurrence counts (prohibition lines are pinned per file, not keyword-matched; the fan-out pushes are two per mirror's `fan-out.sh` (`publish`: base, then task tip) and zero in `SKILL.md`; the release skills are pinned by occurrence, per mirror including Pi); zero push occurrences in non-Markdown files under `plugins/`. A clean copy of the tree passes first (positive control), and a `git stash push` line passes. Mutant set (each must fail, and the failure message must name the mutated file and the rule): a push in an unlisted skill file; one extra push appended to an existing line and one added line in each release `SKILL.md`; a third push in `fan-out.sh`, and one in a fan-out `SKILL.md`; a `git -C` form push; a push on a line containing "never" placed in a conduct worker prompt; a push in a `.sh` file and one in a `plugins/skein-pi/lib/` file. Assert `AGENTS.md` names the guard path and `CHANGELOG.md` `[Unreleased]` mentions `--no-tests`. It asserts its own registration in `parity-tests`. Register in `justfile` `parity-tests`.
 - `AGENTS.md`: add a short "Commit & push cadence" section containing the literal phrase `push only at a gate` (commit at verified checkpoints on a feature branch; skills never push except the allowlisted paths; where the guard lives). Add one `AGENTS_RULES` entry in `tests/plugin/test-claude-md-hygiene.sh` that matches that literal phrase, so the test-writer and the implementer share one pinned string.
 - `CHANGELOG.md` `[Unreleased]`: `### Changed` for fan-out (no pushes before the gate; option 2 pushes the base then the task branches; unmerged branches stay local; setup warns before resetting a kept branch) and conduct (hand back before spawning when no test command resolves; `--no-tests`; `just test` default probe; no `just ci` per-phase fallback; the `ci := value` matcher fix), with the migration note for plans lacking `**Test command:**`, for justfile-only repos with only a `ci` recipe, and for headless runs.
 - Sibling plans: append a pointer to this plan below the marker of `docs/dev_plans/20260422-feature-conduct-skill.md`, which documents the old skip fallback at `:85`, `:206`, `:301`, `:482`. Re-grep `docs/dev_plans/` for fan-out push and conduct test-command text before finishing; update any other hit the same way.
@@ -112,7 +112,7 @@ Operator run order (not worker tasks):
 
 ### Files to Modify
 - `plugins/skein/skills/fan-out/agent-prompt.md`, `plugins/skein-codex/skills/fan-out/agent-prompt.md` - drop worker push, add prohibition (identical "When Done" text; the pair is compared after normalisation).
-- `plugins/skein/skills/fan-out/SKILL.md`, `plugins/skein-codex/skills/fan-out/SKILL.md` - remove Phase 5 push step, option-2 pushes (base then task branches), summary wording, no-push statements, Phase 7 cleanup wording.
+- `plugins/skein/skills/fan-out/SKILL.md`, `plugins/skein-codex/skills/fan-out/SKILL.md` - remove Phase 5 push step, move option 2 to `fan-out.sh publish`, summary wording, no-push statements, Phase 7 cleanup wording.
 - `plugins/skein/skills/fan-out/fan-out.sh`, `plugins/skein-codex/skills/fan-out/fan-out.sh` - setup warns before `git worktree add -B` resets a kept branch with unmerged commits.
 - `plugins/skein/skills/conduct/conductor.py`, `plugins/skein-codex/skills/conduct/conductor.py` - single resolution carried on `_CommitHookFailure`, pre-spawn handback and entry-time advisory, `justfile` probe, `ConductOptions.no_tests`, `tests_status`, trailer, Claude validation under `--no-tests`. Not byte-identical across mirrors; edit each.
 - `plugins/skein/skills/conduct/ci_parity.py`, `plugins/skein-codex/skills/conduct/ci_parity.py` - generalise `_justfile_has_ci` into a recipe-name helper.
@@ -138,7 +138,7 @@ Operator run order (not worker tasks):
 - Decision (grilled) D5: Phases 1-2 run by hand with Codex first via `codex:rescue`, because conduct workers never spawn subagents (`conduct/SKILL.md:34`). Phase 3 may run under conduct.
 - Decision (grilled) D6: each phase's test command is a targeted chain of the suites that pin that phase's files, not `just parity-tests`. Full `just ci` runs backgrounded with a Monitor after Phase 2, after Phase 3 and before the gauntlet (D11), and is green before any push.
 - Decision (grilled) D7: `tests_status` is an explicit `_commit_phase` argument; the trailer sits before `Conducted-By`; `SKILL.md` is the runtime contract and `conductor.py` its test double, so both change.
-- Decision D8: option 2 pushes the base branch first, then each task branch. GitHub rejects a PR whose base is absent from the remote, and a stale remote base inflates each PR diff; under the cadence the base is normally unpushed. A push of an already-current base is a no-op. This fixes the option-2 count at two pushes per mirror.
+- Decision D8: option 2 pushes the base branch first, then each task branch. GitHub rejects a PR whose base is absent from the remote, and a stale remote base inflates each PR diff; under the cadence the base is normally unpushed. A push of an already-current base is a no-op. This fixes the option-2 count at two pushes per mirror. **Superseded 2026-11-29 (user decision, gauntlet round 6):** publication lives in `fan-out.sh publish`, which pushes the base, then the approved task tip OID; `SKILL.md` holds no push and the count of two is pinned per `fan-out.sh`. See `docs/decisions/20261128-no-push-before-the-gate.md`.
 - Decision D9: the resolved test command and `tests_status` travel on `_CommitHookFailure` from `_run_phase` to the retry call site in `conduct()`; nothing is persisted in state. A state-held command would shadow a new `--test-cmd`, `--no-tests` or slot edit on `--resume` and would make the state file a source of a shell-executed string.
 - Decision D10: the runtime contract gets a named resolve step before the spawn step that owns the probe list and the handback; Step 5 only runs the resolved command. `test-conduct-skip-prose.sh` pins the heading order in both mirrors.
 - Decision D11: the Phase 3 conduct run ends with `conduct --abort-run`, then a full `just ci`, then a hand-run `skein:review-gauntlet`. Rejected: `--autonomous --skip-ci-parity` (it reaches the auto-chain in one process but skips the in-run CI gate and leaves no gap for the full `just ci`).
@@ -157,7 +157,7 @@ Operator run order (not worker tasks):
 | Single resolution | Phase 2 `conductor.py` (`_run_phase`, phase start) | `conduct()` retry handler, then `_retry_after_hook_failure` | Both values ride on `_CommitHookFailure`; the retry reuses them; no second resolution, no second handback, nothing in state; every `--resume` re-resolves |
 | Validation ordering | Phase 2 `conductor.py` and `SKILL.md` (both mirrors) | launch path and retry path | No-command handback first; then tests (or the `--no-tests` skip); then `Validation cmd`; then commit; identical in both mirrors |
 | `tests_status` to trailer | `_commit_phase` | `SKILL.md` Step 8 item 3, `check-mirror-handoff.sh:85`, harness `Conducted-By`-last assertion | `Tests:` trailer before `Conducted-By`; state records `skipped`; absent when tests ran |
-| Fan-out option-2 push lines | Phase 1 `SKILL.md` ("For option 2 (PRs)" paragraph) | `test-fanout-no-push.sh` (position, wording) and `test-no-ungated-push.sh` (count, two per mirror) | One owner per fact: the Phase 1 test asserts position and wording only; the Phase 3 guard owns every count |
+| Fan-out option-2 push lines | `fan-out.sh publish` and the Phase 1 `SKILL.md` "For option 2 (PRs)" paragraph | `test-fanout-no-push.sh` (position, wording) and `test-no-ungated-push.sh` (count: two per `fan-out.sh`, none in `SKILL.md`) | One owner per fact: the Phase 1 test asserts position and wording only; the Phase 3 guard owns every count |
 | Release skill push prose | existing (unchanged) | Phase 3 guard allowlist | Pinned per-file occurrence count (Claude 15, Codex 15, Pi 1); any new push fails the guard |
 | Kept-branch reset | Phase 1 `fan-out.sh` setup | `test-fanout-branch-guard.sh` | Warns with branch, commit count and old tip SHA before `worktree add -B`; silent when nothing is unmerged |
 | `agent-prompt.md` pair | Phase 1 | `scripts/check-prompt-parity.sh` | Identical "When Done" text; passes the normalised compare |
@@ -190,7 +190,7 @@ graph LR
     FSK -->|"option 1"| MRG["local merge no-ff"]
     MRG --> INT["integration tests"]
     INT --> GNT
-    FSK -->|"option 2 only"| ORG["push base then task branches, gh pr create"]
+    FSK -->|"option 2 only"| ORG["fan-out.sh publish: push base then task tip, gh pr create"]
     FSK -->|"options 3 and 4"| KEP["nothing pushed, branches stay local"]
     FSK -->|"cleanup"| CLN["remove worktrees, keep unmerged branches"]
 ```
@@ -256,23 +256,23 @@ Context lifecycle — what enters context at each step, and whether it clears or
 ## Testing Notes
 
 ### Test Approach
-- [ ] `test-fanout-no-push.sh`: worker prohibition and no other push, summary wording (`local` and `pushed`), per-option no-push statements, every conductor push inside the option-2 paragraph, cleanup wording, both mirrors.
-- [ ] `test-fanout-branch-guard.sh`: setup warns before resetting a kept unmerged branch, silent otherwise.
-- [ ] `test-spawn-tiers.sh` updated: the `:491` presence assertion deleted.
-- [ ] `test-conduct-skip-prose.sh`: resolve-step heading above spawn heading, Step 5 and Fallbacks prose, flag row, `argument-hint`, handback and trailer text, probe order, absence of the old skip text, the three templates, both mirrors.
-- [ ] `test-no-ungated-push.sh` with the mutant set and positive control (see Phase 3).
-- [ ] Every new parity script asserts its own `parity-tests` registration.
-- [ ] CHANGELOG `[Unreleased]` migration note: asserted by the guard for `--no-tests`; the rest is a manual read at `/update-docs`.
-- [ ] conduct harness cells per the Phase 2 list, both mirrors, from the patched-skip inventory.
-- [ ] `tests/pi` pin that Pi still hands back on skipped tests.
-- [ ] `check-mirror-handoff.sh` green after manifest updates.
-- [ ] Full `just ci` green, backgrounded with a Monitor, after Phase 2 and again after Phase 3 before the gauntlet, and before any push to the remote.
-- [ ] `check-mirror-handoff.sh` run by hand after Phase 2 and before the push (`just ci` does not run it).
+- [x] `test-fanout-no-push.sh`: worker prohibition and no other push, summary wording (`local` and `pushed`), per-option no-push statements, every conductor push inside the option-2 paragraph, cleanup wording, both mirrors.
+- [x] `test-fanout-branch-guard.sh`: setup warns before resetting a kept unmerged branch, silent otherwise.
+- [x] `test-spawn-tiers.sh` updated: the `:491` presence assertion deleted.
+- [x] `test-conduct-skip-prose.sh`: resolve-step heading above spawn heading, Step 5 and Fallbacks prose, flag row, `argument-hint`, handback and trailer text, probe order, absence of the old skip text, the three templates, both mirrors.
+- [x] `test-no-ungated-push.sh` with the mutant set and positive control (see Phase 3).
+- [x] Every new parity script asserts its own `parity-tests` registration.
+- [x] CHANGELOG `[Unreleased]` migration note: asserted by the guard for `--no-tests`; the rest is a manual read at `/update-docs`.
+- [x] conduct harness cells per the Phase 2 list, both mirrors, from the patched-skip inventory.
+- [x] `tests/pi` pin that Pi still hands back on skipped tests.
+- [x] `check-mirror-handoff.sh` green after manifest updates.
+- [x] Full `just ci` green, backgrounded with a Monitor, after Phase 2 and again after Phase 3 before the gauntlet, and before any push to the remote.
+- [x] `check-mirror-handoff.sh` run by hand after Phase 2 and before the push (`just ci` does not run it).
 
 ### Test Results
-- [ ] All existing tests pass
-- [ ] New tests added and passing
-- [ ] Mutants for the drift guard fail as expected
+- [x] All existing tests pass
+- [x] New tests added and passing
+- [x] Mutants for the drift guard fail as expected
 
 ### Edge Cases Tested
 - [ ] `test` recipe with defaulted parameters and with dependencies resolves `just test`; a required parameter, `test-foo:`, `test := value`, an indented `test:` and a missing `just` binary do not; `@test:` does
