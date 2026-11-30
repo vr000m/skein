@@ -46,7 +46,7 @@ and `/conduct` retains its own implementer/test-writer topology.
 
 Before fanning out:
 1. A dev-plan must exist (created via `/dev-plan`)
-2. You must be on a feature branch (not main/master)
+2. Run from the root of the feature branch's checkout, including a linked worktree.
 3. The working tree must be clean (no uncommitted changes)
 4. The plan should have an "Implementation Checklist" with phases/tasks
 
@@ -123,6 +123,9 @@ Fan out tasks [1], [2], [3] in parallel? (y/n/edit)
 ```
 
 If the user says "edit", let them adjust. If `--dry-run` was specified, stop here.
+Once the user approves, retain the approved task IDs and their slugs from the pinned
+Phase 1 records, and retain the exact base branch from `git branch --show-current`.
+Check that the approved base is still checked out before starting setup.
 
 ### Phase 3: Setup Worktrees and Spawn Agents
 
@@ -133,7 +136,7 @@ records and `PLAN_SHA256`. That check binds nothing for the steps below: shell v
 not survive from one Bash tool call to the next, so every `fan-out.sh` call spells the full
 `$SKILL_DIR` path and re-binds what it needs itself.
 
-**Never derive a task slug yourself, and never spell one on a command line.** The only
+For setup, follow this rule. **Never derive a task slug yourself, and never spell one on a command line.** The only
 per-task value you supply is the ordinal `N` from Phase 1's `tasks` output, together with
 the `PLAN_SHA256` digest of the plan those ordinals were read from. `fan-out.sh setup`
 re-derives task `N`'s slug from the plan's own bytes with the same function `tasks` used,
@@ -152,15 +155,15 @@ re-hash the plan just to get past the guard.
 1. **Create worktree** (`N` is the ordinal, `<plan-sha256>` the digest from Phase 1, both
    spelled as literals):
    ```bash
-   REPO_ROOT="$(git rev-parse --show-toplevel)"
-   BASE_BRANCH="$(git branch --show-current)"
-   WORKTREE=$("$SKILL_DIR/fan-out.sh" setup "$BASE_BRANCH" --plan "$REPO_ROOT/<plan-path-relative-to-the-repo-root>" --task-id N --plan-sha256 <plan-sha256> "$REPO_ROOT")
+   REPO_ROOT="$(git rev-parse --show-toplevel)" || exit $?
+   WORKTREE=$("$SKILL_DIR/fan-out.sh" setup --plan "$REPO_ROOT/<plan-path-relative-to-the-repo-root>" --task-id N --plan-sha256 <plan-sha256> "$REPO_ROOT") || exit $?
+   TASK_REF="$(git -C "$WORKTREE" symbolic-ref HEAD)" || exit $?
+   printf 'Worktree: %s\nBranch: %s\n' "$WORKTREE" "${TASK_REF#refs/heads/}"
    ```
 
-   This snippet re-binds `REPO_ROOT` and `BASE_BRANCH` on purpose: shell variables do not
-   survive from one Bash tool call to the next, so it has to be self-contained. The only
-   per-task token is the bare integer `N`; the plan path and the digest are the same on
-   every call in the run.
+   Each setup call reads the current base branch directly from Git and records the
+   task slug, base branch, task branch, worktree and title in Git's common directory.
+   The plan path and digest are the same on every call in the run.
 
    `setup` refuses a `--task-id` that is not a bare positive integer, refuses a plan path
    that leaves the repo root or is reached through a symlink below it, hashes the plan
@@ -172,7 +175,7 @@ re-hash the plan just to get past the guard.
    unchanged for the branch and worktree names, which is what prevents two tasks that
    slugify alike from colliding.
 
-   This creates branch `fanout/<base-slug>-<slug>` and worktree at `../<repo>-fanout-<slug>`, where `<slug>` is the `<task-id>-<task-slug>` string the script derived for task `N`.
+   Use the branch and worktree path returned by Git and the helper. Setup places task worktrees beside Git's main checkout and keys each record by its task branch. Different bases get separate worktrees for the same task slug. These paths validate from any checkout even after the checkout that started the run is removed.
 
 
 2. **Build agent prompt**: Read `$SKILL_DIR/agent-prompt.md` and extract only the fenced `Template` block before replacing placeholders; discard the preamble and trailing text. This prevents preamble occurrences such as `{{TOOLCHAIN_CONTEXT}}` from becoming a second operational prompt region.
@@ -200,13 +203,13 @@ re-hash the plan just to get past the guard.
    PID=$("${SKILL_DIR}/fan-out.sh" spawn "$WORKTREE" "$PROMPT_FILE" "$WORKTREE/fan-out.log" --effort medium)
    ```
 
-4. **Record state**: After spawning all agents, write `.fan-out-state.json` in the repo root:
+4. **Record state**: After spawning all agents, write `.fan-out-state.json` in the checkout that started fan-out:
    ```json
    {
      "plan_file": "<path>",
      "base_branch": "<branch>",
      "base_commit": "<sha>",
-     "repo_root": "<absolute path: git rev-parse --show-toplevel>",
+     "repo_root": "<absolute path of the main checkout resolved by fanout_primary_root>",
      "started_at": "<ISO timestamp>",
      "agents": [
        {
@@ -222,10 +225,13 @@ re-hash the plan just to get past the guard.
    }
    ```
 
-   `repo_root` must be the absolute repository root, exactly as
-   `git rev-parse --show-toplevel` prints it. `fan-out.sh cleanup` re-reads this field and
-   refuses a value that is relative or empty, so a run that writes a relative root sets up
-   normally and then cannot be cleaned up.
+   Start with the first `worktree` entry from `git worktree list --porcelain`.
+   If that path is Git's common directory or lies inside it, resolve the main
+   checkout with `git --git-dir="$common" rev-parse --show-toplevel`, where
+   `common` is from `git rev-parse --path-format=absolute --git-common-dir`.
+   Verify the resolved checkout's `git rev-parse --absolute-git-dir` identifies
+   that common directory. Stop if Git cannot identify the main checkout.
+   Cleanup compares `repo_root` with this path, including in a linked checkout.
 
 5. **Print summary**:
    ```
@@ -255,26 +261,29 @@ Also check each worktree for `.fan-out-result.md` to see if agents wrote their s
 
 When all agents have finished (no PIDs running):
 
-First re-derive the worktree and branch names from git, not from `.fan-out-state.json`:
-run `git -C <repo-root> worktree list --porcelain` and keep only the entries whose worktree
-path is a sibling of the repo root named `<repo>-fanout-<task-id>-<slug>` and whose branch line starts with
-`refs/heads/fanout/`. Those two values — and no others — are what the commands below
-substitute. `.fan-out-state.json` supplies only the task label used in the summary, because
-it is an ordinary file any writer in the tree can author, and a `branch` or `worktree` value
-read out of it is expanded by YOUR shell before git ever sees it. `<base>` is the base branch
-you resolved yourself with `git branch --show-current` in Phase 2 and still know; it is never
-read back out of the state file into a shell command.
+From the base branch's checkout root, run:
 
-1. For each agent, read `.fan-out-result.md` from the git-derived worktree
-2. Check if commits were made: `git -C <worktree> log <base>..HEAD --oneline`
-3. Push unpushed branches: `git -C <worktree> push -u origin <branch>`
-4. Present summary:
+```bash
+"$SKILL_DIR/fan-out.sh" inventory
+```
+
+Use its tab-separated slug, task branch, worktree, tip OID and base for the
+summary and for `/fan-out merge`, including in a fresh session. Report skipped
+records from stderr. During the original run, select the slugs approved in Phase 2.
+In a fresh session, confirm the selection with the user if the inventory includes
+tasks outside the requested merge. Use the OIDs shown here when asking the user
+to approve option 2.
+
+1. Read each selected task's `.fan-out-result.md` if it is a regular file and
+   neither the worktree nor the report is a symlink.
+2. Check for commits from the base checkout using the inventory's base ref and tip OID.
+3. Present summary:
 
 ```
 Fan-out complete: N/N agents finished
 
-Task 1: Add API endpoint        -- SUCCESS (3 commits, pushed)
-Task 2: Add database migration  -- SUCCESS (2 commits, pushed)
+Task 1: Add API endpoint        -- SUCCESS (3 commits, local)
+Task 2: Add database migration  -- SUCCESS (2 commits, local)
 Task 3: Add unit tests          -- FAILED  (see log)
 
 Options:
@@ -283,18 +292,20 @@ Options:
 3. Review each agent's work first
 4. Keep branches as-is (manual)
 ```
+Options 1, 3 and 4 push nothing; branches stay local until the caller's single batched push after integration tests and `review-gauntlet`. Option 2 is the only push (see Phase 6).
 
 ### Phase 6: Merge (on `/fan-out merge` or user choosing option 1)
 
-The `<task-branch>` values below are the git-derived branch names from Phase 5, never read back out of `.fan-out-state.json`.
-
-For each successful task branch, in order:
+From the base branch's checkout root, merge each selected successful task in order using
+its slug and full tip OID from Phase 5 inventory.
 ```bash
-git merge --no-ff <task-branch> -m "Merge fan-out task: <name>"
+"$SKILL_DIR/fan-out.sh" merge "$TASK_SLUG" "$EXPECTED_TIP_OID"
 ```
 - Run tests after each merge if a test command is known
-- Stop and report if merge conflicts arise
+- The helper creates a merge commit with the approved tip, including when a fast-forward is possible.
+- Stop and report if the helper cannot verify a completed merge.
 - Never squash (per global `AGENTS.md` preferences)
+- The merge path never pushes; the branches stay local and the single batched push is the caller's gate.
 
 **After all branches are merged**, verify integration seams:
 1. Read each agent's `.fan-out-result.md` **Integration Seams** section.
@@ -303,12 +314,19 @@ git merge --no-ff <task-branch> -m "Merge fan-out task: <name>"
 4. Check resource lifecycle — every open/connect/init should have a corresponding close/cleanup.
 5. Run the full test suite once more after all merges. Individual agents tested in isolation; this run catches integration failures.
 
-For option 2 (PRs):
+For option 2 (PRs): choosing option 2 authorizes publication of the successful tasks and exact tip OIDs shown in the Phase 5 summary. Publication also pushes the checked-out base branch to `origin` at its current tip, because `gh pr create --base` needs it on the remote. Only the task tips are OID-pinned; the base branch is pushed at whatever commit it has when `publish` runs. Say both when offering option 2. Branches are reported as `pushed` after both pushes and PR creation succeed.
+From the base branch's checkout root, run `fan-out.sh publish` once per approved inventory
+row, in order. Supply the slug and full OID from that row as arguments.
 ```bash
-gh pr create --base <base-branch> --head <task-branch> \
-  --title "Fan-out: <task-name>" \
-  --body "<summary from .fan-out-result.md>"
+"$SKILL_DIR/fan-out.sh" publish "$TASK_SLUG" "$EXPECTED_TIP_OID"
 ```
+
+Each call gets the title and worktree from the setup record and publishes through
+the named origin remote with the PR repository pinned to its resolved push URL.
+Stop and report the first failure. A retry of an approved row leaves matching remote
+refs as-is and returns `already-published` if its open PR targets the approved base in the pinned repo.
+An open PR into another base does not qualify. The helper attempts creation into the approved base and reports any failure.
+If a tip moved, refresh inventory and get approval for the new tip before retrying.
 
 ### Review Gauntlet Auto-Chain
 
@@ -328,20 +346,21 @@ If `review-gauntlet` applies fixes, it lands them as one or more commits on the 
 
 ### Phase 7: Cleanup (on `/fan-out cleanup`)
 
-Run:
+Run from the checkout where fan-out was started:
 ```bash
 "${SKILL_DIR}/fan-out.sh" cleanup .fan-out-state.json
 ```
 
-This removes every artifact the skill creates: the worktrees, the merged branches, and
-`.fan-out-state.json` itself.
-Which worktrees and branches those are is decided by `git worktree list`, not by the state
-file: a worktree qualifies only if it is a sibling of the repo root named
-`<repo-name>-fanout-<task-id>-<slug>` (the same `<task-id>-<slug>` shape `setup` accepts, so
-cleanup can never act on a name setup could not have created) AND git has it attached to a
-branch under `fanout/`, and the branch
-deleted is the one git attached to it. A worktree the state file names that git does not
-attribute to fan-out is reported and left alone.
+Cleanup removes a registered fan-out worktree only when the state file names
+it and its valid run record matches both the registered path and the current
+base branch. It reports why other registered workers are kept. Cleanup also
+checks versioned run records for task branches whose worktrees were removed
+earlier. It deletes a branch and its record after verifying its tip is merged
+into the recorded base ref and no worktree, paused rebase or bisect uses it. Any unmerged `fanout/*` branches stay local regardless of their
+configured upstream. Branches with a missing base or invalid or absent record also stay local.
+Cleanup lists refused records with commands for manual removal. It drops valid records
+whose branch is missing and removes `.fan-out-state.json`. If the state file is already
+gone, run `fan-out.sh cleanup` from a checkout root to revisit the shared records.
 
 ### Viewing Logs (on `/fan-out logs N`)
 
@@ -366,8 +385,8 @@ tail -100 <worktree>/fan-out.log
 - **Model**: inherited from the Codex harness by default. Codex does not pin model names in this mirror; override with `--model` or `FANOUT_MODEL` only when the user explicitly requests it or the current runtime requires it.
 - **Effort intent**: `--effort medium` / `FANOUT_EFFORT=medium` by default (mechanical — the worker executes an already-scoped task under the two-tier policy). If the configured Codex CLI advertises a first-class `--effort` flag, `fan-out.sh` passes it; otherwise it warns and continues, so use `FANOUT_EXTRA_ARGS` for runtime-specific config/profile flags that request reasoning effort. For genuinely hard tasks, request a higher effort and add a one-line why-note in the invocation (e.g. "high: slice touches concurrency-sensitive locking logic").
 - **Max agents**: 5 (override with `--max-agents 3`)
-- **Worktree location**: `../<repo-name>-fanout-<slug>` (sibling to repo)
-- **Branch naming**: `fanout/<base-slug>-<task-id>-<task-slug>` (the `<task-id>-<task-slug>` half is the slug the caller passed, used verbatim)
+- **Worktree location**: `../<repo-name>-fanout-<slug>`, with a base digest suffix for bases other than `main`
+- **Branch naming**: `fanout/<base-slug>-<slug>`, with a base digest suffix when normalization or the base/task split could cause collisions
 
 ## Integration Seams
 

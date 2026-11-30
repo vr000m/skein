@@ -643,3 +643,5 @@ Non-blocking items have moved to [`docs/BACKLOG.md`](../BACKLOG.md) under the `/
 ## Current Conduct Contract
 
 - **Conduct API correction (2026-10-03):** the current Codex conduct contract supersedes this plan's historical worker lifecycle wording: fresh workers use `fork_turns="none"`; required tools are `spawn_agent` and `wait_agent`. Worker-close support is not required. Shared role prompts, phase state, and report contracts are preserved. Other skills, including the downstream gauntlet, retain their separate capability checks. See [the correction plan](20261003-bug-codex-conduct-agent-api.md).
+
+- **Test-command fallback superseded (2026-11-28):** the "warn, skip tests and commit" fallback described at the Step 5 resolution chain and the Test command slot notes above no longer applies. `conduct` now hands back before spawning when no test command resolves; `--no-tests` is the explicit opt-in. See `20261127-feature-cadence-alignment.md`.

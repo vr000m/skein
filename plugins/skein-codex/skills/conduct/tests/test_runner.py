@@ -44,6 +44,17 @@ def test_run_tests_shell_features_work():
     assert "done" in result.output
 
 
+def test_run_tests_uses_explicit_cwd_or_inherits_it(tmp_path, monkeypatch):
+    root = tmp_path / "repo with 'quotes'"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+
+    assert run_tests("pwd -P", cwd=root).output.strip() == str(root.resolve())
+    assert run_tests("pwd -P").output.strip() == str(nested.resolve())
+    assert Path.cwd() == nested.resolve()
+
+
 def test_run_tests_timeout_kills_descendant_processes(tmp_path: Path):
     leak = tmp_path / "leak.txt"
     child = (

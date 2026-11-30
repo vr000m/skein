@@ -45,15 +45,6 @@ class Phase:
     validation_command: str | None = None
     is_complete: bool = False
 
-    def has_any_slot(self) -> bool:
-        """True if this phase declares any of the conduct contract slots."""
-        return bool(
-            self.impl_files
-            or self.test_files
-            or self.test_command
-            or self.validation_command
-        )
-
 
 def _split_checklist(plan_text: str) -> list[str]:
     lines = plan_text.splitlines()

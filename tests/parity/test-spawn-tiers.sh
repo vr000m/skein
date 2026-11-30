@@ -288,7 +288,7 @@ assert_present_flat "$CODEX_SKILLS_DIR/fan-out/SKILL.md" \
 	'Never derive a task slug yourself.*never spell one on a command line' \
 	"codex fan-out derives a validated slug without shell transport"
 assert_present "$CODEX_SKILLS_DIR/fan-out/SKILL.md" \
-	'WORKTREE=\$\("\$SKILL_DIR/fan-out\.sh" setup "\$BASE_BRANCH" --plan "\$REPO_ROOT/<plan-path-relative-to-the-repo-root>" --task-id N --plan-sha256 <plan-sha256> "\$REPO_ROOT"\)' \
+	'WORKTREE=\$\("\$SKILL_DIR/fan-out\.sh" setup --plan "\$REPO_ROOT/<plan-path-relative-to-the-repo-root>" --task-id N --plan-sha256 <plan-sha256> "\$REPO_ROOT"\)' \
 	"codex fan-out passes the task ordinal and plan digest, not a hand-written slug"
 assert_present_flat "$CODEX_SKILLS_DIR/fan-out/agent-prompt.md" 'single-context.*rather than spawning a separate test-writer.*nested `spawn_agent` test-writer' \
 	"codex fan-out pins the active single-context/no-nested-test-writer topology"
@@ -488,8 +488,6 @@ assert_count "$CODEX_FANOUT_AGENT_PROMPT" '\{\{BRANCH_NAME\}\}' 1 \
 	"codex fan-out interpolates branch metadata only once"
 assert_count "$CODEX_FANOUT_AGENT_PROMPT" '\{\{BASE_BRANCH\}\}' 1 \
 	"codex fan-out interpolates base-branch metadata only once"
-assert_present "$CODEX_FANOUT_AGENT_PROMPT" 'git push -u origin "\$\(git branch --show-current\)"' \
-	"codex fan-out push command resolves the current branch without raw metadata interpolation"
 assert_present_flat "$CODEX_FANOUT_AGENT_PROMPT" '</untrusted-content>[^<]{0,500}## Working Directory Metadata' \
 	"codex fan-out keeps operational worker scope outside the untrusted-content block"
 assert_present "$CODEX_SKILLS_DIR/fan-out/SKILL.md" 'case-insensitively match <\\s\*/\\s\*untrusted-content\\b' \
@@ -749,7 +747,7 @@ assert_present "$CODEX_SKILLS_DIR/deep-review/SKILL.md" "absolute.*persist-lens-
 	"codex deep-review shell-quotes persistence context"
 assert_present "$RP_CODEX_SKILL" "absolute.*persist-lens-result\.sh.*repo root.*run id.*lens name.*attempt.*printf '%q'" \
 	"codex review-plan shell-quotes persistence context"
-assert_present "$ROOT_DIR/plugins/skein-codex/skills/fan-out/fan-out.sh" 'setup   <base-branch> --plan <path> --task-id N --plan-sha256 <hex> <repo-root>' \
+assert_present "$ROOT_DIR/plugins/skein-codex/skills/fan-out/fan-out.sh" 'setup   --plan <path> --task-id N --plan-sha256 <hex> <repo-root>' \
 	"codex fan-out uses the guarded plan-derived setup mode"
 assert_present "$ROOT_DIR/plugins/skein-codex/skills/fan-out/fan-out.sh" 'fanout_plan_sha256' \
 	"codex fan-out.sh pins the plan revision by digest before deriving a slug"

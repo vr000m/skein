@@ -54,6 +54,15 @@ def test_conduct_is_pi_native_sequential_and_main_owned():
         assert phrase in normalized, phrase
 
 
+def test_conduct_never_completes_a_phase_with_skipped_tests():
+    """Pi is already compliant with the cadence rule: no ``--no-tests`` opt-in."""
+    text = read_skill("conduct")
+    normalized = " ".join(text.split())
+    assert "A phase cannot be marked complete when tests were skipped" in normalized
+    assert "--no-tests" not in text
+    assert "--test-cmd" not in text
+
+
 def test_conduct_completion_pointer_is_terminal_text_after_comment_notices():
     text = read_skill("conduct")
     pointer = text.split("## Completion Handback", 1)[1]

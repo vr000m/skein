@@ -11,6 +11,7 @@ set -euo pipefail
 SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 FORBIDDEN='/(deep-review|fan-out|review-plan|conduct)'
+RESUME_HANDOFF='^- [^/]+:[[:blank:]]+/conduct[[:blank:]]+--resume[[:blank:]]+<plan-path>([[:blank:]][^/]*)?$'
 
 fail=0
 
@@ -33,6 +34,9 @@ while IFS= read -r -d '' file; do
         # Allow instructional prose telling the *user* to run the other skill,
         # e.g. `Run: /review-plan <plan-path>` emitted at preflight failure.
         if [[ "$line_content" =~ Run:[[:space:]]*/((deep-review)|(fan-out)|(review-plan)|(conduct)) ]]; then
+            continue
+        fi
+        if [[ "$line_content" =~ $RESUME_HANDOFF ]]; then
             continue
         fi
 

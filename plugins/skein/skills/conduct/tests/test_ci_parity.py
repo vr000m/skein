@@ -24,10 +24,14 @@ so the production write path is tested end-to-end.
 from __future__ import annotations
 
 import json
+import shlex
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
 import conductor as conductor_mod
+import pytest
 from _scaffold import (
     StubSpawner,
     StubTestRunner,
@@ -137,6 +141,499 @@ def test_detect_ignores_indented_targets(tmp_path: Path) -> None:
     (tmp_path / "Makefile").write_text("outer:\n\tci:\n\t\techo nested\n")
 
     assert detect_ci_entrypoint(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    ("contents", "expected"),
+    [
+        ('ci profile="quick: smoke" *args: build\nbuild:', True),
+        ("@ci *args:", True),
+        ('ci +args="default":', True),
+        ('ci arg="":', True),
+        ("ci arg:", False),
+        ("ci +args:", False),
+        ("ci := 'value'", False),
+        ("text := '''\nci:\n'''\nother:", False),
+        ("[windows]\nci:\nother:", False),
+        ("[confirm]\nci:", False),
+        ('[confirm("Run the checks?")]\nci *args:', False),
+        ('ci \\\n  profile="quick":', True),
+        ("ci:\ninvalid !", False),
+    ],
+)
+def test_detect_requires_a_callable_just_recipe(
+    tmp_path: Path, contents: str, expected: bool
+) -> None:
+    (tmp_path / "Justfile").write_text(f"{contents}\n")
+    _seed_makefile(tmp_path)
+    assert detect_ci_entrypoint(tmp_path) == (
+        ("just", "just ci") if expected else ("make", "make ci")
+    )
+
+
+def test_just_probe_never_evaluates_defaults_or_runs_recipes(tmp_path: Path) -> None:
+    (tmp_path / "justfile").write_text("ci arg=`touch evaluated`:\n  touch ran\n")
+    assert detect_ci_entrypoint(tmp_path) == ("just", "just ci")
+    assert list(tmp_path.iterdir()) == [tmp_path / "justfile"]
+
+
+@pytest.mark.parametrize(
+    ("package", "accepted"),
+    [
+        (b'{"scripts":{"TASK":"check"}}', True),
+        (b'\xef\xbb\xbf{"scripts":{"TASK":"check"}}', True),
+        (rb'{"scripts":{"ESCAPED_TASK":"check"}}', True),
+        (b'{"scripts":{},"config":{"TASK":"check"}}', False),
+        (b'{"config":{"scripts":{"TASK":"check"}}}', False),
+        (b'{"scripts":["TASK"]}', False),
+        (b'{"scripts":{"TASK":false}}', False),
+        (b'{"scripts":{"TASK":""}}', False),
+        (b'{"scripts":{"TASK":"check"}', False),
+        (b'["scripts","TASK"]', False),
+        (b'\xff{"scripts":{"TASK":"check"}}', False),
+    ],
+)
+def test_npm_entrypoints_use_the_same_package_json_contract(
+    tmp_path, monkeypatch, package, accepted
+):
+    monkeypatch.setattr(
+        conductor_mod.shutil, "which", lambda tool: tool if tool == "npm" else None
+    )
+    scripts = tmp_path / "package.json"
+    (tmp_path / "Cargo.toml").touch()
+    scripts.write_bytes(
+        package.replace(b"ESCAPED_TASK", rb"c\u0069").replace(b"TASK", b"ci")
+    )
+    assert detect_ci_entrypoint(tmp_path) == (
+        ("npm", "npm run ci") if accepted else ("cargo", "cargo test --all")
+    )
+    scripts.write_bytes(
+        package.replace(b"ESCAPED_TASK", rb"t\u0065st").replace(b"TASK", b"test")
+    )
+    assert conductor_mod._repo_default_test_cmd(tmp_path) == (
+        "npm test" if accepted else None
+    )
+    scripts.write_bytes(
+        package.replace(b"ESCAPED_TASK", rb"l\u0069nt").replace(b"TASK", b"lint")
+    )
+    assert conductor_mod.detect_lint_command(tmp_path) == (
+        ["npm", "run", "lint"] if accepted else None
+    )
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
+@pytest.mark.parametrize(
+    ("target_line", "accepted"),
+    [
+        (None, False),
+        ("{}:\n\ttrue\n", True),
+        ("{} :\n\ttrue\n", True),
+        ("{}: dep\n", True),
+        ("{}:\n", True),
+        ("{}::\n", True),
+        ("{}::\n\ttrue\n", True),
+        ("other {}:\n\ttrue\n", True),
+        ("{} other::\n\ttrue\n", True),
+        ("first\t{}\tlast : dep\n", True),
+        (r"escaped\:name {}: dep" + "\n", True),
+        (r"escaped\:name: {}" + "\n", False),
+        ("{}: dep # FOO = value\n", True),
+        ("{}: ; @FOO=value true\n", True),
+        ("{}: %: %.c\n", True),
+        (".PHONY: {}\nall:\n", False),
+        (".PHONY: {}\n{}:\n", True),
+        ("all: {}\n%: ; @touch unexpected\n", False),
+        ("{} other: " + chr(92) + "\n    MODE = check\n", False),
+        ("define HELP\n{}: run the tests\nendef\n", False),
+        ("{}:\ninclude missing.mk\n", False),
+        ("all:\n\t{}:\n", False),
+        ("{}: ; +touch unexpected\n", True),
+        ("{}: ; $(MAKE) -f unrelated.mk\n", True),
+        ("$(warning using default compiler)\n{}: ; @true\n", True),
+        ("{}: ; @false\n{}: ; @true\n", True),
+        ("X := $(shell ls /skein-make-probe-missing-directory)\n{}: ; @true\n", True),
+        ("{}: ; @true\n$(error early parse failure)\n", False),
+        ("{}: FOO = value\n", False),
+        ("{}\t: export FOO = value\n", False),
+        ("{}: override FOO := value\n", False),
+        ("{}: private FOO ?= value\n", False),
+        ("{} other: private override FOO += value\n", False),
+        ("other {}: unexport FOO != value\n", False),
+        ("{}: FOO::= value\n", False),
+        ("{}: FOO:::= value\n", False),
+        ("{}: FOO = value\n%: ; @true\n", False),
+        ("{}: FOO = value\n{} second: ; @true\n", True),
+        ("{} FOO = url:value\n", False),
+        (" {}:\n\ttrue\n", True),
+        ("\t{}:\n\ttrue\n", False),
+        ("{} = x\n", False),
+        ("{} := x\n", False),
+        ("{} ::= x\n", False),
+        ("{} :::= x\n", False),
+        ("{} ?= x\n", False),
+        ("{} += x\n", False),
+        ("{}:= x\n", False),
+        ("{}::= x\n", False),
+        ("{}:::= x\n", False),
+        ("{}_other:\n\ttrue\n", False),
+        ("# {}:\n", False),
+    ],
+)
+def test_make_entrypoints_share_the_rule_probe(
+    tmp_path, monkeypatch, target_line, accepted
+):
+    make = shutil.which("make")
+    monkeypatch.setattr(
+        conductor_mod.shutil, "which", lambda tool: make if tool == "make" else None
+    )
+    makefile = tmp_path / "Makefile"
+    if target_line is not None:
+        makefile.write_text(target_line.replace("{}", "ci"))
+    assert detect_ci_entrypoint(tmp_path) == (("make", "make ci") if accepted else None)
+    if target_line is not None:
+        makefile.write_text(target_line.replace("{}", "test"))
+    assert conductor_mod._repo_default_test_cmd(tmp_path) == (
+        "make test" if accepted else None
+    )
+    if target_line is not None:
+        makefile.write_text(target_line.replace("{}", "lint"))
+    assert conductor_mod.detect_lint_command(tmp_path) == (
+        ["make", "lint"] if accepted else None
+    )
+    assert not (tmp_path / "unexpected").exists()
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
+@pytest.mark.parametrize("shadow", ["GNUmakefile", "makefile"])
+def test_make_entrypoints_refuse_shadowed_makefile(tmp_path, shadow):
+    makefile = tmp_path / "Makefile"
+    makefile.write_text("test lint ci: ; @touch suite-ran\n")
+    higher_priority = tmp_path / shadow
+    if higher_priority.exists() and higher_priority.samefile(makefile):
+        assert conductor_mod._repo_default_test_cmd(tmp_path) == "make test"
+        subprocess.run(["make", "test"], cwd=tmp_path, check=True)
+        assert (tmp_path / "suite-ran").exists()
+        return
+    higher_priority.write_text("test lint ci: ; @true\n")
+    subprocess.run(["make", "test"], cwd=tmp_path, check=True)
+    assert not (tmp_path / "suite-ran").exists()
+    assert conductor_mod._repo_default_test_cmd(tmp_path) is None
+    assert conductor_mod.detect_lint_command(tmp_path) is None
+    assert detect_ci_entrypoint(tmp_path) is None
+
+
+@pytest.mark.parametrize("returncode", [0, 2])
+@pytest.mark.parametrize(
+    "diagnostic", ["terminal marker", "wrong marker", "after marker"]
+)
+@pytest.mark.parametrize("file_section", [False, True])
+def test_make_probe_needs_status_terminal_marker_and_database(
+    tmp_path, monkeypatch, returncode, diagnostic, file_section
+):
+    from repo_probes import makefile_has_target
+
+    (tmp_path / "Makefile").write_text("test:\n")
+
+    def make_result(argv, **kwargs):
+        stop = Path(argv[argv.index("Makefile") + 2])
+        marker = f"{stop}:1: *** skein: end of Makefile probe.  Stop."
+        stderr = {
+            "terminal marker": f"earlier warning\n{marker}\n",
+            "wrong marker": f"{stop}:1: *** other error.  Stop.\n",
+            "after marker": f"{marker}\nlater diagnostic\n",
+        }[diagnostic]
+        stdout = ("\n# Files\n" if file_section else "\n") + "test:\n"
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+
+    monkeypatch.setattr(subprocess, "run", make_result)
+    assert makefile_has_target(tmp_path, "test") is (
+        returncode == 2 and diagnostic == "terminal marker" and file_section
+    )
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
+@pytest.mark.parametrize(
+    ("directive", "rule", "expected"),
+    [
+        ("include", "missing.mk: ; +touch missing.mk", True),
+        ("include", "", False),
+        ("-include", "missing.mk: ; +touch missing.mk", True),
+        ("-include", "", True),
+        ("include", "$(error broken)", False),
+    ],
+)
+def test_make_probe_does_not_remake_includes(tmp_path, directive, rule, expected):
+    from repo_probes import makefile_has_target
+
+    (tmp_path / "Makefile").write_text(
+        f"{directive} missing.mk\n{rule}\ntest lint ci: ; @touch suite-ran\n"
+    )
+    for target in ("test", "lint", "ci"):
+        assert makefile_has_target(tmp_path, target) is expected
+    assert not (tmp_path / "missing.mk").exists()
+    assert not (tmp_path / "suite-ran").exists()
+
+    result = subprocess.run(
+        ["make", "test"], cwd=tmp_path, capture_output=True, check=False
+    )
+    assert (result.returncode == 0) is expected
+    assert (tmp_path / "suite-ran").exists() is expected
+
+
+def test_make_probe_fails_closed_without_make_or_on_timeout(tmp_path, monkeypatch):
+    from repo_probes import makefile_has_target
+
+    (tmp_path / "Makefile").write_text("test:\n")
+    with monkeypatch.context() as missing_make:
+        missing_make.setenv("PATH", str(tmp_path))
+        assert not makefile_has_target(tmp_path, "test")
+
+    def time_out(argv, **kwargs):
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["env"]["LC_ALL"] == "C"
+        assert kwargs["timeout"] > 0
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", time_out)
+    assert not makefile_has_target(tmp_path, "test")
+
+
+@pytest.mark.parametrize(
+    ("graph", "accepted"),
+    [
+        ("[confirm]\n{root}:", False),
+        ("{root}: build\n[confirm]\nbuild:", False),
+        ('{root}: (build "qa")\nbuild mode: && check\n[confirm]\ncheck:', False),
+        ("{root}: build\nbuild: {root}", False),
+        ("{root}: build check\nmake-src:\nbuild: make-src\ncheck: make-src", True),
+        ("{root}: build\nbuild:\n[confirm]\nunrelated:", True),
+    ],
+    ids=["direct", "dependency", "transitive-post", "cycle", "diamond", "unreachable"],
+)
+def test_just_entrypoints_reject_reachable_confirmations(tmp_path, graph, accepted):
+    justfile = tmp_path / "justfile"
+    justfile.write_text(graph.format(root="ci") + "\n")
+    assert detect_ci_entrypoint(tmp_path) == (("just", "just ci") if accepted else None)
+    justfile.write_text(graph.format(root="test") + "\n")
+    assert conductor_mod._repo_default_test_cmd(tmp_path) == (
+        "just test" if accepted else None
+    )
+
+
+def test_just_probe_visits_each_dump_entry_at_most_once(tmp_path, monkeypatch):
+    import repo_probes
+
+    class Once(list):
+        def __iter__(self):
+            assert not getattr(self, "visited", False)
+            self.visited = True
+            return super().__iter__()
+
+    (tmp_path / "justfile").touch()
+    recipes = {
+        "test": {
+            "parameters": [],
+            "attributes": [],
+            "dependencies": Once([{"recipe": "a"}]),
+        },
+        "a": {
+            "attributes": [],
+            "dependencies": [{"recipe": "prompt"}, {"recipe": "test"}],
+        },
+        "prompt": {"attributes": [{"confirm": None}], "dependencies": []},
+    }
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=""),
+    )
+    monkeypatch.setattr(repo_probes.json, "loads", lambda _: {"recipes": recipes})
+    assert not repo_probes.justfile_has_recipe(tmp_path, "test")
+
+
+@pytest.mark.parametrize(
+    ("aliases", "target_attributes", "expected"),
+    [
+        ({"test": "check"}, [], True),
+        ({"test": {"target": "check"}}, [], True),
+        ({"test": "check"}, [{"confirm": None}], False),
+        ({"test": "missing"}, [], False),
+        ({"test": "alias", "alias": "check"}, [], False),
+        ({"test": "alias", "alias": "test"}, [], False),
+        ({"test": "module::check"}, [], False),
+        ({"test": {"target": ["check"]}}, [], False),
+    ],
+)
+def test_just_aliases_in_dump(
+    tmp_path, monkeypatch, aliases, target_attributes, expected
+):
+    from repo_probes import justfile_has_recipe
+
+    (tmp_path / "justfile").touch()
+    dump = {
+        "aliases": aliases,
+        "recipes": {
+            "check": {
+                "parameters": [],
+                "attributes": target_attributes,
+                "dependencies": [],
+            }
+        },
+    }
+    result = subprocess.CompletedProcess([], 0, stdout=json.dumps(dump))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: result)
+    assert justfile_has_recipe(tmp_path, "test") is expected
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="requires just")
+@pytest.mark.parametrize(
+    ("body", "target", "expected"),
+    [
+        ("check:\n    @touch suite-ran\n", "check", True),
+        ("check arg:\n", "check", False),
+        ("[confirm]\ncheck:\n", "check", False),
+        ("check: checks::run\n", "check", False),
+        ("check:\n", "checks::check", False),
+    ],
+)
+def test_just_alias_entrypoints_with_real_just(tmp_path, body, target, expected):
+    (tmp_path / "justfile").write_text(
+        f"alias test := {target}\nalias ci := {target}\nmod checks\n{body}"
+    )
+    (tmp_path / "checks.just").write_text(
+        "[confirm]\nrun:\n" + ("[confirm]\ncheck:\n" if "::" in target else "")
+    )
+    assert conductor_mod._repo_default_test_cmd(tmp_path) == (
+        "just test" if expected else None
+    )
+    assert detect_ci_entrypoint(tmp_path) == (("just", "just ci") if expected else None)
+    if expected:
+        subprocess.run(["just", "test"], cwd=tmp_path, check=True)
+        assert (tmp_path / "suite-ran").exists()
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
+@pytest.mark.parametrize(
+    ("header", "runs_recipe"),
+    [
+        ("lint test: ; @touch make-ran", True),
+        ("test:: ; @touch make-ran", True),
+        ("test := fixture", False),
+        ("test\t: export TEST_MODE = 1", False),
+        ("test: override TEST_MODE := 1", False),
+    ],
+)
+def test_make_rules_and_masked_assignments_against_make(tmp_path, header, runs_recipe):
+    if not runs_recipe and shutil.which("just") is None:
+        pytest.skip("requires just for the fallback")
+    (tmp_path / "Makefile").write_text(header + "\n%:\n\t@true\n")
+    (tmp_path / "justfile").write_text("test:\n  touch just-ran\n")
+    subprocess.run(["make", "test"], cwd=tmp_path, check=True)
+    assert (tmp_path / "make-ran").exists() == runs_recipe
+    command = conductor_mod._repo_default_test_cmd(tmp_path)
+    assert command == ("make test" if runs_recipe else "just test")
+    subprocess.run(shlex.split(command), cwd=tmp_path, check=True)
+    assert (tmp_path / "just-ran").exists() == (not runs_recipe)
+
+
+@pytest.mark.parametrize(
+    ("dependency", "module_body", "nested_body", "missing", "accepted"),
+    [
+        ("checks::check-sync", "check-sync:", "", False, True),
+        ("checks::check-sync", "[confirm]\ncheck-sync:", "", False, False),
+        ("checks::check-sync", "check-sync: helper\nhelper:", "", False, True),
+        (
+            "checks::check-sync",
+            "check-sync: helper\n[confirm]\nhelper:",
+            "",
+            False,
+            False,
+        ),
+        ("checks::nested::run", "check-sync:", "run:", False, True),
+        ("checks::check-sync", "check-sync: nested::run", "run:", False, True),
+        (
+            "checks::check-sync",
+            "check-sync: nested::run",
+            "[confirm]\nrun:",
+            False,
+            False,
+        ),
+        ("checks::check-sync", "check-sync:", "", True, False),
+    ],
+    ids=[
+        "module",
+        "module-confirm",
+        "module-local",
+        "module-local-confirm",
+        "nested-from-root",
+        "nested-from-module",
+        "nested-confirm",
+        "unresolvable",
+    ],
+)
+def test_just_probe_walks_module_dependencies(
+    tmp_path, monkeypatch, dependency, module_body, nested_body, missing, accepted
+):
+    # The root also defines a [confirm] ``helper``: a module-local ``helper``
+    # dependency must resolve inside the module, not to the root recipe.
+    (tmp_path / "justfile").write_text(
+        f"mod checks\nci: {dependency}\ntest: {dependency}\n[confirm]\nhelper:\n"
+    )
+    checks = tmp_path / "checks"
+    checks.mkdir()
+    (checks / "mod.just").write_text(
+        ("mod nested\n" if nested_body else "") + module_body + "\n"
+    )
+    if nested_body:
+        nested = checks / "nested"
+        nested.mkdir()
+        (nested / "mod.just").write_text(nested_body + "\n")
+
+    if missing:
+        completed = subprocess.run(
+            ["just", "--dump", "--dump-format", "json"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        dump = json.loads(completed.stdout)
+        del dump["modules"]["checks"]["recipes"]["check-sync"]
+        completed.stdout = json.dumps(dump)
+        monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: completed)
+
+    assert detect_ci_entrypoint(tmp_path) == (("just", "just ci") if accepted else None)
+    assert conductor_mod._repo_default_test_cmd(tmp_path) == (
+        "just test" if accepted else None
+    )
+
+
+def test_conduct_consumers_share_repo_root_probes(tmp_path):
+    import ci_parity
+    import repo_probes
+
+    (tmp_path / "justfile").write_text("ci:\n")
+    (tmp_path / "Makefile").write_text("ci:\n")
+    (tmp_path / "package.json").write_text('{"scripts": {"ci": "true"}}')
+    for name in (
+        "justfile_has_recipe",
+        "makefile_has_target",
+        "package_json_has_script",
+    ):
+        probe = getattr(repo_probes, name)
+        assert getattr(ci_parity, name) is getattr(conductor_mod, name) is probe
+        assert probe(tmp_path, "ci")
+        assert not probe(tmp_path, "missing")
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
+def test_ci_entrypoint_falls_back_when_just_is_unavailable(tmp_path, monkeypatch):
+    make = shutil.which("make")
+    (tmp_path / "make").symlink_to(make)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "justfile").write_text("ci:\n  true\n")
+    _seed_makefile(tmp_path)
+    assert detect_ci_entrypoint(tmp_path) == ("make", "make ci")
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +784,14 @@ def test_ci_parity_fail_sets_ci_failed_and_handback(repo, lock_counter):
     assert result.status == "ci_failed"
     assert "3 tests failed" in (result.state.get("blocker") or "")
     assert result.state["ci_parity_result"]["status"] == "failed"
+    assert shlex.split(result.next_command.removeprefix("Run: ")) == [
+        "/conduct",
+        "--resume",
+        str(plan),
+        "--autonomous",
+        "--ci-cmd",
+        "echo ci",
+    ]
 
 
 def test_ci_parity_failed_state_can_resume_and_rerun_gate(repo, lock_counter):
@@ -1059,7 +1564,7 @@ def test_ci_parity_missing_result_file_at_resume_counter_increments(repo):
     written_at = time.time()
     _seed_awaiting_state(repo, plan, written_at)
 
-    def resume_once():
+    def resume_once(**options):
         return conduct(
             ConductOptions(
                 plan_path=plan,
@@ -1068,6 +1573,7 @@ def test_ci_parity_missing_result_file_at_resume_counter_increments(repo):
                 test_runner=StubTestRunner(),
                 ci_cmd="echo ci",
                 resume=True,
+                **options,
             )
         )
 
@@ -1076,9 +1582,19 @@ def test_ci_parity_missing_result_file_at_resume_counter_increments(repo):
     assert r1.state["ci_parity_missing_resume_count"] == 1
     r2 = resume_once()
     assert r2.state["ci_parity_missing_resume_count"] == 2
-    r3 = resume_once()
+    r3 = resume_once(autonomous=True, no_tests=True)
     assert r3.status == "blocked"
     assert "3 resume attempts" in (r3.state.get("blocker") or "")
+    assert shlex.split(r3.next_command.removeprefix("Run: ")) == [
+        "/conduct",
+        "--resume",
+        str(plan),
+        "--autonomous",
+        "--no-tests",
+        "--skip-ci-parity",
+        "--ci-cmd",
+        "echo ci",
+    ]
 
 
 def test_ci_parity_resume_during_awaiting_without_result_file(repo):

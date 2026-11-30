@@ -36,6 +36,7 @@ parity-tests:
     bash tests/parity/test-no-manual-apply-fallback.sh
     bash tests/parity/test-anchor-path-with-spaces.sh
     bash tests/parity/test-conduct-marker-parity.sh
+    bash tests/parity/test-conduct-repo-probes-parity.sh
     bash tests/parity/test-prose-rule-claude.sh
     bash tests/parity/test-prose-rule-codex.sh
     bash tests/parity/test-show-me-triggers-claude.sh
@@ -47,6 +48,11 @@ parity-tests:
     bash tests/parity/test-ai-writing-signs-contract.sh
     bash tests/parity/test-marker-parity.sh
     bash tests/parity/test-spawn-tiers.sh
+    bash tests/parity/test-fanout-no-push.sh
+    bash tests/parity/test-fanout-branch-guard.sh
+    bash tests/parity/test-fanout-record-parity.sh
+    bash tests/parity/test-conduct-skip-prose.sh
+    bash tests/parity/test-no-ungated-push.sh
     bash tests/parity/test-managed-skills-parity.sh
     bash tests/parity/test-prompt-parity-extended.sh
     bash tests/parity/test-state-dir-registration.sh
@@ -195,14 +201,16 @@ check-decisions:
 # Every linter: Python (ruff) and shell (shellcheck + shfmt + temp-path guard).
 lint: lint-python lint-scripts
 
-# conduct + plan-view pytest suites, one invocation per skill per mirror: every
-# tests/ dir ships its own conftest.py under the same module name, so a
-# combined run collides (ImportPathMismatchError).
+# conduct + plan-view + fan-out pytest suites, one invocation per skill per
+# mirror: every tests/ dir ships its own conftest.py or test module under the
+# same module name, so a combined run collides (ImportPathMismatchError).
 pytest-tests:
     uv run --with pytest pytest plugins/skein/skills/conduct -q
     uv run --with pytest pytest plugins/skein/skills/plan-view -q
+    uv run --with pytest pytest plugins/skein/skills/fan-out -q
     uv run --with pytest pytest plugins/skein-codex/skills/conduct -q
     uv run --with pytest pytest plugins/skein-codex/skills/plan-view -q
+    uv run --with pytest pytest plugins/skein-codex/skills/fan-out -q
 
 # Pi mirror suites (tests/pi): extension/package guards and the Pi release
 # skill's prose pins, which carry the valid-body predicate inline.

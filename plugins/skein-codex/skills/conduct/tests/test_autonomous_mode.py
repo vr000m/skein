@@ -14,6 +14,7 @@ import pytest
 from conduct.conductor import ConductOptions, SpawnRequest, conduct
 from conduct.marker import write_marker
 from conduct.runner import TestResult as _TestResult
+from conduct.tests._scaffold import StubTestRunner
 
 
 def _git(args: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
@@ -146,18 +147,6 @@ def _wire_normal_phase(spawner: StubSpawner, label: str) -> None:
 
     spawner.script("implementer", label, 0, impl)
     spawner.script("test-writer", label, 0, lambda req, r: _test_report(label))
-
-
-@dataclass
-class StubTestRunner:
-    queue: list[_TestResult] = field(default_factory=list)
-    calls: list[tuple[str, float]] = field(default_factory=list)
-
-    def __call__(self, cmd: str, timeout: float) -> _TestResult:
-        self.calls.append((cmd, timeout))
-        if not self.queue:
-            raise AssertionError(f"test runner exhausted (cmd={cmd!r})")
-        return self.queue.pop(0)
 
 
 def _passing() -> _TestResult:

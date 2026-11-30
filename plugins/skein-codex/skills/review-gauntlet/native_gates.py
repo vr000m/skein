@@ -258,11 +258,11 @@ def validate(value, schema):
     elif kind == "array":
         for item in value:
             validate(item, schema["items"])
-    elif kind in ("integer", "number"):
-        if value < schema.get("minimum", float("-inf")) or value > schema.get(
-            "maximum", float("inf")
-        ):
-            raise GateError("Output violates numeric schema bounds")
+    elif kind in ("integer", "number") and (
+        value < schema.get("minimum", float("-inf"))
+        or value > schema.get("maximum", float("inf"))
+    ):
+        raise GateError("Output violates numeric schema bounds")
 
 
 def strict_json(text):

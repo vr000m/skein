@@ -11,7 +11,7 @@ Here we factor the loop into a function with three injectable seams:
   request describing what role to spawn and the rendered prompt context;
   returns the raw text the subagent would have printed (must end in a fenced
   ```json block per the schema in implementer-prompt.md / test-writer-prompt.md).
-- ``test_runner_fn(cmd, timeout) -> TestResult`` — defaults to ``runner.run_tests``;
+- ``test_runner_fn(cmd, timeout, cwd) -> TestResult`` — defaults to ``runner.run_tests``;
   tests can inject scripted results without spawning subprocesses.
 - ``lint_check_fn() -> Optional[str]`` — defaults to no-op; tests inject a stub
   that returns a diagnostic string when a pre-existing lint failure is seeded.
@@ -26,14 +26,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 from ci_parity import detect_ci_entrypoint
 from fileutil import (
@@ -48,6 +50,11 @@ from lock import StateLock
 from marker import compute_plan_hash, marker_is_stale, read_marker, write_marker
 from parser import Phase, files_overlap, parse_phases
 from progress import compute_staged_diff_stat, iteration_signature
+from repo_probes import (
+    justfile_has_recipe,
+    makefile_has_target,
+    package_json_has_script,
+)
 from runner import TestResult, run_tests
 from schema import SchemaError, parse_report
 
@@ -89,7 +96,6 @@ _V1_KNOWN_FIELDS = frozenset(
         "iteration_count",
         "status",
         "blocker",
-        "warnings_for_next_handback",
         "_internal",
         # Tolerated extras introduced in Phase 1 (still schema_version=1):
         "stall_signatures",
@@ -173,10 +179,11 @@ class CIParitySpawnRequest:
 
 
 SpawnFn = Callable[[SpawnRequest], str]
-TestRunnerFn = Callable[[str, float], TestResult]
+TestRunnerFn = Callable[[str, float, Path], TestResult]
 LintCheckFn = Callable[[], str | None]
 HandbackFn = Callable[[dict], None]
 CIParitySpawnFn = Callable[[CIParitySpawnRequest], str]
+TestsStatus = Literal["passed", "skipped"]
 
 
 @dataclass
@@ -233,6 +240,10 @@ class ConductOptions:
     ci_cmd: str | None = None
     skip_ci_parity: bool = False
     ci_parity_spawn: CIParitySpawnFn | None = None
+    # ``--no-tests``: allow a phase to proceed when no test command resolves
+    # (SKILL.md Step 2b). A resolved command still runs. Per invocation only;
+    # never persisted, so each ``--resume`` must pass it again.
+    no_tests: bool = False
 
 
 @dataclass
@@ -958,12 +969,11 @@ def _consume_ci_parity_result(
     summary_text = ci_parity_report.get("summary") or "ci-parity failed"
     state["last_summary"] = f"ci-parity: {summary_text}"
     _persist_state(opts, state)
-    next_cmd = f"Run: /conduct --resume {opts.plan_path}"
     result = ConductResult(
         status="ci_failed",
         state=state,
         summary=blocker,
-        next_command=next_cmd,
+        next_command=f"Run: {_resume_command(opts)}",
         diagnostic=(ci_parity_report.get("last_2000_bytes_of_output") or "")[-2000:],
     )
     if opts.on_handback:
@@ -1035,8 +1045,9 @@ def _phase_prefix_mismatch_result(
         diagnostic=(
             f"{detail}\n"
             "A reviewed structural edit changed phases that were already marked "
-            "complete. Run /conduct --abort-run and restart, or restore the "
-            "completed phase prefix before resuming."
+            "complete. Abort and restart, or restore the "
+            "completed phase prefix before resuming.\n"
+            f"Run: {_conduct_command(opts.plan_path, '--abort-run')}"
         ),
     )
 
@@ -1366,12 +1377,11 @@ def _preflight_ci_parity_resume(
         )
         state["blocker"] = blocker
         _persist_state(opts, state)
-        next_cmd = f"Run: /conduct --resume --skip-ci-parity {opts.plan_path}"
         result = ConductResult(
             status="blocked",
             state=state,
             summary=blocker,
-            next_command=next_cmd,
+            next_command=f"Run: {_resume_command(replace(opts, skip_ci_parity=True))}",
         )
         if opts.on_handback:
             opts.on_handback(state)
@@ -1400,10 +1410,10 @@ def _spawn_strategy(phase: Phase) -> tuple[str, str]:
     return "parallel", "disjoint paths"
 
 
-def _resolve_test_cmd(opts: ConductOptions, phase: Phase) -> str | None:
+def _resolve_test_cmd(opts: ConductOptions, phase: Phase | None = None) -> str | None:
     if opts.test_cmd_override:
         return opts.test_cmd_override
-    if phase.test_command:
+    if phase is not None and phase.test_command:
         return phase.test_command
     return _repo_default_test_cmd(opts.repo_root)
 
@@ -1426,27 +1436,11 @@ def detect_lint_command(repo_root: Path) -> list[str] | None:
     if pcc.exists() and shutil.which("pre-commit"):
         return ["pre-commit", "run", "--all-files"]
 
-    makefile = repo_root / "Makefile"
-    if makefile.exists() and shutil.which("make"):
-        try:
-            text = makefile.read_text()
-        except OSError:
-            text = ""
-        for line in text.splitlines():
-            # Column-zero check only — matches the `_makefile_has_ci` convention
-            # so `lint:` tokens inside recipe bodies or define/endef blocks are
-            # not mistaken for a real target.
-            if line.startswith(("lint:", "lint :")):
-                return ["make", "lint"]
+    if shutil.which("make") and makefile_has_target(repo_root, "lint"):
+        return ["make", "lint"]
 
-    pkg = repo_root / "package.json"
-    if pkg.exists() and shutil.which("npm"):
-        try:
-            text = pkg.read_text()
-        except OSError:
-            text = ""
-        if '"scripts"' in text and '"lint"' in text:
-            return ["npm", "run", "lint"]
+    if shutil.which("npm") and package_json_has_script(repo_root, "lint"):
+        return ["npm", "run", "lint"]
 
     if shutil.which("ruff") and (
         (repo_root / "pyproject.toml").exists() or any(repo_root.glob("*.py"))
@@ -1477,25 +1471,20 @@ def default_lint_check(repo_root: Path) -> str | None:
 
 
 def _repo_default_test_cmd(repo_root: Path) -> str | None:
-    """SKILL.md Step 5 fallback chain step 3.
+    """Detect the repository default from SKILL.md Step 2b.
 
     Probes in this order:
       1. ``package.json`` with a ``scripts.test`` entry → ``npm test``.
       2. ``pyproject.toml`` with ``[tool.pytest.ini_options]`` → ``uvx pytest``.
-      3. ``Makefile`` with a ``test:`` target → ``make test``.
+      3. ``Makefile`` with a ``test:`` rule (not an assignment) → ``make test``.
+      4. ``justfile`` or ``Justfile`` with a callable ``test`` recipe and ``just``
+         available to run it and its dependencies → ``just test`` from the repository root.
 
-    Returns ``None`` if none match; the caller treats that as skip-with-warning.
-    Detection is intentionally string-level (no toml/json parse) so the function
-    has zero stdlib-only dependencies and stays safe on partially-valid files.
+    Returns ``None`` if none match; the caller hands back before spawning
+    unless ``--no-tests`` is set.
     """
-    pkg = repo_root / "package.json"
-    if pkg.exists():
-        try:
-            text = pkg.read_text()
-        except OSError:
-            text = ""
-        if '"scripts"' in text and '"test"' in text:
-            return "npm test"
+    if package_json_has_script(repo_root, "test"):
+        return "npm test"
 
     pyproject = repo_root / "pyproject.toml"
     if pyproject.exists():
@@ -1506,16 +1495,11 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
         if "[tool.pytest.ini_options]" in text:
             return "uvx pytest"
 
-    makefile = repo_root / "Makefile"
-    if makefile.exists():
-        try:
-            text = makefile.read_text()
-        except OSError:
-            text = ""
-        for line in text.splitlines():
-            # Column-zero only; see `detect_lint_command` for the rationale.
-            if line.startswith(("test:", "test :")):
-                return "make test"
+    if makefile_has_target(repo_root, "test"):
+        return "make test"
+
+    if justfile_has_recipe(repo_root, "test"):
+        return "just test"
     return None
 
 
@@ -1536,10 +1520,82 @@ def _phase_baseline(state: dict) -> str:
     return state["base_sha"]
 
 
+def _run_validation_if_present(
+    opts: ConductOptions, state: dict, phase: Phase, warnings: list[str]
+) -> ConductResult | None:
+    """Step 5b: optional Validation cmd.
+
+    Runs after tests pass or are skipped under ``--no-tests``, before the
+    boundary commit. Failure = handback, NOT fix-loop — validation typically
+    exercises live-data behaviour an implementer cannot auto-repair
+    (reprocess a transcript, hit a staging API, etc.).
+    """
+    if not phase.validation_command:
+        return None
+    vresult = opts.test_runner(
+        phase.validation_command, opts.test_timeout, opts.repo_root
+    )
+    if vresult.returncode != 0 or vresult.timed_out:
+        state["status"] = "awaiting_user"
+        state["blocker"] = f"Phase {phase.label} validation failed"
+        _persist_state(opts, state)
+        return ConductResult(
+            status="awaiting_user",
+            state=state,
+            summary=state["blocker"],
+            next_command=f"Run: {_resume_command(opts)}",
+            diagnostic=vresult.output[-2000:],
+        )
+    warnings.append("validation passed")
+    return None
+
+
+def _resume_command(opts: ConductOptions) -> str:
+    return _conduct_command(opts.plan_path, "--resume", resume_options=opts)
+
+
+def _conduct_command(
+    plan_path: str | Path,
+    action: Literal["--resume", "--abort-run"] | None = None,
+    *,
+    resume_options: ConductOptions | None = None,
+) -> str:
+    args = ["/conduct", *([action] if action else []), str(plan_path)]
+    if action != "--resume" or resume_options is None:
+        return shlex.join(args)
+    opts = resume_options
+    for flag, enabled in (
+        ("--autonomous", opts.autonomous),
+        ("--no-tests", opts.no_tests),
+        ("--no-progress-detection", opts.no_progress_detection),
+        ("--run-ci-parity", opts.run_ci_parity),
+        ("--skip-ci-parity", opts.skip_ci_parity),
+    ):
+        if enabled:
+            args.append(flag)
+    for flag, value, default in (
+        ("--test-cmd", opts.test_cmd_override or None, None),
+        ("--test-timeout", opts.test_timeout, ConductOptions.test_timeout),
+        ("--max-iterations", opts.max_iterations, ConductOptions.max_iterations),
+        (
+            "--max-iterations-ceiling",
+            opts.max_iterations_ceiling,
+            ConductOptions.max_iterations_ceiling,
+        ),
+        ("--stall-threshold", opts.stall_threshold, ConductOptions.stall_threshold),
+        ("--max-phases", opts.max_phases, None),
+        ("--ci-cmd", opts.ci_cmd, None),
+    ):
+        if value != default:
+            args.extend((flag, str(value)))
+    return shlex.join(args)
+
+
 def _run_phase(
     opts: ConductOptions,
     state: dict,
     phase: Phase,
+    command_advisory: str | None = None,
     autonomous: bool = False,
 ) -> ConductResult:
     # Phase-start reset is guarded on entering a NEW phase (different title
@@ -1555,11 +1611,37 @@ def _run_phase(
     # phases so external readers see a live counter that matches SKILL.md's
     # documented schema.
     state["phase_index"] = len(state.get("completed_phases") or [])
+    # SKILL.md Step 2b: resolve the test command once, before any worker
+    # spawns. The hook-retry path reuses this value (carried on
+    # ``_CommitHookFailure``); nothing is persisted, so every --resume
+    # re-resolves. No command and no --no-tests → hand back now, so no
+    # worker output is left staged and --resume spawns each worker once.
+    test_cmd = _resolve_test_cmd(opts, phase)
+    if test_cmd is None and not opts.no_tests:
+        resume = _resume_command(opts)
+        blocker = (
+            f"Phase {phase.label} has no test command. Choose one way to resume:\n"
+            f"- Pass --test-cmd: {resume} --test-cmd '<cmd>'\n"
+            f"- Add a **Test command:** slot, then resume: {resume}\n"
+            f"- Explicitly skip tests: {resume} --no-tests"
+        )
+        summary = f"{command_advisory}\n{blocker}" if command_advisory else blocker
+        state["status"] = "awaiting_user"
+        state["blocker"] = blocker
+        state["last_summary"] = summary
+        _persist_state(opts, state)
+        return ConductResult(
+            status="awaiting_user",
+            state=state,
+            summary=summary,
+            next_command=f"Run: {resume}",
+        )
+    tests_status: TestsStatus = "skipped" if test_cmd is None else "passed"
+    state["blocker"] = None
     _persist_state(opts, state)
 
     strategy, strategy_reason = _spawn_strategy(phase)
     base_sha = _phase_baseline(state)
-    test_cmd = _resolve_test_cmd(opts, phase)
 
     iteration = 0
     prior_diff = ""
@@ -1629,13 +1711,26 @@ def _run_phase(
                 diagnostic=str(exc),
             )
 
-        # Resolve test command. If absent and no override → skip-with-warning,
-        # go straight to commit. Drain any preflight-level warnings queued in
-        # state so the user sees them on the first handback only.
-        warnings: list[str] = list(state.pop("warnings_for_next_handback", []))
-        if test_cmd is None:
-            warnings.append("no test command; skipped tests")
-            commit_outcome = _commit_phase(opts, state, phase, base_sha, warnings)
+        # Step 5: run tests (or skip them under --no-tests when no command
+        # resolved at phase start).
+        result = (
+            opts.test_runner(test_cmd, opts.test_timeout, opts.repo_root)
+            if test_cmd is not None
+            else None
+        )
+        if result is None or (result.returncode == 0 and not result.timed_out):
+            warnings: list[str] = []
+            validation_result = _run_validation_if_present(opts, state, phase, warnings)
+            if validation_result is not None:
+                return validation_result
+            try:
+                commit_outcome = _commit_phase(
+                    opts, state, phase, base_sha, tests_status, warnings
+                )
+            except _CommitHookFailure as exc:
+                exc.test_cmd = test_cmd
+                exc.tests_status = tests_status
+                raise
             if commit_outcome.status != "running":
                 return commit_outcome
             if autonomous:
@@ -1648,43 +1743,7 @@ def _run_phase(
                 opts,
                 state,
                 phase,
-                "skipped",
-                iteration,
-                strategy,
-                strategy_reason,
-                warnings,
-            )
-
-        # Step 5: run tests.
-        result = opts.test_runner(test_cmd, opts.test_timeout)
-        if result.returncode == 0 and not result.timed_out:
-            # Step 5b: optional Validation cmd. Runs after tests pass, before
-            # the boundary commit. Failure = handback, NOT fix-loop — validation
-            # typically exercises live-data behaviour an implementer cannot
-            # auto-repair (reprocess a transcript, hit a staging API, etc.).
-            if phase.validation_command:
-                vresult = opts.test_runner(phase.validation_command, opts.test_timeout)
-                if vresult.returncode != 0 or vresult.timed_out:
-                    state["status"] = "awaiting_user"
-                    state["blocker"] = f"Phase {phase.label} validation failed"
-                    _persist_state(opts, state)
-                    return ConductResult(
-                        status="awaiting_user",
-                        state=state,
-                        summary=state["blocker"],
-                        diagnostic=vresult.output[-2000:],
-                    )
-                warnings.append("validation passed")
-            commit_outcome = _commit_phase(opts, state, phase, base_sha, warnings)
-            if commit_outcome.status != "running":
-                return commit_outcome
-            if autonomous:
-                return commit_outcome
-            return _handback(
-                opts,
-                state,
-                phase,
-                "passed",
+                tests_status,
                 iteration,
                 strategy,
                 strategy_reason,
@@ -1722,9 +1781,13 @@ def _commit_phase(
     state: dict,
     phase: Phase,
     base_sha: str,
+    tests_status: TestsStatus,
     warnings: list[str],
 ) -> ConductResult:
     """Step 8: rogue-commit detection + boundary commit.
+
+    ``tests_status`` (``passed`` | ``skipped``) drives the ``tests`` field of
+    the completed-phase entry and the ``Tests:`` trailer (skipped only).
 
     Returns ConductResult with status='running' on success (caller continues to
     handback), or a terminal status on rogue/hook failure.
@@ -1744,7 +1807,7 @@ def _commit_phase(
             # `_phase_baseline`'s skip-None rule.
             "commit_sha": None,
             "rogue_commit_sha": head_now,
-            "tests": "passed-but-rogue",
+            "tests": f"{tests_status}-but-rogue",
             "iterations": state["iteration_count"],
         }
         state.setdefault("completed_phases", []).append(completed)
@@ -1756,9 +1819,8 @@ def _commit_phase(
             diagnostic=f"subagent committed {head_now}; conductor refused to stack a second commit",
         )
 
-    # If nothing is staged (skip-tests on a no-op phase), still boundary-commit
-    # with --allow-empty? SKILL.md doesn't say; we choose to skip the commit
-    # cleanly when there's nothing to commit and warn instead.
+    # Step 8 no-op branch: nothing staged → skip the commit (no
+    # --allow-empty) and record the unchanged HEAD.
     if not _staged_diff(opts.repo_root):
         warnings.append("no staged changes; skipping commit")
         completed = {
@@ -1768,7 +1830,7 @@ def _commit_phase(
             # HEAD is unchanged; record it so the next phase's baseline
             # falls back to the correct SHA rather than None.
             "commit_sha": head_now,
-            "tests": "passed",
+            "tests": tests_status,
             "iterations": state["iteration_count"],
             "no_op": True,
         }
@@ -1776,13 +1838,18 @@ def _commit_phase(
         state.pop("resume_base_sha", None)
         return ConductResult(status="running", state=state, summary="")
 
-    # Step 8.3 boundary commit. The Conducted-By trailer is appended to the
+    # Step 8 item 3 boundary commit. The trailer paragraph is appended to the
     # message body (blank-line-separated) so downstream tooling can identify
     # which conductor runtime (claude vs codex) produced the commit. We embed
-    # the trailer directly in the message text rather than using ``git
-    # commit --trailer`` because older git versions lack that flag.
+    # the trailers directly in the message text rather than using ``git
+    # commit --trailer`` because older git versions lack that flag. Under
+    # --no-tests the ``Tests:`` trailer sits in the same paragraph, before
+    # ``Conducted-By``, which stays the last line.
     commit_subject = f"conduct: phase {phase.label} — {phase.title}"
-    commit_msg = f"{commit_subject}\n\nConducted-By: claude"
+    trailers = "Conducted-By: claude"
+    if tests_status == "skipped":
+        trailers = f"Tests: skipped (no test command)\n{trailers}"
+    commit_msg = f"{commit_subject}\n\n{trailers}"
     proc = _git(["commit", "-m", commit_msg], opts.repo_root, check=False)
 
     # Formatter-hook retry: if a pre-commit hook modified tracked files in
@@ -1830,7 +1897,7 @@ def _commit_phase(
         "label": phase.label,
         "title": phase.title,
         "commit_sha": _head_sha(opts.repo_root),
-        "tests": "passed",
+        "tests": tests_status,
         "iterations": state["iteration_count"],
     }
     state.setdefault("completed_phases", []).append(completed)
@@ -1844,6 +1911,11 @@ def _commit_phase(
 
 
 class _CommitHookFailure(Exception):
+    # Set by ``_run_phase`` before re-raising so the retry path reuses the
+    # phase-start resolution instead of resolving again (SKILL.md Step 2b).
+    test_cmd: str | None
+    tests_status: TestsStatus
+
     def __init__(self, output: str) -> None:
         self.output = output
 
@@ -1868,12 +1940,11 @@ def _handback(
     state["status"] = "awaiting_user"
     state["last_summary"] = summary
     _persist_state(opts, state)
-    next_cmd = f"Run: /conduct --resume {opts.plan_path}"
     result = ConductResult(
         status="awaiting_user",
         state=state,
         summary=summary,
-        next_command=next_cmd,
+        next_command=f"Run: {_resume_command(opts)}",
     )
     if opts.on_handback:
         opts.on_handback(state)
@@ -1955,24 +2026,23 @@ def conduct(opts: ConductOptions) -> ConductResult:
         ):
             return _dispatch_ci_parity_if_eligible(opts, state, len(phases))
 
-        # Plan-slot coverage warning (emitted at most once per run). If no
-        # unfinished phase declares any of Impl files: / Test files: /
-        # Test command: / Validation cmd:, the conductor will fall through to
-        # degraded mode (sequential spawn + test fallback) for every phase.
-        # That's a valid choice but often an oversight in the plan template.
-        internal = state.setdefault("_internal", {})
-        if (
-            phases
-            and not any(p.has_any_slot() for p in phases)
-            and not internal.get("slot_warning_shown")
-        ):
-            internal["slot_warning_shown"] = True
-            state.setdefault("warnings_for_next_handback", []).append(
-                "no phase declares Impl files: / Test files: / Test command: / "
-                "Validation cmd: slots — running in degraded mode. "
-                "Fill these per-phase in the plan (see /dev-plan) to enable "
-                "parallel spawn and real test runs."
-            )
+        # Entry-time advisory: list every unfinished phase with no resolvable
+        # test command, so an autonomous run learns about a later commandless
+        # phase before spawning any worker. It is also folded into the
+        # no-command handback summary (SKILL.md Step 2b).
+        command_advisory = None
+        if not opts.no_tests:
+            missing_slots = [
+                f"{p.label} ({p.title})"
+                for p in phases[len(state.get("completed_phases", [])) :]
+                if not p.test_command
+            ]
+            if missing_slots and _resolve_test_cmd(opts) is None:
+                command_advisory = (
+                    "Unfinished phases with no test command: "
+                    + ", ".join(missing_slots)
+                )
+                print(command_advisory, file=sys.stderr)
 
         # Resolve max_phases inline at entry: parsed phase count is not known
         # in ``ConductOptions.__post_init__``. ``None`` → ``len(phases) + 1``
@@ -2007,10 +2077,22 @@ def conduct(opts: ConductOptions) -> ConductResult:
                 break
             phase = phases[completed_count]
             try:
-                result = _run_phase(opts, state, phase, autonomous=opts.autonomous)
+                result = _run_phase(
+                    opts,
+                    state,
+                    phase,
+                    command_advisory=command_advisory,
+                    autonomous=opts.autonomous,
+                )
             except _CommitHookFailure as hook_fail:
                 result = _retry_after_hook_failure(
-                    opts, state, phase, hook_fail.output, autonomous=opts.autonomous
+                    opts,
+                    state,
+                    phase,
+                    hook_fail.output,
+                    test_cmd=hook_fail.test_cmd,
+                    tests_status=hook_fail.tests_status,
+                    autonomous=opts.autonomous,
                 )
             # Hard-stop or handback: return immediately.
             if result.status != "running":
@@ -2028,7 +2110,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
                     opts,
                     state,
                     phase,
-                    "passed",
+                    state["completed_phases"][-1]["tests"],
                     state.get("iteration_count", 0),
                     "sequential",
                     "legacy-loop-fallback",
@@ -2054,12 +2136,17 @@ def _retry_after_hook_failure(
     state: dict,
     phase: Phase,
     hook_output: str,
+    *,
+    test_cmd: str | None,
+    tests_status: TestsStatus,
     autonomous: bool = False,
 ) -> ConductResult:
     """Respawn implementer with hook output as test_failures, then re-enter.
 
-    SKILL.md Step 8.3: pre-commit hook failure routes back into Step 6 as a
+    SKILL.md Step 8: pre-commit hook failure routes back into Step 6 as a
     fix-loop iteration. iteration_count was already incremented before raising.
+    ``test_cmd`` and ``tests_status`` are the phase-start resolution carried
+    on ``_CommitHookFailure``; this path never resolves again.
     """
     base_sha = _phase_baseline(state)
     iteration = state["iteration_count"]
@@ -2096,10 +2183,8 @@ def _retry_after_hook_failure(
         else:
             respawn_role = "implementer"
 
-        # Tests
-        test_cmd = _resolve_test_cmd(opts, phase)
         if test_cmd is not None:
-            result = opts.test_runner(test_cmd, opts.test_timeout)
+            result = opts.test_runner(test_cmd, opts.test_timeout, opts.repo_root)
             if result.returncode != 0 or result.timed_out:
                 failing_tests = _extract_failing_tests_from_output(result.output)
                 signature = iteration_signature(
@@ -2117,10 +2202,13 @@ def _retry_after_hook_failure(
                 continue
 
         warnings: list[str] = []
-        if test_cmd is None:
-            warnings.append("no test command; skipped tests")
+        validation_result = _run_validation_if_present(opts, state, phase, warnings)
+        if validation_result is not None:
+            return validation_result
         try:
-            commit_outcome = _commit_phase(opts, state, phase, base_sha, warnings)
+            commit_outcome = _commit_phase(
+                opts, state, phase, base_sha, tests_status, warnings
+            )
         except _CommitHookFailure as exc:
             prior_diff = _staged_diff(opts.repo_root)
             _reset_index(opts.repo_root)
@@ -2135,7 +2223,7 @@ def _retry_after_hook_failure(
             opts,
             state,
             phase,
-            "passed",
+            tests_status,
             iteration,
             "sequential",
             "post-hook-fix",

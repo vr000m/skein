@@ -95,6 +95,7 @@ AGENTS_RULES=(
 	"requires a secrets check before committing|secrets before committing|private keys"
 	"requires ruff format as well as ruff check before pushing|ruff format. AND .ruff check"
 	"requires a backgrounded just ci before opening or updating a PR|just ci. before opening or updating a PR"
+	"requires pushing only at a gate|push only at a gate"
 )
 if [[ ! -f "$AGENTS_MD" ]]; then
 	fail "repo file missing: $AGENTS_MD"

@@ -160,12 +160,9 @@ ALL checks must pass with zero errors. If anything fails, go back to Phase 4.
 
 ## When Done
 
-1. Push your branch:
-   ```
-   git push -u origin "$(git branch --show-current)"
-   ```
+Do NOT run `git push`; commit on your branch only. The conductor decides whether anything is pushed.
 
-2. Write a summary file at the root of your worktree as `.fan-out-result.md`:
+1. Write a summary file at the root of your worktree as `.fan-out-result.md`:
 
    ```markdown
    # Fan-Out Result
@@ -209,5 +206,5 @@ ALL checks must pass with zero errors. If anything fails, go back to Phase 4.
    - [or "None"]
    ```
 
-3. Exit when done. Do not loop or wait for further instructions.
+2. Exit when done. Do not loop or wait for further instructions.
 ```
