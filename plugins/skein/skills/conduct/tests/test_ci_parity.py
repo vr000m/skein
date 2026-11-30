@@ -353,16 +353,31 @@ def test_make_probe_needs_status_terminal_marker_and_database(
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
 @pytest.mark.parametrize(
-    ("directive", "expected"), [("-include", True), ("include", False)]
+    ("directive", "rule", "expected"),
+    [
+        ("include", "missing.mk: ; +touch missing.mk", True),
+        ("include", "", False),
+        ("-include", "missing.mk: ; +touch missing.mk", True),
+        ("-include", "", True),
+        ("include", "$(error broken)", False),
+    ],
 )
-def test_make_probe_does_not_remake_includes(tmp_path, directive, expected):
+def test_make_probe_does_not_remake_includes(tmp_path, directive, rule, expected):
     from repo_probes import makefile_has_target
 
     (tmp_path / "Makefile").write_text(
-        f"{directive} missing.mk\nmissing.mk: ; +touch missing.mk\ntest:\n"
+        f"{directive} missing.mk\n{rule}\ntest lint ci: ; @touch suite-ran\n"
     )
-    assert makefile_has_target(tmp_path, "test") is expected
+    for target in ("test", "lint", "ci"):
+        assert makefile_has_target(tmp_path, target) is expected
     assert not (tmp_path / "missing.mk").exists()
+    assert not (tmp_path / "suite-ran").exists()
+
+    result = subprocess.run(
+        ["make", "test"], cwd=tmp_path, capture_output=True, check=False
+    )
+    assert (result.returncode == 0) is expected
+    assert (tmp_path / "suite-ran").exists() is expected
 
 
 def test_make_probe_fails_closed_without_make_or_on_timeout(tmp_path, monkeypatch):

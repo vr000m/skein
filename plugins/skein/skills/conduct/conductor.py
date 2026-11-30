@@ -1478,7 +1478,7 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
       2. ``pyproject.toml`` with ``[tool.pytest.ini_options]`` → ``uvx pytest``.
       3. ``Makefile`` with a ``test:`` rule (not an assignment) → ``make test``.
       4. ``justfile`` or ``Justfile`` with a callable ``test`` recipe and ``just``
-         on PATH → ``just test`` from the repository root.
+         available to run it and its dependencies → ``just test`` from the repository root.
 
     Returns ``None`` if none match; the caller hands back before spawning
     unless ``--no-tests`` is set.

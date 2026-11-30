@@ -411,12 +411,14 @@ fanout_path_for() {
 	printf '%s/%s-fanout-%s%s' "$(dirname "$1")" "$(basename "$1")" "$2" "$suffix"
 }
 
+fanout_common_dir() {
+	git -C "$1" rev-parse --path-format=absolute --git-common-dir
+}
+
 fanout_records_dir() {
 	local common
-	common="$(git -C "$1" rev-parse --git-common-dir)" || return 1
-	[[ -n "$common" ]] || return 1
-	[[ "$common" == /* ]] || common="$1/$common"
-	[[ ! -L "$common/skein-fanout" ]] || return 1
+	common="$(fanout_common_dir "$1")" || return 1
+	[[ "$common" == /* && ! -L "$common/skein-fanout" ]] || return 1
 	printf '%s/skein-fanout' "$common"
 }
 
@@ -425,16 +427,24 @@ fanout_write_record() {
 }
 
 fanout_primary_root() {
-	local entry
-	IFS= read -r -d '' entry < <(git -C "$1" worktree list --porcelain -z) &&
+	local root="$1" entry common primary admin
+	IFS= read -r -d '' entry < <(git -C "$root" worktree list --porcelain -z) &&
 		[[ "$entry" == 'worktree '/* ]] || return 1
-	printf '%s\n' "${entry#worktree }"
+	primary="${entry#worktree }"
+	common="$(fanout_common_dir "$root")" || return 1
+	if [[ "$primary" -ef "$common" || "$primary" == "$common/"* ]]; then
+		# With no core.worktree, --git-dir can report the caller's cwd.
+		primary="$(git -C "$root" --git-dir="$common" rev-parse --show-toplevel 2>/dev/null)" || return 1
+		admin="$(git -C "$primary" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+		[[ "$admin" -ef "$common" ]] || return 1
+	fi
+	printf '%s\n' "$primary"
 }
 
 # Sets the caller's record_* locals. The fixed line order detects duplicate,
 # missing and extra keys while allowing values to contain '='.
 fanout_read_record() {
-	local file="$1" root="$2" raw key line value primary expected suffix entry path
+	local file="$1" primary="$2" raw key line value expected
 	[[ -f "$file" && ! -L "$file" ]] || return 1
 	# A successful NUL-delimited read means the file has a byte Bash would discard.
 	if IFS= read -r -d '' raw <"$file"; then return 1; fi
@@ -463,34 +473,11 @@ fanout_read_record() {
 		fanout_base_is_valid "$record_base" &&
 		[[ "${file##*/}" == "${record_branch#fanout/}.rec" &&
 			"$record_branch" == "$(fanout_branch_for "$record_base" "$record_slug")" ]] || return 1
-	primary="$(fanout_primary_root "$root")" || return 1
 	expected="$(fanout_path_for "$primary" "$record_slug" "$record_base")" || return 1
-	[[ "$record_worktree" == "$expected" ]] && return 0
-	# Older v=1 writers used the creating checkout's name. Trust Git's
-	# registration if the worker still exists, or the live creator's
-	# derived path if there is no worker directory to read.
-	suffix="${expected##*/}"
-	suffix="${suffix#"${primary##*/}"}"
-	[[ "$record_worktree" == /*"$suffix" && "$record_worktree" != */../* ]] || return 1
-	path=""
-	while IFS= read -r -d '' entry; do
-		case "$entry" in
-		'worktree '*)
-			path="${entry#worktree }"
-			if [[ ! -e "$record_worktree" && ! -L "$record_worktree" &&
-				"$record_worktree" == "$(fanout_path_for "$path" "$record_slug" "$record_base")" ]]; then
-				return 0
-			fi
-			;;
-		"branch refs/heads/$record_branch")
-			[[ "$record_worktree" == "$path" ]] && return 0
-			;;
-		esac
-	done < <(git -C "$root" worktree list --porcelain -z)
-	return 1
+	[[ "$record_worktree" == "$expected" ]]
 }
 
-fanout_main_root() {
+fanout_checkout_root() {
 	local top
 	top="$(git rev-parse --show-toplevel 2>/dev/null)" &&
 		[[ ! -L .git && . -ef "$top" && "$(git rev-parse --is-inside-work-tree)" == true ]] ||
@@ -501,14 +488,15 @@ fanout_main_root() {
 
 cmd_inventory() {
 	[[ $# -eq 0 ]] || fanout_error "inventory takes no arguments"
-	local root records base file tip record_slug record_base record_branch record_worktree record_title
-	root="$(fanout_main_root)" || exit 1
+	local root primary records base file tip record_slug record_base record_branch record_worktree record_title
+	root="$(fanout_checkout_root)" || exit 1
+	primary="$(fanout_primary_root "$root")" || fanout_error "inventory: cannot locate main checkout"
 	base="$(git branch --show-current)" || fanout_error "inventory: cannot read current branch"
 	fanout_base_is_valid "$base" || fanout_error "inventory: check out a base branch"
 	records="$(fanout_records_dir "$root")" || fanout_error "inventory: cannot resolve record directory"
 	for file in "$records"/*.rec; do
 		[[ -e "$file" || -L "$file" ]] || continue
-		if ! fanout_read_record "$file" "$root"; then
+		if ! fanout_read_record "$file" "$primary"; then
 			printf 'Skipped %q (invalid run record)\n' "${file##*/}" >&2
 		elif [[ "$record_base" != "$base" ]]; then
 			printf 'Skipped %s (base %s)\n' "$record_slug" "$record_base" >&2
@@ -530,13 +518,14 @@ fanout_validate_task() {
 	[[ "$expected_tip_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
 		fanout_error "$action: invalid expected tip OID"
 
-	local root records branch tip record_slug record_base
-	root="$(fanout_main_root)" || exit 1
+	local root primary records branch tip record_slug record_base
+	root="$(fanout_checkout_root)" || exit 1
+	primary="$(fanout_primary_root "$root")" || fanout_error "$action: cannot locate main checkout"
 	base="$(git branch --show-current)" || fanout_error "$action: cannot read current branch"
 	fanout_base_is_valid "$base" || fanout_error "$action: check out a base branch"
 	records="$(fanout_records_dir "$root")" || fanout_error "$action: cannot resolve record directory"
 	branch="$(fanout_branch_for "$base" "$slug")" || fanout_error "$action: cannot determine task branch"
-	fanout_read_record "$records/${branch#fanout/}.rec" "$root" ||
+	fanout_read_record "$records/${branch#fanout/}.rec" "$primary" ||
 		fanout_error "$action: missing or invalid run record for $slug on base $base"
 	[[ "$record_base" == "$base" && "$record_slug" == "$slug" ]] ||
 		fanout_error "$action: run record does not match the current base and slug"
@@ -799,7 +788,7 @@ cmd_setup() (
 		exit 1
 	fi
 
-	repo_root="$(cd -P -- "$repo_root" && fanout_main_root)" || fanout_error "setup: use the checkout root"
+	repo_root="$(cd -P -- "$repo_root" && fanout_checkout_root)" || fanout_error "setup: use the checkout root"
 	base_branch="$(git -C "$repo_root" branch --show-current)" || fanout_error "setup: cannot read current branch"
 	fanout_base_is_valid "$base_branch" || fanout_error "setup: refusing base branch: $base_branch"
 	local branch_name worktree_path records primary
@@ -815,6 +804,12 @@ cmd_setup() (
 		fanout_error "setup: unsafe run record: $target"
 	fi
 
+	# The shipped worker path used the launcher's name and no base digest.
+	local registered legacy
+	legacy="$(fanout_path_for "$repo_root" "$slug" main)"
+	registered="$(git -C "$repo_root" branch --list --format='%(worktreepath)' -- "$branch_name")" ||
+		fanout_error "setup: cannot verify existing worker for $branch_name"
+
 	local tmp
 	tmp="$(mktemp "$records/.record.XXXXXX")" || fanout_error "setup: cannot create temporary record"
 	if ! fanout_write_record \
@@ -823,19 +818,9 @@ cmd_setup() (
 		fanout_error "setup: cannot write temporary record"
 	fi
 
-	# A rerun can replace a pre-alignment worker beside its original checkout.
-	local existing_worktree="$worktree_path" legacy registered
-	if [[ ! -d "$existing_worktree" && ! "$repo_root" -ef "$primary" ]]; then
-		legacy="$(fanout_path_for "$repo_root" "$slug" "$base_branch")"
-		if [[ -d "$legacy" ]] &&
-			registered="$(git -C "$repo_root" branch --list --format='%(worktreepath)' -- "$branch_name")" &&
-			[[ "$registered" == "$legacy" ]]; then
-			existing_worktree="$legacy"
-		fi
-	fi
-	if [[ -d "$existing_worktree" ]]; then
-		echo "WARNING: Removing existing worktree at $existing_worktree" >&2
-		git -C "$repo_root" worktree remove "$existing_worktree" --force 2>/dev/null || true
+	if [[ "$registered" == "$worktree_path" || "$registered" == "$legacy" ]]; then
+		echo "WARNING: Removing existing worktree at $registered" >&2
+		git -C "$repo_root" worktree remove "$registered" --force 2>/dev/null || true
 	fi
 
 	# Resolve the base through its full ref so same-named tags cannot shadow it.
@@ -1057,17 +1042,20 @@ PYEOF
 }
 
 fanout_rebase_is_clear() {
-	local common="$1" ref="$2" head name
-	# Git keeps linked-worktree state under the common directory even when
-	# its HEAD is detached. Use the admin paths without opening worker .git files.
-	for head in "$common"/{,worktrees/*/}rebase-{merge,apply}/head-name; do
+	local common="$1" ref="$2" head name kind expected branch="${2#refs/heads/}"
+	# A paused operation can detach HEAD while retaining a return branch.
+	for head in "$common"/{,worktrees/*/}{rebase-{merge,apply}/head-name,BISECT_START}; do
 		[[ -e "$head" || -L "$head" ]] || continue
+		case "$head" in
+		*/BISECT_START) kind=bisect expected="$branch" ;;
+		*) kind=rebase expected="$ref" ;;
+		esac
 		if [[ ! -f "$head" ]] || ! IFS= read -r name <"$head"; then
-			printf '  Keeping branch %s: cannot read rebase state at %s\n' "${ref#refs/heads/}" "$head" >&2
+			printf '  Keeping branch %s: cannot read %s state at %s\n' "$branch" "$kind" "$head" >&2
 			return 1
 		fi
-		if [[ "$name" == "$ref" ]]; then
-			printf '  Keeping branch %s: rebase in progress at %s\n' "${ref#refs/heads/}" "$head" >&2
+		if [[ "$name" == "$expected" ]]; then
+			printf '  Keeping branch %s: %s in progress at %s\n' "$branch" "$kind" "$head" >&2
 			return 1
 		fi
 	done
@@ -1075,13 +1063,14 @@ fanout_rebase_is_clear() {
 }
 
 fanout_cleanup_branches() (
-	local root="$1" records file branch ref base_ref tip checkout rc
+	local root="$1" primary="$2" common records file branch ref base_ref tip checkout rc
 	local record_slug record_base record_branch record_worktree record_title
 	records="$(fanout_records_dir "$root")" || fanout_error "cleanup: cannot resolve record directory"
+	common="$(fanout_common_dir "$root")" || fanout_error "cleanup: cannot locate Git common directory"
 	shopt -s dotglob
 	for file in "$records"/*.rec; do
 		[[ -e "$file" || -L "$file" ]] || continue
-		if ! fanout_read_record "$file" "$root"; then
+		if ! fanout_read_record "$file" "$primary"; then
 			if [[ -d "$file" && ! -L "$file" ]]; then
 				printf 'Skipped %q (invalid run record); remove manually with: rm -ri -- %q\n' "${file##*/}" "$file" >&2
 			else
@@ -1118,11 +1107,11 @@ fanout_cleanup_branches() (
 			echo "  Keeping branch $branch: could not verify it is free of worktrees" >&2
 			continue
 		fi
-		fanout_rebase_is_clear "${records%/*}" "$ref" || continue
+		fanout_rebase_is_clear "$common" "$ref" || continue
 		if git -C "$root" update-ref --no-deref -d "$ref" "$tip"; then
 			echo "Removed branch: $branch"
 			git -C "$root" config --local --remove-section "branch.$branch" 2>/dev/null || true
-			if fanout_read_record "$file" "$root" && [[ "$record_branch" == "$branch" ]]; then
+			if fanout_read_record "$file" "$primary" && [[ "$record_branch" == "$branch" ]]; then
 				rm -f -- "$file"
 			fi
 		else
@@ -1135,12 +1124,13 @@ fanout_cleanup_branches() (
 cmd_cleanup() {
 	[[ $# -le 1 ]] || fanout_error "cleanup takes at most one state file"
 	if [[ $# -eq 0 ]]; then
-		local root
-		root="$(fanout_main_root)" || exit 1
+		local root primary
+		root="$(fanout_checkout_root)" || exit 1
+		primary="$(fanout_primary_root "$root")" || fanout_error "cleanup: cannot locate main checkout"
 		if [[ -e .fan-out-state.json || -L .fan-out-state.json ]]; then
 			fanout_error "cleanup: pass .fan-out-state.json while fan-out state exists"
 		fi
-		fanout_cleanup_branches "$root"
+		fanout_cleanup_branches "$root" "$primary"
 		return
 	fi
 	local state_file="$1"
@@ -1150,16 +1140,45 @@ cmd_cleanup() {
 		return 1
 	fi
 
-	local repo_root
-	repo_root=$(
+	local state_data repo_root still_running named_worktrees
+	# Check PIDs and authorize paths from the same state snapshot.
+	state_data="$(
 		python3 - "$state_file" <<'PYEOF'
-import json, sys
+import json, os, sys
 
 with open(sys.argv[1]) as f:
     state = json.load(f)
-print(state.get('repo_root', ''))
+root = state.get('repo_root', '')
+if not isinstance(root, str) or any(ord(c) < 32 for c in root):
+    sys.exit('fan-out: invalid repo_root in cleanup state')
+
+running = 0
+paths = []
+for agent in state.get('agents', []):
+    pid = agent.get('pid', 0)
+    if pid > 0:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            running += 1
+        else:
+            running += 1
+    path = agent.get('worktree')
+    if isinstance(path, str) and path.startswith('/') and not any(ord(c) < 32 for c in path):
+        paths.append(path)
+
+print(root)
+print(running)
+print('\n'.join(paths))
 PYEOF
-	)
+	)" || fanout_error "cleanup: cannot read run state"
+	{
+		IFS= read -r repo_root
+		IFS= read -r still_running
+		named_worktrees="$(cat)"
+	} <<<"$state_data"
 
 	if [[ -z "$repo_root" || "$repo_root" != /* ]]; then
 		echo "fan-out: refusing repo_root from state file (must be an absolute path): $repo_root" >&2
@@ -1173,32 +1192,10 @@ PYEOF
 	esac
 
 	local root primary records
-	root="$(fanout_main_root)" || exit 1
+	root="$(fanout_checkout_root)" || exit 1
 	primary="$(fanout_primary_root "$root")" || fanout_error "cleanup: cannot locate main checkout"
 	[[ "$repo_root" -ef "$primary" ]] ||
 		fanout_error "refusing repo_root from state file: $repo_root does not match the main checkout $primary"
-
-	# Check no agents are still running
-	local still_running
-	still_running=$(
-		python3 - "$state_file" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    state = json.load(f)
-running = 0
-for a in state.get('agents', []):
-    pid = a.get('pid', 0)
-    if pid <= 0:
-        continue
-    try:
-        os.kill(pid, 0)
-        running += 1
-    except Exception:
-        pass
-print(running)
-PYEOF
-	)
 
 	if [[ "$still_running" -gt 0 ]]; then
 		echo "WARNING: $still_running agent(s) still running. Cancel them first with:" >&2
@@ -1206,60 +1203,48 @@ PYEOF
 		return 1
 	fi
 
-	repo_root="$root"
+	local current_base
+	current_base="$(git -C "$root" branch --show-current)" || fanout_error "cleanup: cannot read current branch"
+	fanout_base_is_valid "$current_base" || fanout_error "cleanup: check out the run's base branch"
 	records="$(fanout_records_dir "$root")" || fanout_error "cleanup: cannot resolve record directory"
 
-	# Only Git's own listing supplies worktrees for removal. Read it before
-	# pruning so a missing but registered worktree still matches the state file.
+	local named named_canon named_paths=""
+	while IFS= read -r named; do
+		[[ -n "$named" ]] || continue
+		named_paths+="$(fanout_canonical_worktree "$named")"$'\n'
+	done <<<"$named_worktrees"
+
+	# Read registrations before pruning, including workers missing on disk.
 	local owned_map
-	owned_map="$(git -C "$repo_root" worktree list --porcelain 2>/dev/null |
+	owned_map="$(git -C "$root" worktree list --porcelain |
 		awk '
       /^worktree / { wt = substr($0, 10) }
       /^branch /   { if (wt != "") print wt "\t" substr($0, 8) }
       /^$/         { wt = "" }
     ')"
 
-	# Judge each entry in the spelling git printed it in, against the checkout
-	# root in the same physical spelling (resolved above): a
-	# `/var` vs `/private/var` difference between the two sides is a spelling
-	# difference, never a different directory, and must not decide ownership.
-	local owned="" owned_canon="" map_path map_ref map_canon base_checkout
+	local owned="" owned_canon="" map_path map_ref map_canon
 	local record_slug record_base record_branch record_worktree record_title
 	while IFS=$'\t' read -r map_path map_ref; do
-		[[ -n "$map_path" && -n "$map_ref" ]] || continue
-		[[ "$map_ref" == refs/heads/fanout/* ]] || continue
+		[[ -n "$map_path" && "$map_ref" == refs/heads/fanout/* ]] || continue
 		map_canon="$(fanout_canonical_worktree "$map_path")"
-		if fanout_worktree_is_ours "$map_canon" "$primary"; then
-			# Stable paths are shared by all launchers. Keep a worker
-			# while its base is checked out in another checkout.
-			if fanout_read_record "$records/${map_ref#refs/heads/fanout/}.rec" "$root" &&
-				[[ "$record_worktree" == "$map_canon" ]]; then
-				base_checkout="$(git -C "$root" branch --list --format='%(worktreepath)' -- "$record_base")" ||
-					continue
-				[[ -z "$base_checkout" || "$base_checkout" -ef "$root" ]] || continue
-			else
-				[[ "$root" -ef "$primary" ]] || continue
-			fi
-		else
-			fanout_worktree_is_ours "$map_canon" "$root" || continue
+		fanout_worktree_is_ours "$map_canon" "$primary" || continue
+		case $'\n'"$named_paths" in
+		*$'\n'"$map_canon"$'\n'*) ;;
+		*)
+			printf '  Keeping worktree %s: absent from this run state\n' "$map_path" >&2
+			continue
+			;;
+		esac
+		if ! fanout_read_record "$records/${map_ref#refs/heads/fanout/}.rec" "$primary" ||
+			[[ "$record_base" != "$current_base" || "$record_worktree" != "$map_canon" ]]; then
+			printf '  Keeping worktree %s: no matching record for current base %s\n' "$map_path" "$current_base" >&2
+			continue
 		fi
 		owned+="$map_path"$'\n'
 		owned_canon+="$map_canon"$'\n'
 	done <<<"$owned_map"
 
-	# Diagnostic pass over the state file. Anything it names that git does not
-	# attribute to fan-out is reported and left exactly as it is.
-	local named_worktrees named named_canon
-	named_worktrees="$(
-		python3 - "$state_file" <<'PYEOF'
-import json, sys
-
-with open(sys.argv[1]) as f:
-    state = json.load(f)
-for a in state.get('agents', []):
-    print(a.get('worktree', ''))
-PYEOF
-	)"
 	while IFS= read -r named; do
 		[[ -n "$named" ]] || continue
 		named_canon="$(fanout_canonical_worktree "$named")"
@@ -1270,19 +1255,19 @@ PYEOF
 	done <<<"$named_worktrees"
 
 	# Drop stale registrations before checking whether branches are checked out.
-	git -C "$repo_root" worktree prune 2>/dev/null || true
+	git -C "$root" worktree prune 2>/dev/null || true
 
 	local worktree
 	while IFS= read -r worktree; do
 		if [[ -d "$worktree" ]]; then
 			echo "Removing worktree: $worktree"
-			git -C "$repo_root" worktree remove "$worktree" --force 2>/dev/null || true
+			git -C "$root" worktree remove "$worktree" --force 2>/dev/null || true
 		fi
 	done <<<"$owned"
-	fanout_cleanup_branches "$repo_root"
+	fanout_cleanup_branches "$root" "$primary"
 
 	# Prune worktree references
-	git -C "$repo_root" worktree prune 2>/dev/null || true
+	git -C "$root" worktree prune 2>/dev/null || true
 
 	# Remove state file
 	rm -f "$state_file"

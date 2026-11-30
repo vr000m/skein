@@ -1427,6 +1427,48 @@ def test_phase_with_justfile_only_uses_test_recipe_or_hands_back(repo, recipe):
         assert result.state["completed_phases"] == []
 
 
+@pytest.mark.parametrize(
+    "guard", ["JUST_DRY_RUN", "JUST_NO_DEPS", "JUST_ALLOW_MISSING"]
+)
+@pytest.mark.parametrize("setting", [None, "false", "true"])
+@pytest.mark.parametrize("no_tests", [False, True])
+def test_automatic_just_test_honours_the_test_gate(
+    repo, monkeypatch, guard, setting, no_tests
+):
+    from runner import run_tests
+
+    for name in ("JUST_DRY_RUN", "JUST_NO_DEPS", "JUST_ALLOW_MISSING"):
+        monkeypatch.delenv(name, raising=False)
+    if setting is not None:
+        monkeypatch.setenv(guard, setting)
+    (repo / "justfile").write_text(
+        "default:\n  touch default-ran\ntest: suite\nsuite:\n  touch suite-ran\n"
+    )
+    plan = _scratch_plan(repo, PLAN_NO_TEST_CMD)
+    spawner = _phase_spawner(repo)
+    before = _git(["rev-parse", "HEAD"], repo).stdout
+
+    result = conduct(ConductOptions(plan, repo, spawner, run_tests, no_tests=no_tests))
+
+    assert not (repo / "default-ran").exists()
+    if setting == "true" and not no_tests:
+        assert result.status == "awaiting_user"
+        assert "no test command" in result.state["blocker"]
+        assert result.state["completed_phases"] == [] and not spawner.calls
+        assert _git(["rev-parse", "HEAD"], repo).stdout == before
+    else:
+        expected = "skipped" if setting == "true" else "passed"
+        assert result.state["completed_phases"][0]["tests"] == expected
+        if expected == "skipped":
+            _assert_skipped_trailers(repo)
+        else:
+            assert "Tests: passed" in result.summary
+            assert (
+                "Tests: skipped" not in _git(["log", "-1", "--format=%B"], repo).stdout
+            )
+    assert (repo / "suite-ran").exists() is (setting != "true")
+
+
 def test_resume_base_sha_is_cleared_after_phase_commits(repo):
     """C2 regression: leaving resume_base_sha set across phases would make a
     clean phase 2 trip the rogue-commit check on a multi-phase resumed run.

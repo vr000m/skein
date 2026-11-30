@@ -1,9 +1,4 @@
-"""Read-only probes for repository commands (stdlib only).
-
-Shared by phase-test resolution and lint detection in ``conductor.py`` and by
-CI-entrypoint detection in ``ci_parity.py``. Every probe takes the repository
-root and the recipe, target or script name.
-"""
+"""Read-only probes for repository commands (stdlib only)."""
 
 from __future__ import annotations
 
@@ -17,6 +12,11 @@ from pathlib import Path
 
 def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
     """Detect an active local recipe callable without arguments or confirmation."""
+    if any(
+        os.environ.get(name, "false") != "false"
+        for name in ("JUST_DRY_RUN", "JUST_NO_DEPS", "JUST_ALLOW_MISSING")
+    ):
+        return False
     if not any((repo_root / name).is_file() for name in ("justfile", "Justfile")):
         return False
     # Dump parses platform attributes and parameters without evaluating defaults
@@ -59,8 +59,6 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
             for parameter in recipes[recipe]["parameters"]
         ):
             return False
-        # A dependency's [confirm] prompts before the recipe runs, so walk the
-        # dependency graph; the visited set keeps a cyclic dump from looping.
         pending = [(recipe,)]
         visited = set()
         while pending:
@@ -139,22 +137,32 @@ def makefile_has_target(repo_root: Path, target: str) -> bool:
         f"{stop}:1: *** {marker}.  Stop."
     ]:
         return False
-    # GNU Make can defer a failed mandatory include until its remake phase.
-    if any(
-        re.fullmatch(
-            r".+:\d+: (?!warning: ).+: (?:No such file or directory|Not a directory|Is a directory|"
-            r"Permission denied|Too many levels of symbolic links)",
-            line,
-        )
-        for line in diagnostics[:-1]
-    ):
-        return False
-
     _, section, database = result.stdout.rpartition("\n# Files\n")
     if not section:
         return False
+    entries = database.split("\n\n")
+
+    # The stop file preempts Make's include-remake phase. A missing required
+    # include is recoverable only with a visible rule that has a recipe.
+    for line in diagnostics[:-1]:
+        read_error = re.fullmatch(
+            r".+?:\d+: (?!warning: )(.+): (No such file or directory|Not a directory|"
+            r"Is a directory|Permission denied|Too many levels of symbolic links)",
+            line,
+        )
+        if read_error is None:
+            continue
+        name, reason = read_error.groups()
+        include = re.compile(rf"^{re.escape(name)}::?(?=[ \t]|$)")
+        if reason != "No such file or directory" or not any(
+            include.match(entry.lstrip("\n").partition("\n")[0])
+            and re.search(r"^#  (?:commands|recipe) to execute \(", entry, re.MULTILINE)
+            for entry in entries
+        ):
+            return False
+
     header = re.compile(rf"^{re.escape(target)}::?(?=[ \t]|$)")
-    for entry in database.split("\n\n"):
+    for entry in entries:
         line = entry.lstrip("\n").partition("\n")[0]
         match = header.match(line)
         if match is None:
@@ -170,7 +178,6 @@ def makefile_has_target(repo_root: Path, target: str) -> bool:
 def package_json_has_script(repo_root: Path, name: str) -> bool:
     """Check for a nonempty command in npm's top-level scripts object."""
     try:
-        # utf-8-sig: npm strips a leading byte order mark before parsing.
         package = json.loads(
             (repo_root / "package.json").read_text(encoding="utf-8-sig")
         )
