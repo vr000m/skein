@@ -174,6 +174,12 @@ check_wording() {
 		else
 			fail "$label: option-2 region must say branches are reported as \`pushed\`"
 		fi
+		if grep -qF 'also pushes the checked-out base branch to `origin` at its current tip' <<<"$opt2" &&
+			grep -qF 'Only the task tips are OID-pinned' <<<"$opt2"; then
+			pass "$label: option-2 consent discloses the base-branch push and that only task tips are pinned"
+		else
+			fail "$label: option-2 consent must disclose the base-branch push at its current tip and that only task tips are OID-pinned"
+		fi
 		if grep -qE '^"[^"]*/fan-out\.sh" publish "\$TASK_SLUG" "\$EXPECTED_TIP_OID"$' <<<"$opt2"; then
 			pass "$label: option-2 region publishes through fan-out.sh with the approved slug and tip OID"
 		else

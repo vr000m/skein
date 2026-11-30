@@ -36,6 +36,7 @@ parity-tests:
     bash tests/parity/test-no-manual-apply-fallback.sh
     bash tests/parity/test-anchor-path-with-spaces.sh
     bash tests/parity/test-conduct-marker-parity.sh
+    bash tests/parity/test-conduct-repo-probes-parity.sh
     bash tests/parity/test-prose-rule-claude.sh
     bash tests/parity/test-prose-rule-codex.sh
     bash tests/parity/test-show-me-triggers-claude.sh

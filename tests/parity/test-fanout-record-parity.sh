@@ -49,7 +49,8 @@ RECORD_FUNCTIONS=(
 	fanout_records_dir
 	fanout_write_record
 	fanout_read_record
-	fanout_main_root
+	fanout_checkout_root
+	fanout_common_dir
 	cmd_inventory
 	fanout_validate_task
 	fanout_origin_push_url
@@ -160,7 +161,7 @@ sed 's/git merge --quiet --no-squash --no-ff --commit /git merge --quiet --no-ff
 expect_violation "merge stops forcing a merge commit in one copy" "$mutant" cmd_merge
 
 sed 's/\[\[ ! -L \.git && \. -ef "\$top" /[[ ! -L .git \&\& "$PWD" == "$top" /' "$CLAUDE_SH" >"$mutant"
-expect_violation "checkout-root identity compares spellings in one copy" "$mutant" fanout_main_root
+expect_violation "checkout-root identity compares spellings in one copy" "$mutant" fanout_checkout_root
 
 sed 's/git remote get-url --push --all origin/git remote get-url --push origin/' "$CLAUDE_SH" >"$mutant"
 expect_violation "origin push URL lookup drops --all in one copy" "$mutant" fanout_origin_push_url
@@ -173,6 +174,15 @@ expect_violation "cleanup entry changed in one copy" "$mutant" cmd_cleanup
 
 sed 's|rebase-{merge,apply}/head-name|rebase-merge/head-name|' "$CLAUDE_SH" >"$mutant"
 expect_violation "cleanup ignores rebase-apply state in one copy" "$mutant" fanout_rebase_is_clear
+
+sed 's|rebase-{merge,apply}/head-name,BISECT_START}|rebase-{merge,apply}/head-name}|' "$CLAUDE_SH" >"$mutant"
+expect_violation "cleanup ignores a paused bisect in one copy" "$mutant" fanout_rebase_is_clear
+
+sed 's/rev-parse --path-format=absolute --git-common-dir/rev-parse --git-common-dir/' "$CLAUDE_SH" >"$mutant"
+expect_violation "common dir lookup drops the absolute path format in one copy" "$mutant" fanout_common_dir
+
+sed 's/if \[\[ "\$primary" -ef "\$common" || "\$primary" == "\$common\/"\* \]\]; then/if [[ "$primary" -ef "$common" ]]; then/' "$CLAUDE_SH" >"$mutant"
+expect_violation "primary root stops resolving a git-dir-only first entry in one copy" "$mutant" fanout_primary_root
 
 sed 's/\[\[ "\$repo_root" -ef "\$primary" \]\] ||$/[[ -d "$repo_root" ]] ||/' "$CLAUDE_SH" >"$mutant"
 expect_violation "cleanup stops binding the state file to the caller's repository in one copy" "$mutant" cmd_cleanup
