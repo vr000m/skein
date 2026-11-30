@@ -1,6 +1,6 @@
 # Task: Align fan-out and conduct with the commit/push cadence
 
-**Status**: In Review (implementation complete; gauntlet capped at round 10, see Issues & Solutions)
+**Status**: Shipped (PR #68; gauntlet capped at round 10, see Issues & Solutions)
 **Component**: planning-skills
 **Assigned to**: Claude
 **Priority**: Medium
