@@ -1510,6 +1510,8 @@ def _run_phase(
         state["blocker"] = blocker
         state["last_summary"] = summary
         _persist_state(opts, state)
+        if opts.on_handback:
+            opts.on_handback(state)
         return ConductResult(
             status="awaiting_user",
             state=state,

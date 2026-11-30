@@ -855,6 +855,54 @@ def test_missing_test_command_hands_back_before_spawning(repo, autonomous, capsy
     assert advisory in result.summary
 
 
+@pytest.mark.parametrize("autonomous", [False, True], ids=["legacy", "autonomous"])
+def test_missing_test_command_calls_handback_after_persisting(repo, autonomous):
+    plan = _scratch_plan(repo, PLAN_NO_TEST_CMD)
+    calls = []
+
+    def on_handback(state):
+        assert state == json.loads(_state_file(repo, plan).read_text())
+        calls.append(state)
+
+    result = conduct(
+        ConductOptions(
+            plan,
+            repo,
+            StubSpawner(repo),
+            StubTestRunner(),
+            autonomous=autonomous,
+            on_handback=on_handback,
+        )
+    )
+
+    assert result.status == "awaiting_user"
+    assert "has no test command" in result.state["blocker"]
+    assert calls == [result.state]
+
+
+def test_completed_phase_calls_plain_handback_once(repo):
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    calls = []
+
+    def on_handback(state):
+        assert state == json.loads(_state_file(repo, plan).read_text())
+        calls.append(state)
+
+    result = conduct(
+        ConductOptions(
+            plan,
+            repo,
+            _phase_spawner(repo),
+            StubTestRunner(queue=[_passing()]),
+            on_handback=on_handback,
+        )
+    )
+
+    assert result.status == "awaiting_user"
+    assert result.state["completed_phases"][0]["tests"] == "passed"
+    assert calls == [result.state]
+
+
 @pytest.mark.parametrize(
     ("line", "allowed"),
     [
@@ -1475,6 +1523,58 @@ def test_precommit_hook_failure_routes_to_fix_loop(
     assert "phase 1" in log
     impl_calls = [c for c in spawner.calls if c.role == "implementer"]
     assert any("hook says no" in c.test_failures for c in impl_calls)
+
+
+@pytest.mark.parametrize("no_tests", [False, True], ids=["tests-pass", "no-tests"])
+def test_nested_precommit_hook_failure_respawns_implementer_after_mismatch(
+    repo, no_tests
+):
+    counter = repo / ".git" / "hook-counter"
+    counter.write_text("0\n")
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(
+        textwrap.dedent(
+            """\
+            #!/bin/sh
+            n=$(cat .git/hook-counter)
+            echo $((n+1)) > .git/hook-counter
+            if [ "$n" -lt 2 ]; then
+              echo "hook failure $n" >&2
+              exit 1
+            fi
+            """
+        )
+    )
+    hook.chmod(0o755)
+
+    plan = _scratch_plan(repo, PLAN_NO_TEST_CMD if no_tests else PLAN_ONE_PHASE)
+    spawner = _phase_spawner(repo)
+
+    def retry(req, r):
+        _stage(r, "src/a.py", f"v={req.iteration}\n")
+        return _impl_report(
+            req.iteration, ["src/a.py"], test_contract_mismatch=req.iteration == 1
+        )
+
+    spawner.script("implementer", 1, retry)
+    spawner.script("implementer", 2, retry)
+    runner = StubTestRunner(queue=[] if no_tests else [_passing() for _ in range(3)])
+
+    result = conduct(ConductOptions(plan, repo, spawner, runner, no_tests=no_tests))
+
+    assert [(call.role, call.iteration) for call in spawner.calls] == [
+        ("implementer", 0),
+        ("test-writer", 0),
+        ("implementer", 1),
+        ("implementer", 2),
+    ]
+    assert "hook failure 0" in spawner.calls[2].test_failures
+    assert "hook failure 1" in spawner.calls[3].test_failures
+    assert runner.calls == ([] if no_tests else [("true", 300.0)] * 3)
+    assert counter.read_text() == "3\n"
+    assert result.status == "awaiting_user", result.summary
+    expected = "skipped" if no_tests else "passed"
+    assert result.state["completed_phases"][0]["tests"] == expected
 
 
 def test_boundary_commit_failure_diagnostic_is_redacted(repo):

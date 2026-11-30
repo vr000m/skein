@@ -1641,6 +1641,8 @@ def _run_phase(
         state["blocker"] = blocker
         state["last_summary"] = summary
         _persist_state(opts, state)
+        if opts.on_handback:
+            opts.on_handback(state)
         return ConductResult(
             status="awaiting_user",
             state=state,
@@ -2233,6 +2235,7 @@ def _retry_after_hook_failure(
             _reset_index(opts.repo_root)
             hook_output = exc.output
             iteration = state["iteration_count"]
+            respawn_role = "implementer"
             continue
         if commit_outcome.status != "running":
             return commit_outcome
