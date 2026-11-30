@@ -22,12 +22,15 @@ def git(repo, *args):
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, monkeypatch):
+    # Submodule clones have their own Git config, but inherit this environment.
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Fixture")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Fixture")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
     root = tmp_path / "repo"
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
-    git(root, "config", "user.name", "Fixture")
-    git(root, "config", "user.email", "fixture@example.invalid")
     git(root, "config", "commit.gpgsign", "false")
     git(root, "config", "tag.gpgsign", "false")
     git(root, "commit", "--allow-empty", "-qm", "base")
