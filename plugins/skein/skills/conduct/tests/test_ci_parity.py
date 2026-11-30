@@ -303,6 +303,25 @@ def test_make_entrypoints_share_the_rule_probe(
     assert not (tmp_path / "unexpected").exists()
 
 
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
+@pytest.mark.parametrize("shadow", ["GNUmakefile", "makefile"])
+def test_make_entrypoints_refuse_shadowed_makefile(tmp_path, shadow):
+    makefile = tmp_path / "Makefile"
+    makefile.write_text("test lint ci: ; @touch suite-ran\n")
+    higher_priority = tmp_path / shadow
+    if higher_priority.exists() and higher_priority.samefile(makefile):
+        assert conductor_mod._repo_default_test_cmd(tmp_path) == "make test"
+        subprocess.run(["make", "test"], cwd=tmp_path, check=True)
+        assert (tmp_path / "suite-ran").exists()
+        return
+    higher_priority.write_text("test lint ci: ; @true\n")
+    subprocess.run(["make", "test"], cwd=tmp_path, check=True)
+    assert not (tmp_path / "suite-ran").exists()
+    assert conductor_mod._repo_default_test_cmd(tmp_path) is None
+    assert conductor_mod.detect_lint_command(tmp_path) is None
+    assert detect_ci_entrypoint(tmp_path) is None
+
+
 @pytest.mark.parametrize("returncode", [0, 2])
 @pytest.mark.parametrize(
     "diagnostic", ["terminal marker", "wrong marker", "after marker"]
@@ -415,6 +434,67 @@ def test_just_probe_visits_each_dump_entry_at_most_once(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(repo_probes.json, "loads", lambda _: {"recipes": recipes})
     assert not repo_probes.justfile_has_recipe(tmp_path, "test")
+
+
+@pytest.mark.parametrize(
+    ("aliases", "target_attributes", "expected"),
+    [
+        ({"test": "check"}, [], True),
+        ({"test": {"target": "check"}}, [], True),
+        ({"test": "check"}, [{"confirm": None}], False),
+        ({"test": "missing"}, [], False),
+        ({"test": "alias", "alias": "check"}, [], False),
+        ({"test": "alias", "alias": "test"}, [], False),
+        ({"test": "module::check"}, [], False),
+        ({"test": {"target": ["check"]}}, [], False),
+    ],
+)
+def test_just_aliases_in_dump(
+    tmp_path, monkeypatch, aliases, target_attributes, expected
+):
+    from repo_probes import justfile_has_recipe
+
+    (tmp_path / "justfile").touch()
+    dump = {
+        "aliases": aliases,
+        "recipes": {
+            "check": {
+                "parameters": [],
+                "attributes": target_attributes,
+                "dependencies": [],
+            }
+        },
+    }
+    result = subprocess.CompletedProcess([], 0, stdout=json.dumps(dump))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: result)
+    assert justfile_has_recipe(tmp_path, "test") is expected
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="requires just")
+@pytest.mark.parametrize(
+    ("body", "target", "expected"),
+    [
+        ("check:\n    @touch suite-ran\n", "check", True),
+        ("check arg:\n", "check", False),
+        ("[confirm]\ncheck:\n", "check", False),
+        ("check: checks::run\n", "check", False),
+        ("check:\n", "checks::check", False),
+    ],
+)
+def test_just_alias_entrypoints_with_real_just(tmp_path, body, target, expected):
+    (tmp_path / "justfile").write_text(
+        f"alias test := {target}\nalias ci := {target}\nmod checks\n{body}"
+    )
+    (tmp_path / "checks.just").write_text(
+        "[confirm]\nrun:\n" + ("[confirm]\ncheck:\n" if "::" in target else "")
+    )
+    assert conductor_mod._repo_default_test_cmd(tmp_path) == (
+        "just test" if expected else None
+    )
+    assert detect_ci_entrypoint(tmp_path) == (("just", "just ci") if expected else None)
+    if expected:
+        subprocess.run(["just", "test"], cwd=tmp_path, check=True)
+        assert (tmp_path / "suite-ran").exists()
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="requires make")
