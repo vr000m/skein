@@ -154,7 +154,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 
 - Dropped from scope: the Codex `quick` Review Gates value is intentional (Codex-only, documented in both `dev-plan` SKILL.md files), so no change.
 - Fan-out hardening (parity-guard entry for `fanout_plan_sha256`, slug bug, Git ≥2.36 floor for `worktree list -z`, 64-hex path length, `primary-root` subcommand) is a separate plan on its own branch.
-- `on_handback` has no production setter in `plugins/` and three call sites today (Claude L979, L1386, L1949); only field-name lists in the harness tests reference it.
+- `on_handback` has no production setter in `plugins/` and three call sites before Phase 2 (Claude L979, L1386, L1949) and four after it added the no-command hand-back (Claude L1645); only field-name lists in the harness tests reference it.
 
 ## Promoted Decisions
 
@@ -162,4 +162,9 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 
 ## Final Results
 
-(fill when complete)
+All three phases are committed (`1227da80`, `d88aefbf`, `52e2d768`) and the full `just ci` passed.
+
+- Probe timeouts fail closed and leave a note naming the tool (`just` or `make`). The note reaches the no-command hand-back, the entry advisory and, under `--no-tests`, the phase warnings and stderr. The `JUST_*` guard leaves a note too, and both mirrors' conduct tests clear the `JUST_*` environment.
+- The no-command hand-back calls `on_handback` once in both mirrors. Claude's hook-failure retry respawns the implementer after a `test_contract_mismatch` round, as Codex already did.
+- The decision is recorded in `docs/decisions/20261130-hard-handback-when-no-tests-resolve.md`.
+- Open: the minor `JUST_*` guard-note ordering in `justfile_has_recipe` (see Findings) and a one-sentence addition to both conduct SKILL.md files about probe timeouts.
