@@ -314,7 +314,7 @@ its slug and full tip OID from Phase 5 inventory.
 4. Check resource lifecycle — every open/connect/init should have a corresponding close/cleanup.
 5. Run the full test suite once more after all merges. Individual agents tested in isolation; this run catches integration failures.
 
-For option 2 (PRs): choosing option 2 authorizes publication of the successful tasks and exact tip OIDs shown in the Phase 5 summary. Branches are reported as `pushed` after both pushes and PR creation succeed.
+For option 2 (PRs): choosing option 2 authorizes publication of the successful tasks and exact tip OIDs shown in the Phase 5 summary. Publication also pushes the checked-out base branch to `origin` at its current tip, because `gh pr create --base` needs it on the remote. Only the task tips are OID-pinned; the base branch is pushed at whatever commit it has when `publish` runs. Say both when offering option 2. Branches are reported as `pushed` after both pushes and PR creation succeed.
 From the base branch's checkout root, run `fan-out.sh publish` once per approved inventory
 row, in order. Supply the slug and full OID from that row as arguments.
 ```bash
