@@ -5,7 +5,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 ## [Unreleased]
 
 ### Added
-- `tests/parity/test-no-ungated-push.sh` pins the `git push` occurrences per file under `plugins/` and fails, naming the file and rule, when a skill prompt gains an ungated push. `test-fanout-no-push.sh`, `test-fanout-branch-guard.sh` and `test-conduct-skip-prose.sh` pin the fan-out and conduct wording and behaviour. All four run under `just parity-tests`. `AGENTS.md` gains a "Commit & push cadence" section.
+- `tests/parity/test-no-ungated-push.sh` pins the `git push` occurrences per file under `plugins/` and fails, naming the file and rule, when a skill prompt gains an ungated push. `test-fanout-no-push.sh`, `test-fanout-branch-guard.sh`, `test-fanout-record-parity.sh`, `test-conduct-repo-probes-parity.sh` and `test-conduct-skip-prose.sh` pin the fan-out and conduct wording and behaviour, and keep the shared record and probe code byte-identical across the Claude and Codex mirrors. All six run under `just parity-tests`. `AGENTS.md` gains a "Commit & push cadence" section.
 
 ### Changed
 - `fan-out`: nothing is pushed before the gate. Workers commit on their branch only, and the conductor no longer pushes unpushed branches; the summary shown before you choose a merge option reports every branch as `local`, never "pushed". Option 2 publishes through `fan-out.sh publish` (see below) and reports a branch as `pushed` only after its pushes and PR creation succeed. Unmerged branches (options 3 and 4, failed tasks) stay local, and setup warns before resetting a kept `fanout/<slug>` branch to the base tip.
