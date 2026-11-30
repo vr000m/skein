@@ -120,7 +120,17 @@ def makefile_has_target(repo_root: Path, target: str) -> bool:
             for name in ("MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKEFILES"):
                 env.pop(name, None)
             result = subprocess.run(
-                ["make", "-sqp", "-f", makefile, "-f", str(stop), "--", target],
+                [
+                    "make",
+                    "-sqp",
+                    "--debug=v",
+                    "-f",
+                    makefile,
+                    "-f",
+                    str(stop),
+                    "--",
+                    target,
+                ],
                 cwd=repo_root,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -137,42 +147,68 @@ def makefile_has_target(repo_root: Path, target: str) -> bool:
         f"{stop}:1: *** {marker}.  Stop."
     ]:
         return False
-    _, section, database = result.stdout.rpartition("\n# Files\n")
+    preamble, section, database = result.stdout.rpartition("\n# Files\n")
     if not section:
         return False
-    entries = database.split("\n\n")
+    assignments = {"=", ":=", "::=", ":::=", "?=", "+=", "!="}
+    rules: set[str] = set()
+    recipes: set[str] = set()
+    for entry in database.split("\n\n"):
+        if "# Not a target:\n" in entry:
+            continue
+        # Make 4.x can print target-specific variables before the rule header.
+        header = re.search(r"(?m)^(?![#\s])(.+?)::?([ \t].*)?(?=\n#  |\n?\Z)", entry)
+        if header is None:
+            continue
+        name, prerequisites = header.groups()
+        if assignments.intersection((prerequisites or "").split()):
+            continue
+        rules.add(name)
+        if re.search(r"^#  (?:commands|recipe) to execute \(", entry, re.MULTILINE):
+            recipes.add(name)
+    # Newer Make can interpret a spaced assignment with a colon as a rule
+    # whose targets include the assignment operator itself.
+    if target not in rules or rules & assignments:
+        return False
 
-    # The stop file preempts Make's include-remake phase. A missing required
-    # include is recoverable only with a visible rule that has a recipe.
-    for line in diagnostics[:-1]:
-        read_error = re.fullmatch(
-            r".+?:\d+: (?!warning: )(.+): (No such file or directory|Not a directory|"
-            r"Is a directory|Permission denied|Too many levels of symbolic links)",
+    # Make can defer read errors until remaking includes. The read trace records
+    # optionality, while MAKEFILE_LIST records the files it actually opened.
+    loaded = re.search(r"(?m)^MAKEFILE_LIST :=[ \t]*(.*)$", preamble)
+    read_files = f" {loaded[1]} " if loaded else ""
+    search = re.search(r"(?m)^\.INCLUDE_DIRS :=[ \t]*(.*)$", preamble)
+    include_dirs = search[1].split() if search else []
+    for line in preamble.splitlines():
+        if not line.startswith("Reading makefile "):
+            continue
+        read = re.fullmatch(
+            r"Reading makefile [`'](.+)'( \(no default goal\))?"
+            r"( \(search path\))?( \(don't care\))?( \(no ~ expansion\))?\.\.\.",
             line,
         )
-        if read_error is None:
-            continue
-        name, reason = read_error.groups()
-        include = re.compile(rf"^{re.escape(name)}::?(?=[ \t]|$)")
-        if reason != "No such file or directory" or not any(
-            include.match(entry.lstrip("\n").partition("\n")[0])
-            and re.search(r"^#  (?:commands|recipe) to execute \(", entry, re.MULTILINE)
-            for entry in entries
-        ):
+        if read is None:
             return False
-
-    header = re.compile(rf"^{re.escape(target)}::?(?=[ \t]|$)")
-    for entry in entries:
-        line = entry.lstrip("\n").partition("\n")[0]
-        match = header.match(line)
-        if match is None:
+        name, _, included, optional, _ = read.groups()
+        if not included or optional:
             continue
-        # Make 3.81 reports newer assignment operators as prerequisites.
-        if not {"=", ":=", "::=", ":::=", "?=", "+=", "!="}.intersection(
-            line[match.end() :].split()
-        ):
-            return True
-    return False
+        paths = [name]
+        if not os.path.isabs(name):
+            paths.extend(f"{directory}/{name}" for directory in include_dirs)
+        try:
+            if any(
+                f" {path} " in read_files
+                and (repo_root / path).is_file()
+                and os.access(repo_root / path, os.R_OK)
+                for path in paths
+            ):
+                continue
+            (repo_root / name).stat()
+        except FileNotFoundError:
+            if name in recipes:
+                continue
+        except OSError:
+            pass
+        return False
+    return True
 
 
 def package_json_has_script(repo_root: Path, name: str) -> bool:

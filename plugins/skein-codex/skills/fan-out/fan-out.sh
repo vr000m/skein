@@ -493,9 +493,10 @@ fanout_read_record() {
 
 fanout_checkout_root() {
 	local top
-	top="$(git rev-parse --show-toplevel 2>/dev/null)" &&
-		[[ ! -L .git && . -ef "$top" && "$(git rev-parse --is-inside-work-tree)" == true ]] ||
+	if ! top="$(git rev-parse --show-toplevel 2>/dev/null)" ||
+		[[ -L .git || ! . -ef "$top" || "$(git rev-parse --is-inside-work-tree)" != true ]]; then
 		fanout_error "run from the checkout root"
+	fi
 	# Derive sibling paths from Git's spelling even when cwd uses a case alias.
 	printf '%s\n' "$top"
 }
