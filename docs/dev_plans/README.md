@@ -10,6 +10,7 @@ parser can pick up the slug.
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
 | 2026-11-30 | feature | conduct-handback-followups | planning-skills | — | feature/conduct-handback-followups | [plan](20261130-feature-conduct-handback-followups.md) |
+| 2026-11-30 | feature | fanout-hardening | planning-skills | — | feature/fanout-hardening | [plan](20261130-feature-fanout-hardening.md) |
 | 2026-11-14 | feature | in-your-own-words | planning-skills | — | feature/in-your-own-words | [plan](20261114-feature-in-your-own-words.md) |
 | 2026-11-10 | feature | release-editorial-preflight | meta | — | feature/release-editorial-preflight | [plan](20261110-feature-release-editorial-preflight.md) |
 | 2026-11-04 | feature | ai-writing-signs-refresh | content-skills | — | feature/ai-writing-signs-refresh | [plan](20261104-feature-ai-writing-signs-refresh.md) |
