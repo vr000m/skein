@@ -3,14 +3,19 @@
 #
 # Both fan-out.sh mirrors read and write the same record directory
 # (<git-common-dir>/skein-fanout), so a record written by one mirror must parse
-# in the other, including across a plugin update between setup and publish.
-# Every function that derives the record key, writes, reads or walks records
-# (and the slug regex they share) must therefore be byte-identical in the two
-# copies. So must the commands that act on a record (publish, merge, cleanup)
-# and the checkout-root and origin resolution they share: fanout_validate_task
-# hands base and record_* back through the caller's locals, so its callers are
-# one contract with it. Functions are extracted by name; a missing function fails. A mutant
-# changing one character in one copy must fail naming the function.
+# in the other mirror at the same plugin version. There is no backward-read
+# obligation: a `v=` bump strands older records, and `cleanup` lists each one
+# with its manual removal command. Every function that derives the record key,
+# writes, reads or walks records (and the slug regex they share) must therefore
+# be byte-identical in the two copies. So must the commands that act on a
+# record (setup, publish, merge, cleanup), the checkout-root and origin
+# resolution they share, and every runtime-neutral helper they call:
+# fanout_validate_task hands base and record_* back through the caller's
+# locals, so its callers are one contract with it. Only usage, spawn and cancel
+# differ between the copies. Functions are extracted by name; a missing
+# function fails. A mutant changing one character in one copy must fail naming
+# the function. The behavioural suite (tests/test_cadence.py) is one suite run
+# against each copy, so the two files must be byte-identical too.
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
 
@@ -20,6 +25,8 @@ set -euo pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 CLAUDE_SH="$ROOT_DIR/plugins/skein/skills/fan-out/fan-out.sh"
 CODEX_SH="$ROOT_DIR/plugins/skein-codex/skills/fan-out/fan-out.sh"
+CLAUDE_CADENCE="$ROOT_DIR/plugins/skein/skills/fan-out/tests/test_cadence.py"
+CODEX_CADENCE="$ROOT_DIR/plugins/skein-codex/skills/fan-out/tests/test_cadence.py"
 pass_count=0
 fail_count=0
 
@@ -51,6 +58,18 @@ RECORD_FUNCTIONS=(
 	fanout_cleanup_branches
 	cmd_cleanup
 	cmd_setup
+	cmd_tasks
+	fanout_error
+	fanout_primary_root
+	fanout_rebase_is_clear
+	fanout_worktree_is_ours
+	fanout_canonical_worktree
+	fanout_canonical_path
+	fanout_normalise_path
+	fanout_assert_inside_repo
+	fanout_snapshot_plan
+	fanout_task_record
+	fanout_checklist_lines
 )
 
 # extract FILE NAME -> the function NAME from its column-zero header to the
@@ -151,6 +170,46 @@ expect_violation "cleanup checks HEAD instead of the recorded base in one copy" 
 
 sed 's/fanout_error "cleanup takes at most one state file"/fanout_error "cleanup takes one state file"/' "$CLAUDE_SH" >"$mutant"
 expect_violation "cleanup entry changed in one copy" "$mutant" cmd_cleanup
+
+sed 's|rebase-{merge,apply}/head-name|rebase-merge/head-name|' "$CLAUDE_SH" >"$mutant"
+expect_violation "cleanup ignores rebase-apply state in one copy" "$mutant" fanout_rebase_is_clear
+
+sed 's/\[\[ "\$repo_root" -ef "\$primary" \]\] ||$/[[ -d "$repo_root" ]] ||/' "$CLAUDE_SH" >"$mutant"
+expect_violation "cleanup stops binding the state file to the caller's repository in one copy" "$mutant" cmd_cleanup
+
+# Every listed function: a one-line edit to its first body line in one copy
+# must fail naming it, so no member is silently unextractable or unchecked.
+for name in "${RECORD_FUNCTIONS[@]}"; do
+	awk -v name="$name" '
+		hit && !done { $0 = $0 " #mutant"; done = 1 }
+		{ print }
+		!hit && index($0, name "() ") == 1 { hit = 1 }
+	' "$CLAUDE_SH" >"$mutant"
+	expect_violation "first body line of $name edited in one copy" "$mutant" "$name"
+done
+
+# cadence_violation A B -> prints a violation when the two suites differ.
+cadence_violation() {
+	if ! cmp -s "$1" "$2"; then
+		echo "VIOLATION [test_cadence.py] differs between the fan-out mirrors"
+		return 1
+	fi
+}
+
+if out="$(cadence_violation "$CLAUDE_CADENCE" "$CODEX_CADENCE")"; then
+	pass "fan-out tests/test_cadence.py is byte-identical in both mirrors"
+else
+	fail "$out"
+fi
+
+sed '$ s/$/ # mutant/' "$CLAUDE_CADENCE" >"$SCRATCH/test_cadence.py"
+if out="$(cadence_violation "$SCRATCH/test_cadence.py" "$CODEX_CADENCE")"; then
+	fail "mutant (test_cadence.py edited in one mirror): parity check passed but should fail"
+elif grep -qF "[test_cadence.py]" <<<"$out"; then
+	pass "mutant (test_cadence.py edited in one mirror): fails naming [test_cadence.py]"
+else
+	fail "mutant (test_cadence.py edited in one mirror): failed without naming [test_cadence.py]: $out"
+fi
 
 # Registration: this script must run under `just ci`.
 if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-fanout-record-parity.sh'; then

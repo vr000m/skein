@@ -50,8 +50,9 @@
 # CLEANUP REPO ROOT. `cleanup` drives worktree removal, branch deletion and an
 # `rm -rf` from a repo_root parsed out of the state file, which is an ordinary
 # file in the tree. Checking that value against itself proves nothing, so the
-# trust anchor is git: a repo_root that is not the root of a real checkout is
-# refused before any destructive command runs. That belongs here because it is
+# trust anchor is git: cleanup acts on the repository it is invoked from, and a
+# repo_root that is not that repository's main checkout is refused before any
+# destructive command runs. Every cleanup below therefore runs inside SCRATCH. That belongs here because it is
 # the same "never trust a value the tree can author" boundary as the plan file.
 #
 # CLEANUP TARGETS. The same file names a `worktree` and a `branch` per agent,
@@ -522,14 +523,15 @@ fi
 # The state file is an ordinary file in the tree, so cleanup must not take its
 # repo_root on trust: the containment guard alone would be asking whether that
 # value is inside itself. A repo_root naming a directory that is not a git
-# checkout root is refused before anything is removed.
+# checkout root is refused before anything is removed, even when cleanup runs
+# from a real checkout.
 NOT_A_REPO="$WORKDIR/not-a-repo"
 mkdir -p "$NOT_A_REPO/payload"
 printf 'decoy\n' >"$NOT_A_REPO/payload/file.txt"
 L_STATE="$WORKDIR/l-state.json"
 printf '{"repo_root": "%s", "agents": []}\n' "$NOT_A_REPO" >"$L_STATE"
 set +e
-l_out="$(bash "$FANOUT_SH" cleanup "$L_STATE" 2>&1)"
+l_out="$(cd "$SCRATCH" && bash "$FANOUT_SH" cleanup "$L_STATE" 2>&1)"
 l_rc=$?
 set -e
 if [[ "$l_rc" -ne 0 && "$l_out" == *"refusing repo_root"* ]] &&
@@ -564,7 +566,7 @@ with open(sys.argv[1], "w") as f:
     json.dump(state, f)
 PYEOF
 set +e
-m1_out="$(bash "$FANOUT_SH" cleanup "$M1_STATE" 2>&1)"
+m1_out="$(cd "$SCRATCH" && bash "$FANOUT_SH" cleanup "$M1_STATE" 2>&1)"
 m1_rc=$?
 set -e
 if [[ "$m1_rc" -eq 0 && ! -d "$m1_wt" ]] &&
@@ -594,7 +596,7 @@ with open(sys.argv[1], "w") as f:
     json.dump(state, f)
 PYEOF
 	set +e
-	out="$(bash "$FANOUT_SH" cleanup "$state" 2>&1)"
+	out="$(cd "$SCRATCH" && bash "$FANOUT_SH" cleanup "$state" 2>&1)"
 	rc=$?
 	set -e
 	if [[ "$rc" -eq 0 && "$out" == *"git does not attribute to fan-out"* ]] &&
@@ -636,7 +638,7 @@ with open(sys.argv[1], "w") as f:
     json.dump(state, f)
 PYEOF
 set +e
-n1_out="$(bash "$FANOUT_SH" cleanup "$N1_STATE" 2>&1)"
+n1_out="$(cd "$SCRATCH" && bash "$FANOUT_SH" cleanup "$N1_STATE" 2>&1)"
 n1_rc=$?
 set -e
 if [[ "$n1_rc" -eq 0 && "$n1_out" == *"git does not attribute to fan-out"* && -d "$N1_WT" ]] &&
@@ -665,7 +667,7 @@ with open(sys.argv[1], "w") as f:
     json.dump(state, f)
 PYEOF
 set +e
-n2_out="$(bash "$FANOUT_SH" cleanup "$N2_STATE" 2>&1)"
+n2_out="$(cd "$SCRATCH" && bash "$FANOUT_SH" cleanup "$N2_STATE" 2>&1)"
 n2_rc=$?
 set -e
 if [[ "$n2_rc" -eq 0 ]] &&
@@ -691,7 +693,7 @@ with open(sys.argv[1], "w") as f:
     json.dump(state, f)
 PYEOF
 set +e
-n3_out="$(bash "$FANOUT_SH" cleanup "$N3_STATE" 2>&1)"
+n3_out="$(cd "$SCRATCH" && bash "$FANOUT_SH" cleanup "$N3_STATE" 2>&1)"
 n3_rc=$?
 set -e
 if [[ "$n3_rc" -eq 0 ]] &&
@@ -726,7 +728,7 @@ with open(sys.argv[1], "w") as f:
     json.dump(state, f)
 PYEOF
 	set +e
-	n45_out="$(bash "$FANOUT_SH" cleanup "$n45_state" 2>&1)"
+	n45_out="$(cd "$SCRATCH" && bash "$FANOUT_SH" cleanup "$n45_state" 2>&1)"
 	n45_rc=$?
 	set -e
 	if [[ "$n45_rc" -eq 0 && -d "$n45_wt" ]] &&
@@ -762,7 +764,7 @@ with open(sys.argv[1], "w") as f:
     json.dump(state, f)
 PYEOF
 set +e
-o_out="$(bash "$FANOUT_SH" cleanup "$O_STATE" 2>&1)"
+o_out="$(cd "$SCRATCH" && bash "$FANOUT_SH" cleanup "$O_STATE" 2>&1)"
 set -e
 # setup resolves the root physically (pwd -P), so compare against the physical
 # spelling of WORKDIR (macOS mktemp paths sit under the /var -> /private/var link).
