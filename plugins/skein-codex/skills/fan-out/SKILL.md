@@ -209,7 +209,7 @@ re-hash the plan just to get past the guard.
      "plan_file": "<path>",
      "base_branch": "<branch>",
      "base_commit": "<sha>",
-     "repo_root": "<absolute path of the main checkout: first worktree in git worktree list --porcelain>",
+     "repo_root": "<absolute path of the main checkout resolved by fanout_primary_root>",
      "started_at": "<ISO timestamp>",
      "agents": [
        {
@@ -225,8 +225,13 @@ re-hash the plan just to get past the guard.
    }
    ```
 
-   Cleanup compares `repo_root` with the main checkout of the repository it was
-   invoked from, including when the invocation is in a linked checkout.
+   Start with the first `worktree` entry from `git worktree list --porcelain`.
+   If that path is Git's common directory or lies inside it, resolve the main
+   checkout with `git --git-dir="$common" rev-parse --show-toplevel`, where
+   `common` is from `git rev-parse --path-format=absolute --git-common-dir`.
+   Verify the resolved checkout's `git rev-parse --absolute-git-dir` identifies
+   that common directory. Stop if Git cannot identify the main checkout.
+   Cleanup compares `repo_root` with this path, including in a linked checkout.
 
 5. **Print summary**:
    ```
@@ -346,13 +351,12 @@ Run from the checkout where fan-out was started:
 "${SKILL_DIR}/fan-out.sh" cleanup .fan-out-state.json
 ```
 
-Git's worktree listing identifies fan-out siblings attached to branches under
-`fanout/`. Cleanup removes those worktrees, keeps workers whose base is checked
-out in another checkout, and reports any state-file paths that Git does not
-attribute to fan-out. It also checks versioned run records for task
-branches whose worktrees were removed earlier. It deletes a branch and its record
-after verifying its tip is merged into the base ref named in its record and the branch is
-free of worktrees and paused rebases. Any unmerged `fanout/*` branches stay local regardless of their
+Cleanup removes a registered fan-out worktree only when the state file names
+it and its valid run record matches both the registered path and the current
+base branch. It reports why other registered workers are kept. Cleanup also
+checks versioned run records for task branches whose worktrees were removed
+earlier. It deletes a branch and its record after verifying its tip is merged
+into the recorded base ref and no worktree, paused rebase or bisect uses it. Any unmerged `fanout/*` branches stay local regardless of their
 configured upstream. Branches with a missing base or invalid or absent record also stay local.
 Cleanup lists refused records with commands for manual removal. It drops valid records
 whose branch is missing and removes `.fan-out-state.json`. If the state file is already
