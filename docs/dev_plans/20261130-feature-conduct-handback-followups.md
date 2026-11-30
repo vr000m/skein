@@ -137,7 +137,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 
 - [x] Phase 1: Probe timeout visibility and test isolation
 - [x] Phase 2: Hand-back hook and retry role
-- [ ] Phase 3: Decision record and docs
+- [x] Phase 3: Decision record and docs
 
 ## Findings
 
@@ -158,7 +158,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 
 ## Promoted Decisions
 
-(none yet; Phase 3 adds the link)
+- `docs/decisions/20261130-hard-handback-when-no-tests-resolve.md`: conduct hands back when no test command resolves
 
 ## Final Results
 
