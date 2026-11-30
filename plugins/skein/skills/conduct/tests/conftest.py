@@ -33,6 +33,19 @@ import pytest
 from conductor import StateLock as _RealStateLock
 
 
+@pytest.fixture(autouse=True)
+def clear_just_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "JUST_DRY_RUN",
+        "JUST_NO_DEPS",
+        "JUST_ALLOW_MISSING",
+        "JUST_JUSTFILE",
+        "JUST_JUSTFILE_NAME",
+        "JUST_WORKING_DIRECTORY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 class LockAcquisitionCounter:
     """Counts successful ``StateLock.acquire()`` calls inside ``conductor``.
 

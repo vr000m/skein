@@ -135,13 +135,14 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 
 ## Progress
 
-- [ ] Phase 1: Probe timeout visibility and test isolation
+- [x] Phase 1: Probe timeout visibility and test isolation
 - [ ] Phase 2: Hand-back hook and retry role
 - [ ] Phase 3: Decision record and docs
 
 ## Findings
 
-- (append findings here as work proceeds)
+- Phase 1: Baseline recorded earlier by the spec-and-testing lens: with `JUST_DRY_RUN`, `JUST_NO_DEPS`, `JUST_ALLOW_MISSING` exported the Claude conduct suite failed 42 tests (20 in `test_ci_parity.py`, 22 in `test_conductor_harness.py`). After the fix both mirrors pass 1239 tests with the names exported (plus `JUST_JUSTFILE=/nonexistent`); parity guard 5/5.
+- Phase 1 advisory review (opus): no Critical or Important. Deferred Minor: `justfile_has_recipe` adds the `JUST_*` guard note before checking that a justfile exists, so a repo with no justfile and an inherited `JUST_DRY_RUN` gets a misleading "just probe skipped" warning. Fix is to move the guard after the existence check in `repo_probes.py` (Codex first, then copy); not done in Phase 1.
 
 ### Review Waivers
 

@@ -10,12 +10,19 @@ import tempfile
 from pathlib import Path
 
 
-def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
+def justfile_has_recipe(
+    repo_root: Path, recipe: str, notes: list[str] | None = None
+) -> bool:
     """Detect an active local recipe callable without arguments or confirmation."""
     if any(
         os.environ.get(name, "false") != "false"
         for name in ("JUST_DRY_RUN", "JUST_NO_DEPS", "JUST_ALLOW_MISSING")
     ):
+        if notes is not None:
+            notes.append(
+                "just probe skipped because JUST_DRY_RUN, JUST_NO_DEPS, "
+                "or JUST_ALLOW_MISSING is active"
+            )
         return False
     if not any((repo_root / name).is_file() for name in ("justfile", "Justfile")):
         return False
@@ -80,6 +87,10 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
                     return False
                 pending.append((*module_path, *name.split("::")))
         return True
+    except subprocess.TimeoutExpired as exc:
+        if notes is not None:
+            notes.append(f"just probe timed out after {exc.timeout}s")
+        return False
     except (
         OSError,
         subprocess.SubprocessError,
@@ -91,7 +102,9 @@ def justfile_has_recipe(repo_root: Path, recipe: str) -> bool:
         return False
 
 
-def makefile_has_target(repo_root: Path, target: str) -> bool:
+def makefile_has_target(
+    repo_root: Path, target: str, notes: list[str] | None = None
+) -> bool:
     """Detect an explicit rule in GNU Make's database before it builds goals."""
     if not (repo_root / "Makefile").is_file():
         return False
@@ -140,6 +153,10 @@ def makefile_has_target(repo_root: Path, target: str) -> bool:
                 errors="surrogateescape",
                 timeout=5,
             )
+    except subprocess.TimeoutExpired as exc:
+        if notes is not None:
+            notes.append(f"make probe timed out after {exc.timeout}s")
+        return False
     except (OSError, subprocess.SubprocessError):
         return False
     diagnostics = result.stderr.splitlines()

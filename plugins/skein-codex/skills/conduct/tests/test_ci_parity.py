@@ -498,18 +498,66 @@ def test_make_probe_fails_closed_without_make_or_on_timeout(tmp_path, monkeypatc
     from conduct.repo_probes import makefile_has_target
 
     (tmp_path / "Makefile").write_text("test:\n")
+    notes: list[str] = []
     with monkeypatch.context() as missing_make:
         missing_make.setenv("PATH", str(tmp_path))
-        assert not makefile_has_target(tmp_path, "test")
+        assert makefile_has_target(tmp_path, "test", notes=notes) is False
+        assert notes == []
+
+    run = subprocess.run
 
     def time_out(argv, **kwargs):
+        if argv[0] != "make":
+            return run(argv, **kwargs)
         assert kwargs["stdin"] == subprocess.DEVNULL
         assert kwargs["env"]["LC_ALL"] == "C"
         assert kwargs["timeout"] > 0
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
     monkeypatch.setattr(subprocess, "run", time_out)
-    assert not makefile_has_target(tmp_path, "test")
+    assert makefile_has_target(tmp_path, "test", notes=notes) is False
+    assert notes == ["make probe timed out after 5s"]
+
+
+def test_just_probe_timeout_adds_note(tmp_path, monkeypatch):
+    from conduct.repo_probes import justfile_has_recipe
+
+    (tmp_path / "justfile").write_text("test:\n")
+    run = subprocess.run
+
+    def time_out(argv, **kwargs):
+        if argv[0] == "just":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", time_out)
+    notes: list[str] = []
+    assert justfile_has_recipe(tmp_path, "test", notes=notes) is False
+    assert notes == ["just probe timed out after 5s"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "filename", "probe"),
+    [
+        ("make", "Makefile", conductor.makefile_has_target),
+        ("just", "justfile", conductor.justfile_has_recipe),
+    ],
+)
+def test_probe_subprocess_errors_add_no_note(
+    tmp_path, monkeypatch, tool, filename, probe
+):
+    (tmp_path / filename).write_text("test:\n")
+    run = subprocess.run
+
+    def fail(argv, **kwargs):
+        if argv[0] == tool:
+            raise subprocess.CalledProcessError(1, argv)
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    notes: list[str] = []
+    assert probe(tmp_path, "test", notes=notes) is False
+    assert notes == []
 
 
 def test_detect_ci_entrypoint_ignores_indented_targets(tmp_path: Path) -> None:

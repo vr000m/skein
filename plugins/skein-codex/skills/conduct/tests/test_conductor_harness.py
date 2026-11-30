@@ -1335,8 +1335,8 @@ def test_advisory_and_phase_share_test_command_resolution(
     calls = []
     resolve = conductor._resolve_test_cmd
 
-    def track_resolution(options, phase=None):
-        value = resolve(options, phase)
+    def track_resolution(options, phase=None, notes=None):
+        value = resolve(options, phase, notes=notes)
         calls.append((phase.label if phase else None, value))
         return value
 
@@ -1354,6 +1354,49 @@ def test_advisory_and_phase_share_test_command_resolution(
     assert (
         "Unfinished phases with no test command" in capsys.readouterr().err
     ) == advises
+
+
+@pytest.mark.parametrize("no_tests", [False, True])
+def test_make_probe_timeout_stops_resolution_before_just(
+    repo, monkeypatch, capsys, no_tests
+):
+    (repo / "Makefile").write_text("check:\n\ttrue\n")
+    (repo / "justfile").write_text("test:\n  true\n")
+    assert _repo_default_test_cmd(repo) == "just test"
+    plan = _scratch_plan(repo, PLAN_NO_TEST_CMD)
+    spawner = _phase_spawner(repo)
+    runner = StubTestRunner()
+    run = subprocess.run
+    probes = []
+
+    def time_out_make(argv, **kwargs):
+        if argv[0] in ("make", "just"):
+            probes.append(argv[0])
+        if argv[0] == "make":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", time_out_make)
+    assert _repo_default_test_cmd(repo) is None
+    assert probes == ["make"]
+    probes.clear()
+
+    result = conduct(ConductOptions(plan, repo, spawner, runner, no_tests=no_tests))
+
+    warning = "  Warning: make probe timed out after 5s"
+    stderr = capsys.readouterr().err
+    assert result.status == "awaiting_user"
+    assert result.summary.count(warning) == stderr.count(warning) == 1
+    assert runner.calls == []
+    if no_tests:
+        assert probes == ["make"]
+        assert result.state["completed_phases"][0]["tests"] == "skipped"
+        _assert_skipped_trailers(repo, plan)
+    else:
+        assert probes == ["make", "make"]
+        assert "Unfinished phases with no test command" in stderr
+        assert "Phase 1 has no test command" in result.summary
+        assert result.state["completed_phases"] == [] and not spawner.calls
 
 
 @pytest.mark.parametrize(
@@ -2377,12 +2420,10 @@ def test_phase_with_justfile_only_uses_test_recipe_or_hands_back(repo, recipe):
 @pytest.mark.parametrize("setting", [None, "false", "true"])
 @pytest.mark.parametrize("no_tests", [False, True])
 def test_automatic_just_test_honours_the_test_gate(
-    repo, monkeypatch, guard, setting, no_tests
+    repo, monkeypatch, capsys, guard, setting, no_tests
 ):
     from conduct.runner import run_tests
 
-    for name in ("JUST_DRY_RUN", "JUST_NO_DEPS", "JUST_ALLOW_MISSING"):
-        monkeypatch.delenv(name, raising=False)
     if setting is not None:
         monkeypatch.setenv(guard, setting)
     (repo / "justfile").write_text(
@@ -2394,6 +2435,10 @@ def test_automatic_just_test_honours_the_test_gate(
 
     result = conduct(ConductOptions(plan, repo, spawner, run_tests, no_tests=no_tests))
 
+    warning = "just probe skipped because"
+    expected_notes = int(setting == "true")
+    assert result.summary.count(warning) == expected_notes
+    assert capsys.readouterr().err.count(warning) == expected_notes
     assert not (repo / "default-ran").exists()
     if setting == "true" and not no_tests:
         assert result.status == "awaiting_user"

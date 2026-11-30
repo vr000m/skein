@@ -1410,12 +1410,14 @@ def _spawn_strategy(phase: Phase) -> tuple[str, str]:
     return "parallel", "disjoint paths"
 
 
-def _resolve_test_cmd(opts: ConductOptions, phase: Phase | None = None) -> str | None:
+def _resolve_test_cmd(
+    opts: ConductOptions, phase: Phase | None = None, notes: list[str] | None = None
+) -> str | None:
     if opts.test_cmd_override:
         return opts.test_cmd_override
     if phase is not None and phase.test_command:
         return phase.test_command
-    return _repo_default_test_cmd(opts.repo_root)
+    return _repo_default_test_cmd(opts.repo_root, notes=notes)
 
 
 def detect_lint_command(repo_root: Path) -> list[str] | None:
@@ -1470,7 +1472,9 @@ def default_lint_check(repo_root: Path) -> str | None:
     return f"{cmd} (exit {proc.returncode}):\n{output[-2000:]}"
 
 
-def _repo_default_test_cmd(repo_root: Path) -> str | None:
+def _repo_default_test_cmd(
+    repo_root: Path, notes: list[str] | None = None
+) -> str | None:
     """Detect the repository default from SKILL.md Step 2b.
 
     Probes in this order:
@@ -1495,11 +1499,14 @@ def _repo_default_test_cmd(repo_root: Path) -> str | None:
         if "[tool.pytest.ini_options]" in text:
             return "uvx pytest"
 
-    if makefile_has_target(repo_root, "test"):
-        return "make test"
-
-    if justfile_has_recipe(repo_root, "test"):
-        return "just test"
+    if notes is None:
+        notes = []
+    for tool, probe in (("make", makefile_has_target), ("just", justfile_has_recipe)):
+        before = len(notes)
+        if probe(repo_root, "test", notes=notes):
+            return f"{tool} test"
+        if any(note.startswith(f"{tool} probe timed out ") for note in notes[before:]):
+            return None
     return None
 
 
@@ -1595,7 +1602,7 @@ def _run_phase(
     opts: ConductOptions,
     state: dict,
     phase: Phase,
-    command_advisory: str | None = None,
+    command_advisory: tuple[str, ...] = (),
     autonomous: bool = False,
 ) -> ConductResult:
     # Phase-start reset is guarded on entering a NEW phase (different title
@@ -1616,7 +1623,9 @@ def _run_phase(
     # ``_CommitHookFailure``); nothing is persisted, so every --resume
     # re-resolves. No command and no --no-tests → hand back now, so no
     # worker output is left staged and --resume spawns each worker once.
-    test_cmd = _resolve_test_cmd(opts, phase)
+    probe_notes: list[str] = []
+    test_cmd = _resolve_test_cmd(opts, phase, notes=probe_notes)
+    probe_warnings = [f"  Warning: {note}" for note in probe_notes]
     if test_cmd is None and not opts.no_tests:
         resume = _resume_command(opts)
         blocker = (
@@ -1625,7 +1634,9 @@ def _run_phase(
             f"- Add a **Test command:** slot, then resume: {resume}\n"
             f"- Explicitly skip tests: {resume} --no-tests"
         )
-        summary = f"{command_advisory}\n{blocker}" if command_advisory else blocker
+        summary = "\n".join(
+            dict.fromkeys((*command_advisory, *probe_warnings, blocker))
+        )
         state["status"] = "awaiting_user"
         state["blocker"] = blocker
         state["last_summary"] = summary
@@ -1636,6 +1647,8 @@ def _run_phase(
             summary=summary,
             next_command=f"Run: {resume}",
         )
+    if probe_warnings:
+        print("\n".join(probe_warnings), file=sys.stderr)
     tests_status: TestsStatus = "skipped" if test_cmd is None else "passed"
     state["blocker"] = None
     _persist_state(opts, state)
@@ -1719,7 +1732,7 @@ def _run_phase(
             else None
         )
         if result is None or (result.returncode == 0 and not result.timed_out):
-            warnings: list[str] = []
+            warnings = probe_notes.copy()
             validation_result = _run_validation_if_present(opts, state, phase, warnings)
             if validation_result is not None:
                 return validation_result
@@ -1730,6 +1743,7 @@ def _run_phase(
             except _CommitHookFailure as exc:
                 exc.test_cmd = test_cmd
                 exc.tests_status = tests_status
+                exc.probe_notes = probe_notes
                 raise
             if commit_outcome.status != "running":
                 return commit_outcome
@@ -1915,6 +1929,7 @@ class _CommitHookFailure(Exception):
     # phase-start resolution instead of resolving again (SKILL.md Step 2b).
     test_cmd: str | None
     tests_status: TestsStatus
+    probe_notes: list[str]
 
     def __init__(self, output: str) -> None:
         self.output = output
@@ -2030,19 +2045,21 @@ def conduct(opts: ConductOptions) -> ConductResult:
         # test command, so an autonomous run learns about a later commandless
         # phase before spawning any worker. It is also folded into the
         # no-command handback summary (SKILL.md Step 2b).
-        command_advisory = None
+        command_advisory = ()
         if not opts.no_tests:
             missing_slots = [
                 f"{p.label} ({p.title})"
                 for p in phases[len(state.get("completed_phases", [])) :]
                 if not p.test_command
             ]
-            if missing_slots and _resolve_test_cmd(opts) is None:
+            advisory_notes: list[str] = []
+            if missing_slots and _resolve_test_cmd(opts, notes=advisory_notes) is None:
                 command_advisory = (
                     "Unfinished phases with no test command: "
-                    + ", ".join(missing_slots)
+                    + ", ".join(missing_slots),
+                    *(f"  Warning: {note}" for note in advisory_notes),
                 )
-                print(command_advisory, file=sys.stderr)
+                print("\n".join(command_advisory), file=sys.stderr)
 
         # Resolve max_phases inline at entry: parsed phase count is not known
         # in ``ConductOptions.__post_init__``. ``None`` → ``len(phases) + 1``
@@ -2092,6 +2109,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
                     hook_fail.output,
                     test_cmd=hook_fail.test_cmd,
                     tests_status=hook_fail.tests_status,
+                    probe_notes=hook_fail.probe_notes,
                     autonomous=opts.autonomous,
                 )
             # Hard-stop or handback: return immediately.
@@ -2139,6 +2157,7 @@ def _retry_after_hook_failure(
     *,
     test_cmd: str | None,
     tests_status: TestsStatus,
+    probe_notes: list[str],
     autonomous: bool = False,
 ) -> ConductResult:
     """Respawn implementer with hook output as test_failures, then re-enter.
@@ -2201,7 +2220,7 @@ def _retry_after_hook_failure(
                 iteration = state["iteration_count"]
                 continue
 
-        warnings: list[str] = []
+        warnings = probe_notes.copy()
         validation_result = _run_validation_if_present(opts, state, phase, warnings)
         if validation_result is not None:
             return validation_result
