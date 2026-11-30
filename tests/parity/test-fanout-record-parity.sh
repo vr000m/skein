@@ -160,7 +160,7 @@ expect_violation "publish PR lookup loses its base filter in one copy" "$mutant"
 sed 's/git merge --quiet --no-squash --no-ff --commit /git merge --quiet --no-ff /' "$CLAUDE_SH" >"$mutant"
 expect_violation "merge stops forcing a merge commit in one copy" "$mutant" cmd_merge
 
-sed 's/\[\[ ! -L \.git && \. -ef "\$top" /[[ ! -L .git \&\& "$PWD" == "$top" /' "$CLAUDE_SH" >"$mutant"
+sed 's/! \. -ef "\$top" ||/"$PWD" != "$top" ||/' "$CLAUDE_SH" >"$mutant"
 expect_violation "checkout-root identity compares spellings in one copy" "$mutant" fanout_checkout_root
 
 sed 's/git remote get-url --push --all origin/git remote get-url --push origin/' "$CLAUDE_SH" >"$mutant"
