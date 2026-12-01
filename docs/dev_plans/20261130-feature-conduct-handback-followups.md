@@ -152,6 +152,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 
 ## Issues & Solutions
 
+- Superseded by the code-review follow-ups (see Final Results): Requirement 1's skip trailer reads `Tests: skipped (test-command probe timed out)` when a probe timeout caused the skip, and the Constraints' "`ci_parity.py` callers and lint probe stay untouched" no longer holds: both now stop on a `just`/`make` timeout (ci-parity blocks with the note; preflight lint is skipped with a stderr warning).
 - Dropped from scope: the Codex `quick` Review Gates value is intentional (Codex-only, documented in both `dev-plan` SKILL.md files), so no change.
 - Fan-out hardening (parity-guard entry for `fanout_plan_sha256`, slug bug, Git ≥2.36 floor for `worktree list -z`, 64-hex path length, `primary-root` subcommand) is a separate plan on its own branch.
 - `on_handback` has no production setter in `plugins/` and three call sites before Phase 2 (Claude L979, L1386, L1949) and four after it added the no-command hand-back (Claude L1645); only field-name lists in the harness tests reference it.

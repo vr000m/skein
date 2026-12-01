@@ -1998,7 +1998,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
         max_phases_cap = (
             opts.max_phases if opts.max_phases is not None else len(phases) + 1
         )
-        command_advisory = ()
+        command_advisory: tuple[str, ...] = ()
         if not opts.no_tests:
             missing_slots = [
                 f"{p.label} ({p.title})"

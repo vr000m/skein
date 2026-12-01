@@ -2075,7 +2075,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
         # test command, so an autonomous run learns about a later commandless
         # phase before spawning any worker. It is also folded into the
         # no-command handback summary (SKILL.md Step 2b).
-        command_advisory = ()
+        command_advisory: tuple[str, ...] = ()
         if not opts.no_tests:
             missing_slots = [
                 f"{p.label} ({p.title})"

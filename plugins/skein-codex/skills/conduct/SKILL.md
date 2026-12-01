@@ -26,7 +26,7 @@ Helper modules for preflight and state handling:
 - `runner.py` — test-command subprocess wrapper with portable wall-clock timeout via a dedicated subprocess session plus explicit process-group termination. Returns `TestResult(returncode, output, timed_out, duration_seconds)`.
 - `progress.py` — fix-loop progress signatures. It probes `git diff --cached --stat -w` once per process and falls back to sorted `--name-only` canonicalisation with a one-shot warning if local git rejects that flag combination.
 - `repo_probes.py` — shared Just, Make and npm probes for phase tests, lint and local CI. Each takes the repository root and the recipe, target or script name. The Just and Make probes accept an optional `notes` list for diagnostics.
-- `ci_parity.py` — local CI entrypoint detection for the end-of-plan parity gate. Detection priority is `just ci`, `make ci`, `npm run ci`, then `cargo test --all`. Workflow files do not provide a local entrypoint.
+- `ci_parity.py` — local CI entrypoint detection for the end-of-plan parity gate. Detection priority is `just ci`, `make ci`, `npm run ci`, then `cargo test --all`. Workflow files do not provide a local entrypoint. If a `just` or `make` probe times out, stop detection before trying `npm` or `cargo` and block the gate with `ci-parity entrypoint not detected`, appending the probe notes to the blocker and diagnostic.
 
 Deterministic tests under `tests/` (run via `uvx pytest plugins/skein-codex/skills/conduct/tests/ -v && bash plugins/skein-codex/skills/conduct/tests/test_skill_spawn_grep.sh`).
 
@@ -117,7 +117,7 @@ The marker acts as a **contract / workspace divider**. Everything above the mark
 
 ### 3. Optional pre-commit health check
 
-Preflight does **not** automatically execute repo-defined lint entrypoints. If the caller explicitly supplies a lint/preflight check, run it and hard-stop on failure with: `Tree has pre-existing lint/hook failures; fix them before running this skill`.
+Preflight does **not** automatically execute repo-defined lint entrypoints. If the caller explicitly supplies a lint/preflight check, run it and hard-stop on failure with: `Tree has pre-existing lint/hook failures; fix them before running this skill`. If the `make lint` probe times out, stop lint detection before trying `npm run lint` or `ruff check .`, skip the lint check, and print `  Warning: make probe timed out after Ns` to stderr.
 
 ### 4. State file load
 
@@ -181,7 +181,7 @@ Resolve once per phase before spawning either worker. Use the first match:
 3. Probe repo defaults in this order:
    - `package.json` with a `scripts.test` entry → `npm test`. Parse JSON as UTF-8 with an optional leading BOM and require a nonempty string in the top-level `scripts` object.
    - `pyproject.toml` with `[tool.pytest.ini_options]` → `uvx pytest`.
-   - `Makefile` with an explicit `test` rule in Make's parsed database → `make test`. Skip this probe if a distinct `GNUmakefile` or `makefile` takes precedence, Make is unavailable, or the database cannot be read. A lowercase spelling of the same file on a case-insensitive filesystem is accepted. A missing required include needs an explicit recipe for that file in the database. Missing optional includes are allowed. Reading the database expands the Makefile's `$(shell ...)` calls, so the probe trusts the Makefile exactly as far as running `make test` or `make lint`, which conduct does anyway.
+   - `Makefile` with an explicit `test` rule in Make's parsed database → `make test`. Skip this probe if a distinct `GNUmakefile` or `makefile` takes precedence, Make is unavailable, or the database cannot be read (a timeout is different: it stops resolution, see below). A lowercase spelling of the same file on a case-insensitive filesystem is accepted. A missing required include needs an explicit recipe for that file in the database. Missing optional includes are allowed. Reading the database expands the Makefile's `$(shell ...)` calls, so the probe trusts the Makefile exactly as far as running `make test` or `make lint`, which conduct does anyway.
    - Local `justfile` or `Justfile` with an active `test` recipe callable without arguments → `just test`. From the repo root, inspect `just --dump --dump-format json`. Look for `test` under `recipes`, then resolve a single alias to an unambiguous recipe in that map if needed. Resolve dependency names relative to the declaring module, following each `::` segment through nested `modules` to the owning `recipes` map. Visit each resolved recipe at most once. Reject the root recipe if any dependency cannot be resolved or any reachable recipe, including the root, has a `confirm` attribute. Each root parameter must have a default or be a zero-minimum `star` parameter. Treat the recipe as unavailable if `just` is unavailable, parsing fails, or any of `JUST_DRY_RUN`, `JUST_NO_DEPS` and `JUST_ALLOW_MISSING` is set to a value other than `false`. Plain `just` runs the default recipe, which may be unrelated to tests.
 
 A Just or Make probe timeout fails closed, stops resolution, and appends a note to the no-command handback and entry advisory or, under `--no-tests`, to the phase warnings and stderr, with the commit trailer `Tests: skipped (test-command probe timed out)`.
