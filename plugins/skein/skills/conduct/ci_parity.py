@@ -26,20 +26,28 @@ from repo_probes import (
     justfile_has_recipe,
     makefile_has_target,
     package_json_has_script,
+    probe_timed_out,
 )
 
 
-def detect_ci_entrypoint(repo_root: Path) -> tuple[str, str] | None:
+def detect_ci_entrypoint(
+    repo_root: Path, notes: list[str] | None = None
+) -> tuple[str, str] | None:
     """Return ``(kind, cmd)`` for the first CI entrypoint detected, else None.
+
+    A just or make probe timeout stops detection and returns None.
 
     ``kind`` is one of ``"just"``, ``"make"``, ``"npm"``, ``"cargo"``. ``cmd``
     is the shell-ready command string.
     """
-    if justfile_has_recipe(repo_root, "ci"):
-        return ("just", "just ci")
-
-    if makefile_has_target(repo_root, "ci"):
-        return ("make", "make ci")
+    if notes is None:
+        notes = []
+    for tool, probe in (("just", justfile_has_recipe), ("make", makefile_has_target)):
+        before = len(notes)
+        if probe(repo_root, "ci", notes=notes):
+            return (tool, f"{tool} ci")
+        if probe_timed_out(notes[before:]):
+            return None
 
     if package_json_has_script(repo_root, "ci"):
         return ("npm", "npm run ci")

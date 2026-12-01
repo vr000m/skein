@@ -712,9 +712,9 @@ def test_conduct_test_modules_use_one_cwd_recording_runner(tmp_path):
     assert runner.working_dirs == [tmp_path]
 
 
-def _assert_skipped_trailers(repo: Path) -> None:
+def _assert_skipped_trailers(repo: Path, reason: str = "no test command") -> None:
     body = _git(["show", "-s", "--format=%B", "HEAD"], repo).stdout
-    expected = ["Tests: skipped (no test command)", "Conducted-By: claude"]
+    expected = [f"Tests: skipped ({reason})", "Conducted-By: claude"]
     assert body.rstrip().splitlines()[-2:] == expected
     parsed = subprocess.run(
         ["git", "interpret-trailers", "--parse"],
@@ -1029,15 +1029,42 @@ def test_advisory_and_phase_share_test_command_resolution(
     ) == advises
 
 
-@pytest.mark.parametrize("no_tests", [False, True])
+@pytest.mark.parametrize(
+    ("no_tests", "autonomous", "hook_retry"),
+    [
+        pytest.param(False, False, False, id="handback"),
+        pytest.param(False, True, False, id="autonomous-handback"),
+        pytest.param(True, False, False, id="skip"),
+        pytest.param(True, False, True, id="skip-hook-retry"),
+    ],
+)
 def test_make_probe_timeout_stops_resolution_before_just(
-    repo, monkeypatch, capsys, no_tests
+    repo, monkeypatch, capsys, no_tests, autonomous, hook_retry
 ):
     (repo / "Makefile").write_text("check:\n\ttrue\n")
     (repo / "justfile").write_text("test:\n  true\n")
     assert _repo_default_test_cmd(repo) == "just test"
     plan = _scratch_plan(repo, PLAN_NO_TEST_CMD)
     spawner = _phase_spawner(repo)
+    counter = repo / ".git" / "hook-counter"
+    if hook_retry:
+        hook = repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text(
+            "#!/bin/sh\n"
+            "if [ ! -f .git/hook-counter ]; then\n"
+            "  echo failed > .git/hook-counter\n"
+            '  echo "hook says no" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            "echo passed >> .git/hook-counter\n"
+        )
+        hook.chmod(0o755)
+
+        def retry(req, r):
+            _stage(r, "src/a.py", "x=2\n")
+            return _impl_report(req.iteration, ["src/a.py"])
+
+        spawner.script("implementer", 1, retry)
     runner = StubTestRunner()
     run = subprocess.run
     probes = []
@@ -1054,9 +1081,17 @@ def test_make_probe_timeout_stops_resolution_before_just(
     assert probes == ["make"]
     probes.clear()
 
+    handbacks = []
     result = conduct(
         ConductOptions(
-            plan, repo, spawner, runner, no_tests=no_tests, lint_check=lambda: None
+            plan,
+            repo,
+            spawner,
+            runner,
+            no_tests=no_tests,
+            autonomous=autonomous,
+            on_handback=handbacks.append,
+            lint_check=lambda: None,
         )
     )
 
@@ -1068,11 +1103,19 @@ def test_make_probe_timeout_stops_resolution_before_just(
     if no_tests:
         assert probes == ["make"]
         assert result.state["completed_phases"][0]["tests"] == "skipped"
-        _assert_skipped_trailers(repo)
+        if hook_retry:
+            assert counter.read_text() == "failed\npassed\n"
+            assert "hook says no" in spawner.calls[-1].test_failures
+        _assert_skipped_trailers(repo, "test-command probe timed out")
     else:
         assert probes == ["make", "make"]
-        assert "Unfinished phases with no test command" in stderr
-        assert "Phase 1 has no test command" in result.summary
+        advisory = "Unfinished phases with no test command: 1 (No test command)"
+        assert stderr.endswith(f"{advisory}\n{warning}\n")
+        blocker = result.state["blocker"]
+        assert blocker.startswith(f"{warning}\nPhase 1 has no test command")
+        assert result.summary == f"{advisory}\n{blocker}"
+        assert handbacks == [json.loads(_state_file_for(plan, repo).read_text())]
+        assert handbacks[0]["blocker"] == blocker
         assert result.state["completed_phases"] == [] and not spawner.calls
 
 
@@ -1734,6 +1777,26 @@ def test_detect_lint_command_ignores_indented_make_lint_target(tmp_path, monkeyp
     assert detect_lint_command(tmp_path) is None
 
 
+@pytest.mark.parametrize("fallback", ["npm", "ruff"])
+def test_detect_lint_command_stops_on_make_probe_timeout(
+    tmp_path, monkeypatch, fallback
+):
+    (tmp_path / "Makefile").write_text("lint:\n\ttrue\n")
+    (tmp_path / "package.json").write_text('{"scripts": {"lint": "eslint ."}}\n')
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    monkeypatch.setattr("conductor.shutil.which", _which_stub({"make", fallback}))
+
+    def time_out(argv, **kwargs):
+        assert argv[-1] == "lint"
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", time_out)
+    assert detect_lint_command(tmp_path) is None
+    notes: list[str] = []
+    assert detect_lint_command(tmp_path, notes=notes) is None
+    assert notes == ["make probe timed out after 5s"]
+
+
 def test_detect_lint_command_falls_through_to_npm_run_lint(tmp_path, monkeypatch):
     (tmp_path / "package.json").write_text('{"scripts": {"lint": "eslint ."}}\n')
     monkeypatch.setattr("conductor.shutil.which", _which_stub({"npm"}))
@@ -1756,6 +1819,18 @@ def test_detect_lint_command_skips_ruff_when_no_python_signal(tmp_path, monkeypa
 def test_default_lint_check_returns_none_when_no_tool_available(tmp_path, monkeypatch):
     monkeypatch.setattr("conductor.shutil.which", _which_stub(set()))
     assert default_lint_check(tmp_path) is None
+
+
+def test_default_lint_check_warns_on_make_probe_timeout(tmp_path, monkeypatch, capsys):
+    (tmp_path / "Makefile").write_text("lint:\n\ttrue\n")
+    monkeypatch.setattr("conductor.shutil.which", _which_stub({"make"}))
+
+    def time_out(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", time_out)
+    assert default_lint_check(tmp_path) is None
+    assert capsys.readouterr().err == "  Warning: make probe timed out after 5s\n"
 
 
 def test_default_lint_check_runs_detected_command_and_reports_failure(

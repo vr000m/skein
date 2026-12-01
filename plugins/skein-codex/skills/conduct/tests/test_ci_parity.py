@@ -272,7 +272,9 @@ def test_detect_ci_entrypoint_priority_and_empty(tmp_path: Path) -> None:
 
     tmp_path.joinpath("justfile").unlink()
     (tmp_path / "package.json").write_text(json.dumps({"scripts": {"ci": "echo ci"}}))
-    assert detect_ci_entrypoint(tmp_path) == ("make", "make ci")
+    notes = ["just probe timed out after 5s"]
+    assert detect_ci_entrypoint(tmp_path, notes=notes) == ("make", "make ci")
+    assert notes == ["just probe timed out after 5s"]
 
     tmp_path.joinpath("Makefile").unlink()
     (tmp_path / "Cargo.toml").write_text('[package]\nname = "p"\nversion = "0.1.0"\n')
@@ -283,6 +285,31 @@ def test_detect_ci_entrypoint_priority_and_empty(tmp_path: Path) -> None:
 
     tmp_path.joinpath("Cargo.toml").unlink()
     assert detect_ci_entrypoint(tmp_path) is None
+
+
+@pytest.mark.parametrize("tool", ["just", "make"])
+def test_detect_ci_entrypoint_stops_on_probe_timeout(tmp_path, monkeypatch, tool):
+    from conduct.ci_parity import detect_ci_entrypoint
+
+    if tool == "just":
+        (tmp_path / "justfile").write_text("ci:\n  true\n")
+    _seed_makefile(tmp_path)
+    (tmp_path / "package.json").write_text('{"scripts": {"ci": "true"}}')
+    (tmp_path / "Cargo.toml").write_text("[package]\n")
+    probes = []
+
+    def time_out(argv, **kwargs):
+        probes.append(argv[0])
+        if argv[0] == tool:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        pytest.fail(f"unexpected probe: {argv}")
+
+    monkeypatch.setattr(subprocess, "run", time_out)
+    assert detect_ci_entrypoint(tmp_path) is None
+    assert probes == [tool]
+    notes: list[str] = []
+    assert detect_ci_entrypoint(tmp_path, notes=notes) is None
+    assert notes == [f"{tool} probe timed out after 5s"]
 
 
 @pytest.mark.parametrize(
@@ -534,6 +561,26 @@ def test_just_probe_timeout_adds_note(tmp_path, monkeypatch):
     notes: list[str] = []
     assert justfile_has_recipe(tmp_path, "test", notes=notes) is False
     assert notes == ["just probe timed out after 5s"]
+    assert conductor._repo_default_test_cmd(tmp_path) is None
+
+
+def test_just_probe_adds_no_guard_note_without_justfile(tmp_path, monkeypatch):
+    from conduct.repo_probes import justfile_has_recipe
+
+    monkeypatch.setenv("JUST_DRY_RUN", "true")
+    notes: list[str] = []
+    assert justfile_has_recipe(tmp_path, "ci", notes=notes) is False
+    assert notes == []
+
+
+def test_probe_timed_out_detects_marker_inside_a_warning():
+    from conduct.repo_probes import PROBE_TIMEOUT_MARKER, probe_timed_out
+
+    assert not probe_timed_out([])
+    assert not probe_timed_out(["just probe skipped", "test command timed out"])
+    assert probe_timed_out(
+        ["validation passed", f"  Warning: make {PROBE_TIMEOUT_MARKER} after 5s"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -873,6 +920,38 @@ def test_ci_cmd_override_bypasses_entrypoint_detection(repo, lock_counter) -> No
     assert len(spawn.captured) == 1
     assert spawn.captured[0].ci_entrypoint_kind == "override"
     assert spawn.captured[0].ci_cmd == "echo custom"
+
+
+def test_ci_parity_gate_reports_probe_timeout(repo, monkeypatch):
+    _seed_makefile(repo)
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+    run = subprocess.run
+
+    def time_out_make(argv, **kwargs):
+        if argv[0] == "make":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", time_out_make)
+    result = conduct(
+        ConductOptions(
+            plan,
+            repo,
+            spawner,
+            StubTestRunner(queue=[_passing()]),
+            autonomous=True,
+        )
+    )
+
+    assert result.status == "blocked"
+    assert result.state["blocker"].startswith(
+        "ci-parity entrypoint not detected; pass --ci-cmd or --skip-ci-parity"
+    )
+    note = "make probe timed out after 5s"
+    assert note in result.state["blocker"]
+    assert note in (result.diagnostic or "")
 
 
 def test_ci_parity_standalone_dispatches_only_after_final_resume(repo) -> None:

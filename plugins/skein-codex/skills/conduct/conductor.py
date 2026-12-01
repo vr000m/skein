@@ -55,6 +55,7 @@ from .repo_probes import (
     justfile_has_recipe,
     makefile_has_target,
     package_json_has_script,
+    probe_timed_out,
 )
 from .runner import TestResult, run_tests
 from .schema import SchemaError, parse_report
@@ -938,11 +939,14 @@ def _dispatch_ci_parity_if_eligible(
         kind = "override"
         cmd = opts.ci_cmd
     else:
-        detected = detect_ci_entrypoint(opts.repo_root)
+        notes: list[str] = []
+        detected = detect_ci_entrypoint(opts.repo_root, notes=notes)
         if detected is None:
+            warnings = "".join(f"\n  Warning: {note}" for note in notes)
             state["status"] = "blocked"
             state["blocker"] = (
                 "ci-parity entrypoint not detected; pass --ci-cmd or --skip-ci-parity"
+                + warnings
             )
             state["last_summary"] = state["blocker"]
             _persist_state(opts, state)
@@ -953,6 +957,7 @@ def _dispatch_ci_parity_if_eligible(
                 diagnostic=(
                     "No CI entrypoint detected (just/make/npm/cargo). "
                     "Pass --ci-cmd to run a command or --skip-ci-parity to abandon the gate."
+                    + warnings
                 ),
             )
         kind, cmd = detected
@@ -1279,12 +1284,14 @@ def _run_validation_if_present(
     return None
 
 
-def detect_lint_command(repo_root: Path) -> list[str] | None:
+def detect_lint_command(
+    repo_root: Path, notes: list[str] | None = None
+) -> list[str] | None:
     """SKILL.md Preflight Step 3 probe.
 
     Returns the argv of the first available lint check that applies to this
-    repo, or ``None`` if none apply. Pure detection — does not run anything,
-    so tests can verify the probe order without invoking real subprocesses.
+    repo, or ``None`` if none apply or the Make probe times out. Detection
+    probes for commands without running the lint checks themselves.
 
     Probe order:
       1. ``pre-commit run --all-files`` — needs ``.pre-commit-config.yaml`` and the binary on PATH.
@@ -1298,8 +1305,14 @@ def detect_lint_command(repo_root: Path) -> list[str] | None:
     if pcc.exists() and shutil.which("pre-commit"):
         return ["pre-commit", "run", "--all-files"]
 
-    if shutil.which("make") and makefile_has_target(repo_root, "lint"):
-        return ["make", "lint"]
+    if shutil.which("make"):
+        if notes is None:
+            notes = []
+        before = len(notes)
+        if makefile_has_target(repo_root, "lint", notes=notes):
+            return ["make", "lint"]
+        if probe_timed_out(notes[before:]):
+            return None
 
     if shutil.which("npm") and package_json_has_script(repo_root, "lint"):
         return ["npm", "run", "lint"]
@@ -1320,8 +1333,12 @@ def default_lint_check(repo_root: Path) -> str | None:
     when the configured check passed. Returns the captured stdout+stderr tail
     when the check exits non-zero — that text becomes the preflight diagnostic.
     """
-    argv = detect_lint_command(repo_root)
+    notes: list[str] = []
+    argv = detect_lint_command(repo_root, notes=notes)
     if argv is None:
+        if probe_timed_out(notes):
+            for note in notes:
+                print(f"  Warning: {note}", file=sys.stderr)
         return None
     proc = subprocess.run(
         argv, cwd=str(repo_root), capture_output=True, text=True, check=False
@@ -1344,6 +1361,9 @@ def _repo_default_test_cmd(
       3. ``Makefile`` with a ``test:`` target → ``make test``.
       4. ``justfile`` or ``Justfile`` with a callable ``test`` recipe and ``just``
          available to run it and its dependencies → ``just test`` from the repository root.
+
+    If Make or Just times out, stop resolution and return ``None`` with a note.
+    A Make timeout stops resolution before probing ``just test``.
     """
     if package_json_has_script(repo_root, "test"):
         return "npm test"
@@ -1363,7 +1383,7 @@ def _repo_default_test_cmd(
         before = len(notes)
         if probe(repo_root, "test", notes=notes):
             return f"{tool} test"
-        if any(note.startswith(f"{tool} probe timed out ") for note in notes[before:]):
+        if probe_timed_out(notes[before:]):
             return None
     return None
 
@@ -1503,8 +1523,12 @@ def _run_phase(
             f"- Add a **Test command:** slot, then resume: {resume}\n"
             f"- Explicitly skip tests: {resume} --no-tests"
         )
+        blocker = "\n".join((*probe_warnings, blocker))
+        # Deduplicate warnings already in the advisory, preserving the resume text.
         summary = "\n".join(
-            dict.fromkeys((*command_advisory, *probe_warnings, blocker))
+            dict.fromkeys(
+                (*command_advisory, *blocker.split("\n", len(probe_warnings)))
+            )
         )
         state["status"] = "awaiting_user"
         state["blocker"] = blocker
@@ -1735,7 +1759,12 @@ def _commit_phase(
         f"(skill: conduct, plan: {opts.plan_path}, phase: {phase.label})"
     )
     if tests_status == "skipped":
-        trailers = f"Tests: skipped (no test command)\n{trailers}"
+        reason = (
+            "test-command probe timed out"
+            if probe_timed_out(warnings)
+            else "no test command"
+        )
+        trailers = f"Tests: skipped ({reason})\n{trailers}"
     staged_paths = _staged_paths(opts.repo_root)
     proc = _git(
         ["commit", "-m", commit_msg, "-m", trailers], opts.repo_root, check=False
