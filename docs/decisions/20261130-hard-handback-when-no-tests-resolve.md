@@ -12,7 +12,7 @@ When no test command resolves for a phase, `conduct` hands back before any worke
 
 - The command resolves from `--test-cmd`, the phase's `**Test command:**` slot, or a repository default, in that order.
 - `--no-tests` is the only way to skip tests. A phase then commits with the trailer `Tests: skipped (no test command)`.
-- Resolution runs once per phase per call site, and the no-command hand-back fires once per phase: the entry advisory, the hand-back and the retry path each resolve once, not per attempt.
+- Resolution runs once per phase per call site, and the no-command hand-back fires once per phase: the entry advisory and the phase start each resolve once, and the hook-retry path reuses the phase-start resolution instead of resolving again.
 - A probe that times out is not "no recipe": `_repo_default_test_cmd` stops at once and never falls through to a later probe's command, and the timeout note reaches the hand-back summary, the entry advisory and, under `--no-tests`, the phase warnings and stderr.
 
 This binds the Claude and Codex conduct mirrors. The Pi conduct skill is unchanged.
