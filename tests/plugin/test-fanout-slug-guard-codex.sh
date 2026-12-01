@@ -286,6 +286,30 @@ expect_refused_base "(j2) base branch 'ma in' is refused" 'ref: refs/heads/ma in
 expect_refused_base "(j3) base branch 'a..b' is refused" 'ref: refs/heads/a..b' 'cannot read current branch'
 expect_refused_base "(j4) a detached HEAD (empty base branch) is refused" "$(git -C "$SCRATCH" rev-parse HEAD)" 'refusing base branch'
 
+# (j5) A hyphen at character 50 of a long base is stripped from the branch and
+# record key. The digest still covers the entire base name.
+j5_prefix="$(printf '%049d' 0 | tr '0' 'a')"
+j5_base="$j5_prefix-topic"
+j5_digest="$(printf '%s' "$j5_base" | shasum -a 256 | awk '{print $1}')"
+j5_key="$j5_prefix-1-long-base--$j5_digest"
+git -C "$SCRATCH" checkout -q -b "$j5_base"
+j5_raw="$(run_setup '1-long-base')"
+j5_rc="$(printf '%s' "$j5_raw" | head -1)"
+j5_out="$(printf '%s' "$j5_raw" | tail -n +2)"
+j5_branch="$(git -C "$SCRATCH" for-each-ref --format='%(refname:short)' 'refs/heads/fanout/*1-long-base*')"
+if [[ "$j5_rc" -eq 0 && "$j5_branch" == "fanout/$j5_key" && -f "$SCRATCH/.git/skein-fanout/$j5_key.rec" ]]; then
+	pass "(j5) a long base slug drops the hyphen at the cut from the branch and record key"
+else
+	fail "(j5) rc=$j5_rc branch='$j5_branch' expected='fanout/$j5_key'"
+fi
+if [[ "$j5_rc" -eq 0 ]]; then
+	git -C "$SCRATCH" worktree remove --force "$j5_out"
+	git -C "$SCRATCH" branch -D "$j5_branch" >/dev/null
+	rm -f -- "$SCRATCH/.git/skein-fanout/${j5_branch#fanout/}.rec"
+fi
+git -C "$SCRATCH" checkout -q main
+git -C "$SCRATCH" branch -D "$j5_base" >/dev/null
+
 # --- (k) task binding: the ordinal, not a slug, is what the caller supplies --
 write_plan
 K_SHA="$(plan_sha)"

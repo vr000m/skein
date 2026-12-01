@@ -149,13 +149,16 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 
 ## Progress
 
-- [ ] Phase 1: Parity guard and slug fix
+- [x] Phase 1: Parity guard, slug budget and record policy
 - [ ] Phase 2: Git floor and primary-root subcommand
-- [ ] Phase 3: Path length measurement and docs
+- [ ] Phase 3: Path length measurement (item 4) and docs
 
 ## Findings
 
 - Review (2026-12-01, /review-plan, 43 findings: 4 Critical, 23 Important, 16 Minor) resolved by rewriting the contract: budgeted task-slug helper (re-strip alone cannot pass the setup fixed point), per-mirror pytest invocations, empty-title rules, "released = tagged" definition with a CHANGELOG warning, inverted parity guard, one parity-guarded Git-floor function, `primary-root` call contract, test-gate and doc-assignment fixes. Verified at review time: Git 2.36.0 added `-z` to `git worktree list --porcelain`; `fanout_base_digest` already uses `shasum -a 256`.
+- Phase 1 red-proof (new cases against the phase-base script): 15 pytest cases and 1 shell case failed. Passing before the fix: 48-char title; bare `- [ ]` (takes no ordinal); `- [ ] ???` and the non-ASCII title in `setup` (existing case k13). Failing: title slugs of 49/50/51 chars, hyphen at the task cutoff and a 60-char title with ids 1 and 10 (both `tasks` lists an over-budget slug and `setup` refuses it with "would be rewritten by slugify"); `- [ ] `, `- [ ] ???` and a non-ASCII title in `tasks` (printed `1-` and exited 0); a long base name with a hyphen at character 50 (doubled hyphen in the branch and record key).
+- Phase 1 slug-consumer sweep: previously valid derived task slugs and stored `slug=` values are preserved; the reader, action validator and setup regex/fixed-point checks accept the same task-slug set; `fanout_worktree_is_ours` keeps its regex predicate. The one changed consumer is `base_slug` in `fanout_branch_for`: a base name with a hyphen at character 50 now derives a different branch and record key, and a record the main build wrote for such a base fails closed. Records stay `v=1`; `git tag --contains` the commit that introduced `fanout_write_record` prints nothing, so `v=1` is untagged.
+- Phase 1 advisory review (opus): inverted guard missed `function name`, `name(){`, `name () {` and a later redefinition of a listed function; fixed (column-zero forms only, plus a duplicate-definition check, three new mutants). Not fixed, noted: `tasks` prints earlier tasks before refusing a later empty-slug one (exit 1); slugify/checklist code sets no `LC_ALL`, so invalid UTF-8 or non-ASCII letters give locale-dependent slugs (predates this plan).
 - (append further findings here as work proceeds)
 
 ## Issues & Solutions

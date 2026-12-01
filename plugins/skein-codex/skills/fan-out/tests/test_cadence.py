@@ -1376,6 +1376,81 @@ def test_publish_retries_a_partially_published_batch(repo, publication, trace):
 
 
 @pytest.mark.parametrize("command", ["setup", "tasks"])
+@pytest.mark.parametrize(
+    "task_id,title,expected_suffix",
+    [
+        pytest.param(1, "a" * 48, "a" * 48, id="48-char-title"),
+        pytest.param(1, "a" * 49, "a" * 48, id="49-char-title"),
+        pytest.param(1, "a" * 50, "a" * 48, id="50-char-title"),
+        pytest.param(1, "a" * 51, "a" * 48, id="51-char-title"),
+        pytest.param(1, "a" * 47 + "-b", "a" * 47, id="hyphen-at-task-cut"),
+        pytest.param(1, "a" * 47 + "-b-" + "c" * 10, "a" * 47, id="60-char-id-1"),
+        pytest.param(10, "a" * 46 + "-bb-" + "c" * 10, "a" * 46, id="60-char-id-10"),
+    ],
+)
+def test_plan_title_slug_budget(repo, command, task_id, title, expected_suffix):
+    plan = repo / "plan.md"
+    plan.write_text(
+        "## Implementation Checklist\n"
+        + "- [x] Earlier task\n" * (task_id - 1)
+        + f"- [ ] {title}\n"
+    )
+    digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+    args = ["--task-id", str(task_id)] if command == "setup" else []
+    result = fanout(
+        repo, command, "--plan", plan, "--plan-sha256", digest, *args, repo, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    slug = f"{task_id}-{expected_suffix}"
+    if command == "tasks":
+        assert result.stdout.splitlines()[-1] == f"{task_id}\t{slug}\t{title}"
+    else:
+        worktree = Path(result.stdout.strip())
+        assert worktree == repo.resolve().with_name(f"repo-fanout-{slug}")
+        assert git(worktree, "branch", "--show-current") == f"fanout/main-{slug}"
+        assert f"slug={slug}" in record_file(repo, slug).read_text().splitlines()
+
+
+@pytest.mark.parametrize("command", ["setup", "tasks"])
+@pytest.mark.parametrize(
+    "line,ignored",
+    [
+        pytest.param("- [ ]", True, id="bare-checkbox"),
+        pytest.param("- [ ] ", False, id="trailing-space"),
+        pytest.param("- [ ] ???", False, id="punctuation-only"),
+        pytest.param("- [ ] 日本語", False, id="non-ascii-only"),
+    ],
+)
+def test_plan_empty_title_slug(repo, command, line, ignored):
+    plan = repo / "plan.md"
+    plan.write_text(
+        f"## Implementation Checklist\n{line}\n- [ ] Next task\n", encoding="utf-8"
+    )
+    digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+    args = ["--task-id", "1"] if command == "setup" else []
+    result = fanout(
+        repo, command, "--plan", plan, "--plan-sha256", digest, *args, repo, check=False
+    )
+    if ignored:
+        assert result.returncode == 0, result.stderr
+        if command == "tasks":
+            assert result.stdout == "1\t1-next-task\tNext task\n"
+        else:
+            assert Path(result.stdout.strip()) == repo.resolve().with_name(
+                "repo-fanout-1-next-task"
+            )
+    else:
+        assert result.returncode != 0, (
+            f"{command} printed {result.stdout!r} and returned 0"
+        )
+        assert "refusing task slug" in result.stderr
+        assert not result.stdout
+        assert not list(repo.parent.glob("repo-fanout-*"))
+        assert not git(repo, "for-each-ref", "refs/heads/fanout/")
+        assert not list(record_file(repo).parent.glob("*.rec"))
+
+
+@pytest.mark.parametrize("command", ["setup", "tasks"])
 @pytest.mark.parametrize("valid_digest", [False, True])
 def test_plan_hash_and_parser_share_one_snapshot(repo, tmp_path, command, valid_digest):
     plan = repo / "task plan.md"
