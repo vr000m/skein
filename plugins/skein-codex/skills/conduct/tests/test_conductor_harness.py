@@ -855,6 +855,54 @@ def test_missing_test_command_hands_back_before_spawning(repo, autonomous, capsy
     assert advisory in result.summary
 
 
+@pytest.mark.parametrize("autonomous", [False, True], ids=["legacy", "autonomous"])
+def test_missing_test_command_calls_handback_after_persisting(repo, autonomous):
+    plan = _scratch_plan(repo, PLAN_NO_TEST_CMD)
+    calls = []
+
+    def on_handback(state):
+        assert state == json.loads(_state_file(repo, plan).read_text())
+        calls.append(state)
+
+    result = conduct(
+        ConductOptions(
+            plan,
+            repo,
+            StubSpawner(repo),
+            StubTestRunner(),
+            autonomous=autonomous,
+            on_handback=on_handback,
+        )
+    )
+
+    assert result.status == "awaiting_user"
+    assert "has no test command" in result.state["blocker"]
+    assert calls == [result.state]
+
+
+def test_completed_phase_calls_plain_handback_once(repo):
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    calls = []
+
+    def on_handback(state):
+        assert state == json.loads(_state_file(repo, plan).read_text())
+        calls.append(state)
+
+    result = conduct(
+        ConductOptions(
+            plan,
+            repo,
+            _phase_spawner(repo),
+            StubTestRunner(queue=[_passing()]),
+            on_handback=on_handback,
+        )
+    )
+
+    assert result.status == "awaiting_user"
+    assert result.state["completed_phases"][0]["tests"] == "passed"
+    assert calls == [result.state]
+
+
 @pytest.mark.parametrize(
     ("line", "allowed"),
     [
@@ -1025,10 +1073,12 @@ def test_conduct_test_modules_use_one_cwd_recording_runner(tmp_path):
     assert runner.working_dirs == [tmp_path]
 
 
-def _assert_skipped_trailers(repo: Path, plan: Path) -> None:
+def _assert_skipped_trailers(
+    repo: Path, plan: Path, reason: str = "no test command"
+) -> None:
     body = _git(["show", "-s", "--format=%B", "HEAD"], repo).stdout
     expected = [
-        "Tests: skipped (no test command)",
+        f"Tests: skipped ({reason})",
         f"Conducted-By: codex (skill: conduct, plan: {plan}, phase: 1)",
     ]
     assert body.rstrip().splitlines()[-2:] == expected
@@ -1335,8 +1385,8 @@ def test_advisory_and_phase_share_test_command_resolution(
     calls = []
     resolve = conductor._resolve_test_cmd
 
-    def track_resolution(options, phase=None):
-        value = resolve(options, phase)
+    def track_resolution(options, phase=None, notes=None):
+        value = resolve(options, phase, notes=notes)
         calls.append((phase.label if phase else None, value))
         return value
 
@@ -1354,6 +1404,95 @@ def test_advisory_and_phase_share_test_command_resolution(
     assert (
         "Unfinished phases with no test command" in capsys.readouterr().err
     ) == advises
+
+
+@pytest.mark.parametrize(
+    ("no_tests", "autonomous", "hook_retry"),
+    [
+        pytest.param(False, False, False, id="handback"),
+        pytest.param(False, True, False, id="autonomous-handback"),
+        pytest.param(True, False, False, id="skip"),
+        pytest.param(True, False, True, id="skip-hook-retry"),
+    ],
+)
+def test_make_probe_timeout_stops_resolution_before_just(
+    repo, monkeypatch, capsys, no_tests, autonomous, hook_retry
+):
+    (repo / "Makefile").write_text("check:\n\ttrue\n")
+    (repo / "justfile").write_text("test:\n  true\n")
+    assert _repo_default_test_cmd(repo) == "just test"
+    plan = _scratch_plan(repo, PLAN_NO_TEST_CMD)
+    spawner = _phase_spawner(repo)
+    counter = repo / ".git" / "hook-counter"
+    if hook_retry:
+        hook = repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text(
+            "#!/bin/sh\n"
+            "if [ ! -f .git/hook-counter ]; then\n"
+            "  echo failed > .git/hook-counter\n"
+            '  echo "hook says no" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            "echo passed >> .git/hook-counter\n"
+        )
+        hook.chmod(0o755)
+
+        def retry(req, r):
+            _stage(r, "src/a.py", "x=2\n")
+            return _impl_report(req.iteration, ["src/a.py"])
+
+        spawner.script("implementer", 1, retry)
+    runner = StubTestRunner()
+    run = subprocess.run
+    probes = []
+
+    def time_out_make(argv, **kwargs):
+        if argv[0] in ("make", "just"):
+            probes.append(argv[0])
+        if argv[0] == "make":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", time_out_make)
+    assert _repo_default_test_cmd(repo) is None
+    assert probes == ["make"]
+    probes.clear()
+
+    handbacks = []
+    result = conduct(
+        ConductOptions(
+            plan,
+            repo,
+            spawner,
+            runner,
+            no_tests=no_tests,
+            autonomous=autonomous,
+            on_handback=handbacks.append,
+        )
+    )
+
+    warning = "  Warning: make probe timed out after 5s"
+    stderr = capsys.readouterr().err
+    assert result.status == "awaiting_user"
+    assert result.summary.count(warning) == stderr.count(warning) == 1
+    assert runner.calls == []
+    if no_tests:
+        assert probes == ["make"]
+        assert result.state["completed_phases"][0]["tests"] == "skipped"
+        if hook_retry:
+            assert counter.read_text() == "failed\npassed\n"
+            assert "hook says no" in spawner.calls[-1].test_failures
+        _assert_skipped_trailers(repo, plan, "test-command probe timed out")
+    else:
+        assert probes == ["make", "make"]
+        advisory = "Unfinished phases with no test command: 1 (No test command)"
+        assert stderr.endswith(f"{advisory}\n{warning}\n")
+        blocker = result.state["blocker"]
+        assert blocker.startswith(f"{warning}\nPhase 1 has no test command")
+        assert result.summary == f"{advisory}\n{blocker}"
+        assert handbacks == [json.loads(_state_file(repo, plan).read_text())]
+        assert handbacks[0]["blocker"] == blocker
+        assert result.state["completed_phases"] == [] and not spawner.calls
 
 
 @pytest.mark.parametrize(
@@ -1432,6 +1571,58 @@ def test_precommit_hook_failure_routes_to_fix_loop(
     assert "phase 1" in log
     impl_calls = [c for c in spawner.calls if c.role == "implementer"]
     assert any("hook says no" in c.test_failures for c in impl_calls)
+
+
+@pytest.mark.parametrize("no_tests", [False, True], ids=["tests-pass", "no-tests"])
+def test_nested_precommit_hook_failure_respawns_implementer_after_mismatch(
+    repo, no_tests
+):
+    counter = repo / ".git" / "hook-counter"
+    counter.write_text("0\n")
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(
+        textwrap.dedent(
+            """\
+            #!/bin/sh
+            n=$(cat .git/hook-counter)
+            echo $((n+1)) > .git/hook-counter
+            if [ "$n" -lt 2 ]; then
+              echo "hook failure $n" >&2
+              exit 1
+            fi
+            """
+        )
+    )
+    hook.chmod(0o755)
+
+    plan = _scratch_plan(repo, PLAN_NO_TEST_CMD if no_tests else PLAN_ONE_PHASE)
+    spawner = _phase_spawner(repo)
+
+    def retry(req, r):
+        _stage(r, "src/a.py", f"v={req.iteration}\n")
+        return _impl_report(
+            req.iteration, ["src/a.py"], test_contract_mismatch=req.iteration == 1
+        )
+
+    spawner.script("implementer", 1, retry)
+    spawner.script("implementer", 2, retry)
+    runner = StubTestRunner(queue=[] if no_tests else [_passing() for _ in range(3)])
+
+    result = conduct(ConductOptions(plan, repo, spawner, runner, no_tests=no_tests))
+
+    assert [(call.role, call.iteration) for call in spawner.calls] == [
+        ("implementer", 0),
+        ("test-writer", 0),
+        ("implementer", 1),
+        ("implementer", 2),
+    ]
+    assert "hook failure 0" in spawner.calls[2].test_failures
+    assert "hook failure 1" in spawner.calls[3].test_failures
+    assert runner.calls == ([] if no_tests else [("true", 300.0)] * 3)
+    assert counter.read_text() == "3\n"
+    assert result.status == "awaiting_user", result.summary
+    expected = "skipped" if no_tests else "passed"
+    assert result.state["completed_phases"][0]["tests"] == expected
 
 
 def test_boundary_commit_failure_diagnostic_is_redacted(repo):
@@ -2377,12 +2568,10 @@ def test_phase_with_justfile_only_uses_test_recipe_or_hands_back(repo, recipe):
 @pytest.mark.parametrize("setting", [None, "false", "true"])
 @pytest.mark.parametrize("no_tests", [False, True])
 def test_automatic_just_test_honours_the_test_gate(
-    repo, monkeypatch, guard, setting, no_tests
+    repo, monkeypatch, capsys, guard, setting, no_tests
 ):
     from conduct.runner import run_tests
 
-    for name in ("JUST_DRY_RUN", "JUST_NO_DEPS", "JUST_ALLOW_MISSING"):
-        monkeypatch.delenv(name, raising=False)
     if setting is not None:
         monkeypatch.setenv(guard, setting)
     (repo / "justfile").write_text(
@@ -2394,6 +2583,10 @@ def test_automatic_just_test_honours_the_test_gate(
 
     result = conduct(ConductOptions(plan, repo, spawner, run_tests, no_tests=no_tests))
 
+    warning = "just probe skipped because"
+    expected_notes = int(setting == "true")
+    assert result.summary.count(warning) == expected_notes
+    assert capsys.readouterr().err.count(warning) == expected_notes
     assert not (repo / "default-ran").exists()
     if setting == "true" and not no_tests:
         assert result.status == "awaiting_user"
@@ -2561,6 +2754,26 @@ def test_detect_lint_command_ignores_indented_make_lint_target(tmp_path, monkeyp
     assert detect_lint_command(tmp_path) is None
 
 
+@pytest.mark.parametrize("fallback", ["npm", "ruff"])
+def test_detect_lint_command_stops_on_make_probe_timeout(
+    tmp_path, monkeypatch, fallback
+):
+    (tmp_path / "Makefile").write_text("lint:\n\ttrue\n")
+    (tmp_path / "package.json").write_text('{"scripts": {"lint": "eslint ."}}\n')
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    monkeypatch.setattr(conductor.shutil, "which", _which_stub({"make", fallback}))
+
+    def time_out(argv, **kwargs):
+        assert argv[-1] == "lint"
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", time_out)
+    assert detect_lint_command(tmp_path) is None
+    notes: list[str] = []
+    assert detect_lint_command(tmp_path, notes=notes) is None
+    assert notes == ["make probe timed out after 5s"]
+
+
 def test_detect_lint_command_falls_through_to_npm_run_lint(tmp_path, monkeypatch):
     (tmp_path / "package.json").write_text('{"scripts": {"lint": "eslint ."}}\n')
     monkeypatch.setattr("conduct.conductor.shutil.which", _which_stub({"npm"}))
@@ -2593,6 +2806,18 @@ def test_detect_lint_command_skips_ruff_when_no_python_signal(tmp_path, monkeypa
 def test_default_lint_check_returns_none_when_no_tool_available(tmp_path, monkeypatch):
     monkeypatch.setattr("conduct.conductor.shutil.which", _which_stub(set()))
     assert default_lint_check(tmp_path) is None
+
+
+def test_default_lint_check_warns_on_make_probe_timeout(tmp_path, monkeypatch, capsys):
+    (tmp_path / "Makefile").write_text("lint:\n\ttrue\n")
+    monkeypatch.setattr(conductor.shutil, "which", _which_stub({"make"}))
+
+    def time_out(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", time_out)
+    assert default_lint_check(tmp_path) is None
+    assert capsys.readouterr().err == "  Warning: make probe timed out after 5s\n"
 
 
 def test_default_lint_check_runs_detected_command_and_reports_failure(
