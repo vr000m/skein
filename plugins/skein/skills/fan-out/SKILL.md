@@ -69,13 +69,19 @@ When invoked, follow these phases in order:
    "${CLAUDE_PLUGIN_ROOT}/skills/fan-out/fan-out.sh" tasks --plan "$PLAN" --plan-sha256 "$PLAN_SHA256" "$REPO_ROOT"
    ```
 
-   Run this ONCE per fan-out and **write the printed `PLAN_SHA256` value down in
+   Run this successfully ONCE per fan-out and **write the printed `PLAN_SHA256` value down in
    your reply**: shell variables do not survive from one Bash tool call to the
    next, so every `setup` call below has to spell that digest as a literal. Each
    output line is `<task-id>\t<task-slug>\t<title>`, one per `- [ ]` **and**
    `- [x]` line under the plan's `Implementation Checklist` heading, numbered
    1-based in file order. Ticked boxes are counted so that a worker ticking one
    mid-run cannot renumber the tasks still to be set up.
+
+   If `tasks` exits non-zero with `refusing task slug … derived for task N` because
+   a title slugifies to nothing, rename that checklist item in the plan so its title
+   contains ASCII letters or digits. Re-run the block to get a new `PLAN_SHA256`
+   from the changed plan, and never try to recover by retrying `setup` or by omitting
+   or forging the digest.
 4. Extract file mappings from the **Technical Specifications > Files to Modify** section
 5. Extract any architecture context from the plan
 

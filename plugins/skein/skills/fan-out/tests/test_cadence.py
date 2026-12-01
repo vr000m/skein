@@ -127,7 +127,8 @@ def test_git_floor_does_not_apply_to_tasks_or_help(repo, versioned_git, command)
 
 
 @pytest.mark.parametrize(
-    "doc", ["README.md", "docs/decisions/20261128-no-push-before-the-gate.md"]
+    "doc",
+    ["README.md", "AGENTS.md", "docs/decisions/20261128-no-push-before-the-gate.md"],
 )
 def test_documented_git_floor_matches_script(doc):
     floor = re.search(
@@ -135,8 +136,14 @@ def test_documented_git_floor_matches_script(doc):
     )
     assert floor is not None, "Missing script Git floor"
     document = SKILL.parents[3] / doc
-    versions = set(re.findall(r"\bGit (\d+\.\d+)\b(?!\.\d)", document.read_text()))
-    assert floor[1] in versions, f"{doc} must include 'Git {floor[1]}'"
+    versions = set(
+        re.findall(
+            r"\b(?:needs|requires) Git (\d+\.\d+) or newer\b", document.read_text()
+        )
+    )
+    assert versions == {floor[1]}, (
+        f"{doc} must state Git {floor[1]} or newer, found floors {sorted(versions)}"
+    )
 
 
 def record_file(repo, slug=TASK_SLUG, branch=None):
