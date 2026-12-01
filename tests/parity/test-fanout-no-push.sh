@@ -127,6 +127,20 @@ position_violations() {
 	return "$found"
 }
 
+# primary_root_violations DIR -> one "VIOLATION [rule]" line per breach of the
+# primary-root contract: SKILL.md runs `fan-out.sh primary-root`, says its output
+# feeds only the state file's repo_root, spells no manual worktree-list
+# derivation, and `fan-out.sh help` lists the subcommand.
+primary_root_violations() {
+	local dir="$1" skill="$1/SKILL.md"
+	grep -qE 'fan-out\.sh"? primary-root' "$skill" || echo "VIOLATION [primary-root-call] SKILL.md does not run fan-out.sh primary-root"
+	grep -qF "only for the state file's \`repo_root\`" "$skill" || echo "VIOLATION [primary-root-scope] SKILL.md does not say primary-root output feeds only the state file's repo_root"
+	if grep -qE 'git worktree list --porcelain' "$skill"; then
+		echo "VIOLATION [primary-root-manual] SKILL.md still spells a manual worktree-list derivation of repo_root"
+	fi
+	grep -qE '^  primary-root ' "$dir/fan-out.sh" || echo "VIOLATION [primary-root-help] fan-out.sh usage does not list primary-root"
+}
+
 check_wording() {
 	local label="$1" dir="$2" prompt skill p5 p6 opt2 p7
 	prompt="$dir/agent-prompt.md"
@@ -190,6 +204,12 @@ check_wording() {
 		fail "$label: SKILL.md spells a base-branch value for the model to substitute"
 	else
 		pass "$label: SKILL.md leaves the base branch to fan-out.sh (no substituted literal)"
+	fi
+
+	if pr_out="$(primary_root_violations "$dir")" && [[ -z "$pr_out" ]]; then
+		pass "$label: SKILL.md derives repo_root through fan-out.sh primary-root, and help lists it"
+	else
+		fail "$label: primary-root contract drifted: $pr_out"
 	fi
 
 	p7="$(awk '/^### Phase 7/{on=1} on{print}' "$skill")"
@@ -314,6 +334,35 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 	awk '{ print } /fan-out\.sh" publish "\$TASK_SLUG"/ { print "\"$FANOUT/fan-out.sh\" merge \"$TASK_SLUG\" \"$EXPECTED_TIP_OID\"" }' "$d/SKILL.md" >"$d/SKILL.md.new"
 	mv "$d/SKILL.md.new" "$d/SKILL.md"
 	expect_violation "$label: helper merge added inside the option-2 block" "$d" helper-merge-scope
+	# expect_primary_violation LABEL DIR RULE -> the primary-root contract must fail naming RULE.
+	expect_primary_violation() {
+		local mlabel="$1" mdir="$2" rule="$3" out
+		out="$(primary_root_violations "$mdir")"
+		if grep -qF "[$rule]" <<<"$out"; then
+			pass "mutant ($mlabel): fails naming [$rule]"
+		else
+			fail "mutant ($mlabel): did not fail naming [$rule]: $out"
+		fi
+	}
+
+	d="$(fresh)"
+	grep -vE 'fan-out\.sh"? primary-root' "$d/SKILL.md" >"$d/SKILL.md.new"
+	mv "$d/SKILL.md.new" "$d/SKILL.md"
+	expect_primary_violation "$label: SKILL.md stops running primary-root" "$d" primary-root-call
+
+	d="$(fresh)"
+	sed "s/only for the state file's \`repo_root\`/for the state file/" "$d/SKILL.md" >"$d/SKILL.md.new"
+	mv "$d/SKILL.md.new" "$d/SKILL.md"
+	expect_primary_violation "$label: SKILL.md drops the state-file-only sentence" "$d" primary-root-scope
+
+	d="$(fresh)"
+	echo 'Start with the first `worktree` entry from `git worktree list --porcelain`.' >>"$d/SKILL.md"
+	expect_primary_violation "$label: SKILL.md regains the manual derivation" "$d" primary-root-manual
+
+	d="$(fresh)"
+	grep -vE '^  primary-root ' "$d/fan-out.sh" >"$d/fan-out.sh.new"
+	mv "$d/fan-out.sh.new" "$d/fan-out.sh"
+	expect_primary_violation "$label: usage stops listing primary-root" "$d" primary-root-help
 done
 
 # Registration: this script must run under `just ci`.

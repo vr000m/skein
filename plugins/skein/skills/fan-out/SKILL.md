@@ -69,13 +69,19 @@ When invoked, follow these phases in order:
    "${CLAUDE_PLUGIN_ROOT}/skills/fan-out/fan-out.sh" tasks --plan "$PLAN" --plan-sha256 "$PLAN_SHA256" "$REPO_ROOT"
    ```
 
-   Run this ONCE per fan-out and **write the printed `PLAN_SHA256` value down in
+   Run this successfully ONCE per fan-out and **write the printed `PLAN_SHA256` value down in
    your reply**: shell variables do not survive from one Bash tool call to the
    next, so every `setup` call below has to spell that digest as a literal. Each
    output line is `<task-id>\t<task-slug>\t<title>`, one per `- [ ]` **and**
    `- [x]` line under the plan's `Implementation Checklist` heading, numbered
    1-based in file order. Ticked boxes are counted so that a worker ticking one
    mid-run cannot renumber the tasks still to be set up.
+
+   If `tasks` exits non-zero with `refusing task slug … derived for task N` because
+   a title slugifies to nothing, rename that checklist item in the plan so its title
+   contains ASCII letters or digits. Re-run the block to get a new `PLAN_SHA256`
+   from the changed plan, and never try to recover by retrying `setup` or by omitting
+   or forging the digest.
 4. Extract file mappings from the **Technical Specifications > Files to Modify** section
 5. Extract any architecture context from the plan
 
@@ -195,13 +201,24 @@ re-hash the plan just to get past the guard.
    PID=$("${CLAUDE_PLUGIN_ROOT}/skills/fan-out/fan-out.sh" spawn "$WORKTREE" "$PROMPT_FILE" "$WORKTREE/fan-out.log" --model sonnet --effort medium)
    ```
 
-4. **Record state**: After spawning all agents, write `.fan-out-state.json` in the checkout that started fan-out:
+4. **Record state**: After spawning all agents, run this from the checkout that started fan-out.
+   ```bash
+   PRIMARY_ROOT=$("${CLAUDE_PLUGIN_ROOT}/skills/fan-out/fan-out.sh" primary-root) || exit $?
+   printf 'repo_root: %s\n' "$PRIMARY_ROOT"
+   ```
+
+   Use its output only for the state file's `repo_root`, and copy the printed value into
+   the state file below, because shell variables do not survive to the next Bash call.
+   Continue to pass the current checkout root to `tasks` and `setup`. Cleanup retains the `-ef` check against the
+   main checkout, including when invoked from a linked worktree.
+
+   Write `.fan-out-state.json` in the checkout that started fan-out.
    ```json
    {
      "plan_file": "<path>",
      "base_branch": "<branch>",
      "base_commit": "<sha>",
-     "repo_root": "<absolute path of the main checkout resolved by fanout_primary_root>",
+     "repo_root": "<value printed by primary-root>",
      "started_at": "<ISO timestamp>",
      "agents": [
        {
@@ -216,14 +233,6 @@ re-hash the plan just to get past the guard.
      ]
    }
    ```
-
-   Start with the first `worktree` entry from `git worktree list --porcelain`.
-   If that path is Git's common directory or lies inside it, resolve the main
-   checkout with `git --git-dir="$common" rev-parse --show-toplevel`, where
-   `common` is from `git rev-parse --path-format=absolute --git-common-dir`.
-   Verify the resolved checkout's `git rev-parse --absolute-git-dir` identifies
-   that common directory. Stop if Git cannot identify the main checkout.
-   Cleanup compares `repo_root` with this path, including in a linked checkout.
 
 5. **Print summary**:
    ```

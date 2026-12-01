@@ -71,7 +71,17 @@ RECORD_FUNCTIONS=(
 	fanout_snapshot_plan
 	fanout_task_record
 	fanout_checklist_lines
+	fanout_plan_sha256
+	fanout_task_slug
+	cmd_status
+	command_supports_effort
+	fanout_require_git_floor
+	cmd_primary_root
 )
+
+# Functions deliberately allowed to differ between the mirrors. Any other
+# column-zero function in either copy must be in RECORD_FUNCTIONS.
+EXEMPT_FUNCTIONS=(usage cmd_spawn cmd_cancel)
 
 # extract FILE NAME -> the function NAME from its column-zero header to the
 # first column-zero closing brace or parenthesis; empty when absent.
@@ -105,6 +115,29 @@ record_violations() {
 		echo "VIOLATION [FANOUT_TASK_SLUG_RE] differs or is missing"
 		found=1
 	fi
+	local file fn listed
+	for file in "$a" "$b"; do
+		while IFS= read -r fn; do
+			listed=0
+			for name in "${RECORD_FUNCTIONS[@]}" "${EXEMPT_FUNCTIONS[@]}"; do
+				[[ "$fn" == "$name" ]] && listed=1
+			done
+			if [[ "$listed" -eq 0 ]]; then
+				echo "VIOLATION [$fn] is neither a record function nor exempt; add it to RECORD_FUNCTIONS or EXEMPT_FUNCTIONS"
+				found=1
+			fi
+		done < <(grep -oE '^(function[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)|^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*' "$file" | sed -E 's/^(function[[:space:]]+)?//; s/[[:space:]]*\(\)$//' | sort -u)
+	done
+	# bash runs the LAST definition of a name, extract() reads the first: a
+	# listed function defined twice in one copy would be silently shadowed.
+	for file in "$a" "$b"; do
+		for name in "${RECORD_FUNCTIONS[@]}"; do
+			if [[ "$(grep -cE "^(function[[:space:]]+)?${name}[[:space:]]*\\(\\)" "$file")" -gt 1 ]]; then
+				echo "VIOLATION [$name] is defined more than once in $file"
+				found=1
+			fi
+		done
+	done
 	return "$found"
 }
 
@@ -186,6 +219,39 @@ expect_violation "primary root stops resolving a git-dir-only first entry in one
 
 sed 's/\[\[ "\$repo_root" -ef "\$primary" \]\] ||$/[[ -d "$repo_root" ]] ||/' "$CLAUDE_SH" >"$mutant"
 expect_violation "cleanup stops binding the state file to the caller's repository in one copy" "$mutant" cmd_cleanup
+
+awk '/^fanout_plan_sha256\(\) / { hit = 1; print; next } hit { $0 = $0 " #mutant"; hit = 0 } { print }' "$CLAUDE_SH" >"$mutant"
+expect_violation "plan digest body edited in one copy" "$mutant" fanout_plan_sha256
+
+{
+	cat "$CLAUDE_SH"
+	printf 'fanout_unlisted_new_function() {\n\ttrue\n}\n'
+} >"$mutant"
+expect_violation "unlisted new function added to one copy" "$mutant" fanout_unlisted_new_function
+
+sed 's/^\(.*\)local -r floor="2.36"$/\1local -r floor="2.35"/' "$CLAUDE_SH" >"$mutant"
+expect_violation "git floor value changed in one copy" "$mutant" fanout_require_git_floor
+
+awk '/^cmd_primary_root\(\) / { hit = 1; print; next } hit { $0 = $0 " #mutant"; hit = 0 } { print }' "$CLAUDE_SH" >"$mutant"
+expect_violation "primary-root body edited in one copy" "$mutant" cmd_primary_root
+
+{
+	cat "$CLAUDE_SH"
+	printf 'function fanout_unlisted_keyword_form {\n\ttrue\n}\n'
+} >"$mutant"
+expect_violation "unlisted function in the function-keyword form added to one copy" "$mutant" fanout_unlisted_keyword_form
+
+{
+	cat "$CLAUDE_SH"
+	printf 'fanout_unlisted_spaced () {\n\ttrue\n}\n'
+} >"$mutant"
+expect_violation "unlisted function with a space before the parentheses added to one copy" "$mutant" fanout_unlisted_spaced
+
+{
+	cat "$CLAUDE_SH"
+	printf 'fanout_task_slug() {\n\ttrue\n}\n'
+} >"$mutant"
+expect_violation "listed function redefined later in one copy (shadows the checked first definition)" "$mutant" fanout_task_slug
 
 # Every listed function: a one-line edit to its first body line in one copy
 # must fail naming it, so no member is silently unextractable or unchecked.

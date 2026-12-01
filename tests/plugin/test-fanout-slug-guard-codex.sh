@@ -24,7 +24,7 @@
 # refs/heads/fanout/main-<slug>. Without that half the fixed-point guard's
 # anti-collision purpose would be untested.
 #
-# BASE BRANCH. setup reads the base from the main checkout's current branch
+# BASE BRANCH. setup reads the base from the supplied checkout's current branch
 # (no caller-spelled base), and it reaches `git worktree add` as a revision
 # argument, so it is validated at the same boundary: a leading '-' (which git
 # would parse as an option), a detached HEAD, and a HEAD git cannot resolve are
@@ -285,6 +285,30 @@ expect_refused_base "(j1) base branch '-main' is refused" 'ref: refs/heads/-main
 expect_refused_base "(j2) base branch 'ma in' is refused" 'ref: refs/heads/ma in' 'cannot read current branch'
 expect_refused_base "(j3) base branch 'a..b' is refused" 'ref: refs/heads/a..b' 'cannot read current branch'
 expect_refused_base "(j4) a detached HEAD (empty base branch) is refused" "$(git -C "$SCRATCH" rev-parse HEAD)" 'refusing base branch'
+
+# (j5) A hyphen at character 50 of a long base is stripped from the branch and
+# record key. The digest still covers the entire base name.
+j5_prefix="$(printf '%049d' 0 | tr '0' 'a')"
+j5_base="$j5_prefix-topic"
+j5_digest="$(printf '%s' "$j5_base" | shasum -a 256 | awk '{print $1}')"
+j5_key="$j5_prefix-1-long-base--$j5_digest"
+git -C "$SCRATCH" checkout -q -b "$j5_base"
+j5_raw="$(run_setup '1-long-base')"
+j5_rc="$(printf '%s' "$j5_raw" | head -1)"
+j5_out="$(printf '%s' "$j5_raw" | tail -n +2)"
+j5_branch="$(git -C "$SCRATCH" for-each-ref --format='%(refname:short)' 'refs/heads/fanout/*1-long-base*')"
+if [[ "$j5_rc" -eq 0 && "$j5_branch" == "fanout/$j5_key" && -f "$SCRATCH/.git/skein-fanout/$j5_key.rec" ]]; then
+	pass "(j5) a long base slug drops the hyphen at the cut from the branch and record key"
+else
+	fail "(j5) rc=$j5_rc branch='$j5_branch' expected='fanout/$j5_key'"
+fi
+if [[ "$j5_rc" -eq 0 ]]; then
+	git -C "$SCRATCH" worktree remove --force "$j5_out"
+	git -C "$SCRATCH" branch -D "$j5_branch" >/dev/null
+	rm -f -- "$SCRATCH/.git/skein-fanout/${j5_branch#fanout/}.rec"
+fi
+git -C "$SCRATCH" checkout -q main
+git -C "$SCRATCH" branch -D "$j5_base" >/dev/null
 
 # --- (k) task binding: the ordinal, not a slug, is what the caller supplies --
 write_plan
@@ -802,6 +826,43 @@ if [[ "$p1_rc" -ne 0 && "$p1_out" == *"refusing positional slug form"* && ! -d "
 else
 	fail "(p1) positional slug form must be refused without FANOUT_TEST_LITERAL_SLUG=1 (rc=$p1_rc): $p1_out"
 fi
+
+# --- (q) the Git floor wins over command-specific input errors --------------
+mkdir "$WORKDIR/old-git-bin"
+cat >"$WORKDIR/old-git-bin/git" <<'GITEOF'
+#!/usr/bin/env bash
+if [[ $# -eq 1 && "$1" == --version ]]; then
+	echo 'git version 2.35.9'
+else
+	echo "unexpected Git call: $*" >&2
+	exit 99
+fi
+GITEOF
+chmod +x "$WORKDIR/old-git-bin/git"
+for q_cmd in inventory publish merge setup cleanup primary-root; do
+	q_args=(invalid)
+	case "$q_cmd" in
+	publish | merge) q_args+=("0000000000000000000000000000000000000000") ;;
+	setup) q_args+=("$SCRATCH") ;;
+	cleanup) q_args+=("extra") ;;
+	esac
+	if q_out="$(cd "$SCRATCH" && PATH="$WORKDIR/old-git-bin:$PATH" bash "$FANOUT_SH" "$q_cmd" "${q_args[@]}" 2>&1)"; then
+		fail "(q) $q_cmd accepted Git 2.35.9: $q_out"
+	elif [[ "$q_out" == *"Git 2.36"* && "$q_out" != *"cannot locate main checkout"* && "$q_out" != *"unexpected Git call"* ]]; then
+		pass "(q) $q_cmd checks the Git floor before command-specific errors"
+	else
+		fail "(q) $q_cmd did not report the Git floor first: $q_out"
+	fi
+done
+
+# --- (r) help advertises the state-file root command -----------------------
+for r_cmd in help --help; do
+	if r_out="$(bash "$FANOUT_SH" "$r_cmd")" && [[ "$r_out" == *$'\n  primary-root '* ]]; then
+		pass "(r) $r_cmd lists primary-root"
+	else
+		fail "(r) $r_cmd omitted primary-root"
+	fi
+done
 
 echo
 echo "test-fanout-slug-guard-codex.sh: $PASS_COUNT passed, $FAIL_COUNT failed"

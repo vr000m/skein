@@ -2,6 +2,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -45,6 +46,103 @@ def fanout(repo, *args, env=None, check=True, script=SCRIPT):
         capture_output=True,
         text=True,
         check=check,
+    )
+
+
+@pytest.fixture
+def versioned_git(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "git"
+    stub.write_text("""#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$GIT_CALLS"
+if [[ $# -eq 1 && "$1" == --version ]]; then
+    printf '%s\\n' "$GIT_VERSION_OUTPUT"
+    exit 0
+fi
+case "$GIT_VERSION_OUTPUT" in
+    'git version 2.9.'*|'git version 2.35.'*)
+        if [[ " $* " == *' worktree list --porcelain -z '* ]]; then
+            echo 'error: unknown switch z' >&2
+            exit 129
+        fi
+        ;;
+esac
+exec "$REAL_GIT" "$@"
+""")
+    stub.chmod(0o755)
+    calls = tmp_path / "git-calls"
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        "REAL_GIT": shutil.which("git"),
+        "GIT_CALLS": str(calls),
+    }
+    return env, calls
+
+
+@pytest.mark.parametrize(
+    "version,accepted",
+    [
+        ("git version 2.9.5", False),
+        ("git version 2.35.9", False),
+        ("git version 2.36.0", True),
+        ("git version 2.39.3 (Apple Git-146)", True),
+        ("git version 2.40.0.windows.1", True),
+        ("git version 2.37.0-rc1", True),
+        ("unparsable version", False),
+    ],
+)
+def test_inventory_git_floor(repo, versioned_git, version, accepted):
+    env, calls = versioned_git
+    result = fanout(
+        repo, "inventory", env={**env, "GIT_VERSION_OUTPUT": version}, check=False
+    )
+    assert result.stdout == ""
+    if accepted:
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+        assert calls.read_text().splitlines()[0] == "--version"
+    else:
+        assert result.returncode == 1
+        assert "Git 2.36" in result.stderr
+        assert "cannot locate main checkout" not in result.stderr
+        assert calls.read_text().splitlines() == ["--version"]
+
+
+@pytest.mark.parametrize("command", ["tasks", "--help"])
+def test_git_floor_does_not_apply_to_tasks_or_help(repo, versioned_git, command):
+    plan = repo / "tasks.md"
+    plan.write_text("## Implementation Checklist\n- [ ] Task\n")
+    env, calls = versioned_git
+    args = ["--plan", plan, repo] if command == "tasks" else []
+    result = fanout(
+        repo, command, *args, env={**env, "GIT_VERSION_OUTPUT": "git version 2.9.5"}
+    )
+    if command == "tasks":
+        assert result.stdout == "1\t1-task\tTask\n"
+    else:
+        assert result.stdout.startswith("Usage: fan-out.sh")
+    assert not calls.exists()
+
+
+@pytest.mark.parametrize(
+    "doc",
+    ["README.md", "AGENTS.md", "docs/decisions/20261128-no-push-before-the-gate.md"],
+)
+def test_documented_git_floor_matches_script(doc):
+    floor = re.search(
+        r'^\s*local -r floor="(\d+\.\d+)"$', SCRIPT.read_text(), re.MULTILINE
+    )
+    assert floor is not None, "Missing script Git floor"
+    document = SKILL.parents[3] / doc
+    versions = set(
+        re.findall(
+            r"\b(?:needs|requires) Git (\d+\.\d+) or newer\b", document.read_text()
+        )
+    )
+    assert versions == {floor[1]}, (
+        f"{doc} must state Git {floor[1]} or newer, found floors {sorted(versions)}"
     )
 
 
@@ -875,6 +973,55 @@ def test_same_slug_remains_publishable_on_original_base(
     assert git(origin, "rev-parse", f"refs/heads/{branch}") == tip
 
 
+@pytest.mark.parametrize("layout", ["main", "linked"])
+def test_primary_root_prints_main_checkout(repo, layout):
+    checkout = repo
+    if layout == "linked":
+        checkout = repo.with_name("linked worktree")
+        git(repo, "worktree", "add", "-b", "feature", str(checkout))
+    before = git(repo, "worktree", "list", "--porcelain")
+    result = fanout(checkout, "primary-root", check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"{repo.resolve()}\n"
+    assert result.stderr == ""
+    assert git(repo, "worktree", "list", "--porcelain") == before
+    assert not (checkout / ".fan-out-state.json").exists()
+    assert not record_file(repo).parent.exists()
+
+
+def test_primary_root_refuses_extra_arguments(repo):
+    result = fanout(repo, "primary-root", repo, check=False)
+    assert result.returncode == 1
+    assert "primary-root takes no arguments" in result.stderr
+    assert result.stdout == ""
+
+
+def test_setup_keeps_linked_checkout_base(repo):
+    checkout = repo.with_name("linked worktree")
+    git(repo, "worktree", "add", "-b", "feature", str(checkout))
+    git(checkout, "commit", "--allow-empty", "-qm", "linked feature base")
+    feature_tip = git(checkout, "rev-parse", "HEAD")
+    plan = checkout / "tasks.md"
+    plan.write_text("## Implementation Checklist\n- [ ] Task\n")
+    result = fanout(
+        checkout,
+        "setup",
+        "--plan",
+        plan,
+        "--task-id",
+        "1",
+        "--plan-sha256",
+        hashlib.sha256(plan.read_bytes()).hexdigest(),
+        checkout,
+    )
+    worker = Path(result.stdout.strip())
+    branch = "fanout/feature-1-task"
+    assert git(worker, "branch", "--show-current") == branch
+    assert git(worker, "rev-parse", "HEAD") == feature_tip
+    assert feature_tip != git(repo, "rev-parse", "HEAD")
+    assert "base=feature" in record_file(repo, branch=branch).read_text().splitlines()
+
+
 @pytest.mark.parametrize("layout", ["separate", "submodule"])
 def test_setup_uses_checkout_with_external_git_dir(repo, tmp_path, layout):
     if layout == "separate":
@@ -925,6 +1072,13 @@ def test_setup_uses_checkout_with_external_git_dir(repo, tmp_path, layout):
         assert worker.parent == checkout.parent and worker.name.startswith(
             "sub-fanout-"
         )
+        results = [
+            fanout(caller, "primary-root", check=False) for caller in (checkout, linked)
+        ]
+        assert [(r.returncode, r.stdout, r.stderr) for r in results] == [
+            (0, f"{checkout.resolve()}\n", ""),
+            (0, f"{checkout.resolve()}\n", ""),
+        ]
     else:
         for result in (
             fanout(linked, "inventory", check=False),
@@ -941,6 +1095,10 @@ def test_setup_uses_checkout_with_external_git_dir(repo, tmp_path, layout):
                 result.returncode == 1
                 and "cannot locate main checkout" in result.stderr
             )
+        result = fanout(linked, "primary-root", check=False)
+        assert result.returncode == 1
+        assert "cannot locate main checkout" in result.stderr
+        assert result.stdout == ""
 
 
 def test_bare_repository_cannot_supply_a_checkout_anchor(repo):
@@ -960,6 +1118,10 @@ def test_bare_repository_cannot_supply_a_checkout_anchor(repo):
     )
     assert result.returncode == 1 and "cannot locate main checkout" in result.stderr
     assert not record_file(linked, branch="fanout/feature-1-task").exists()
+    result = fanout(linked, "primary-root", check=False)
+    assert result.returncode == 1
+    assert "cannot locate main checkout" in result.stderr
+    assert result.stdout == ""
 
 
 @pytest.mark.parametrize("creator", ["main", "A", "B"])
@@ -1373,6 +1535,81 @@ def test_publish_retries_a_partially_published_batch(repo, publication, trace):
         f"{TASK_BRANCH}\tpushed\n"
     )
     assert git(origin, "show-ref") == refs
+
+
+@pytest.mark.parametrize("command", ["setup", "tasks"])
+@pytest.mark.parametrize(
+    "task_id,title,expected_suffix",
+    [
+        pytest.param(1, "a" * 48, "a" * 48, id="48-char-title"),
+        pytest.param(1, "a" * 49, "a" * 48, id="49-char-title"),
+        pytest.param(1, "a" * 50, "a" * 48, id="50-char-title"),
+        pytest.param(1, "a" * 51, "a" * 48, id="51-char-title"),
+        pytest.param(1, "a" * 47 + "-b", "a" * 47, id="hyphen-at-task-cut"),
+        pytest.param(1, "a" * 47 + "-b-" + "c" * 10, "a" * 47, id="60-char-id-1"),
+        pytest.param(10, "a" * 46 + "-bb-" + "c" * 10, "a" * 46, id="60-char-id-10"),
+    ],
+)
+def test_plan_title_slug_budget(repo, command, task_id, title, expected_suffix):
+    plan = repo / "plan.md"
+    plan.write_text(
+        "## Implementation Checklist\n"
+        + "- [x] Earlier task\n" * (task_id - 1)
+        + f"- [ ] {title}\n"
+    )
+    digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+    args = ["--task-id", str(task_id)] if command == "setup" else []
+    result = fanout(
+        repo, command, "--plan", plan, "--plan-sha256", digest, *args, repo, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    slug = f"{task_id}-{expected_suffix}"
+    if command == "tasks":
+        assert result.stdout.splitlines()[-1] == f"{task_id}\t{slug}\t{title}"
+    else:
+        worktree = Path(result.stdout.strip())
+        assert worktree == repo.resolve().with_name(f"repo-fanout-{slug}")
+        assert git(worktree, "branch", "--show-current") == f"fanout/main-{slug}"
+        assert f"slug={slug}" in record_file(repo, slug).read_text().splitlines()
+
+
+@pytest.mark.parametrize("command", ["setup", "tasks"])
+@pytest.mark.parametrize(
+    "line,ignored",
+    [
+        pytest.param("- [ ]", True, id="bare-checkbox"),
+        pytest.param("- [ ] ", False, id="trailing-space"),
+        pytest.param("- [ ] ???", False, id="punctuation-only"),
+        pytest.param("- [ ] 日本語", False, id="non-ascii-only"),
+    ],
+)
+def test_plan_empty_title_slug(repo, command, line, ignored):
+    plan = repo / "plan.md"
+    plan.write_text(
+        f"## Implementation Checklist\n{line}\n- [ ] Next task\n", encoding="utf-8"
+    )
+    digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+    args = ["--task-id", "1"] if command == "setup" else []
+    result = fanout(
+        repo, command, "--plan", plan, "--plan-sha256", digest, *args, repo, check=False
+    )
+    if ignored:
+        assert result.returncode == 0, result.stderr
+        if command == "tasks":
+            assert result.stdout == "1\t1-next-task\tNext task\n"
+        else:
+            assert Path(result.stdout.strip()) == repo.resolve().with_name(
+                "repo-fanout-1-next-task"
+            )
+    else:
+        assert result.returncode != 0, (
+            f"{command} printed {result.stdout!r} and returned 0"
+        )
+        assert "refusing task slug" in result.stderr
+        assert not result.stdout
+        assert not list(repo.parent.glob("repo-fanout-*"))
+        assert not git(repo, "for-each-ref", "refs/heads/fanout/")
+        assert not list(record_file(repo).parent.glob("*.rec"))
 
 
 @pytest.mark.parametrize("command", ["setup", "tasks"])
