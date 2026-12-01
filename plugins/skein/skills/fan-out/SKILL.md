@@ -198,10 +198,12 @@ re-hash the plan just to get past the guard.
 4. **Record state**: After spawning all agents, run this from the checkout that started fan-out.
    ```bash
    PRIMARY_ROOT=$("${CLAUDE_PLUGIN_ROOT}/skills/fan-out/fan-out.sh" primary-root) || exit $?
+   printf 'repo_root: %s\n' "$PRIMARY_ROOT"
    ```
 
-   Use its output only for the state file's `repo_root`. Continue to pass the current
-   checkout root to `tasks` and `setup`. Cleanup retains the `-ef` check against the
+   Use its output only for the state file's `repo_root`, and copy the printed value into
+   the state file below, because shell variables do not survive to the next Bash call.
+   Continue to pass the current checkout root to `tasks` and `setup`. Cleanup retains the `-ef` check against the
    main checkout, including when invoked from a linked worktree.
 
    Write `.fan-out-state.json` in the checkout that started fan-out.
@@ -210,7 +212,7 @@ re-hash the plan just to get past the guard.
      "plan_file": "<path>",
      "base_branch": "<branch>",
      "base_commit": "<sha>",
-     "repo_root": "<PRIMARY_ROOT output>",
+     "repo_root": "<value printed by primary-root>",
      "started_at": "<ISO timestamp>",
      "agents": [
        {
