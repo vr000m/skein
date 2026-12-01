@@ -203,13 +203,22 @@ re-hash the plan just to get past the guard.
    PID=$("${SKILL_DIR}/fan-out.sh" spawn "$WORKTREE" "$PROMPT_FILE" "$WORKTREE/fan-out.log" --effort medium)
    ```
 
-4. **Record state**: After spawning all agents, write `.fan-out-state.json` in the checkout that started fan-out:
+4. **Record state**: After spawning all agents, run this from the checkout that started fan-out.
+   ```bash
+   PRIMARY_ROOT=$("$SKILL_DIR/fan-out.sh" primary-root) || exit $?
+   ```
+
+   Use its output only for the state file's `repo_root`. Continue to pass the current
+   checkout root to `tasks` and `setup`. Cleanup retains the `-ef` check against the
+   main checkout, including when invoked from a linked worktree.
+
+   Write `.fan-out-state.json` in the checkout that started fan-out.
    ```json
    {
      "plan_file": "<path>",
      "base_branch": "<branch>",
      "base_commit": "<sha>",
-     "repo_root": "<absolute path of the main checkout resolved by fanout_primary_root>",
+     "repo_root": "<PRIMARY_ROOT output>",
      "started_at": "<ISO timestamp>",
      "agents": [
        {
@@ -224,14 +233,6 @@ re-hash the plan just to get past the guard.
      ]
    }
    ```
-
-   Start with the first `worktree` entry from `git worktree list --porcelain`.
-   If that path is Git's common directory or lies inside it, resolve the main
-   checkout with `git --git-dir="$common" rev-parse --show-toplevel`, where
-   `common` is from `git rev-parse --path-format=absolute --git-common-dir`.
-   Verify the resolved checkout's `git rev-parse --absolute-git-dir` identifies
-   that common directory. Stop if Git cannot identify the main checkout.
-   Cleanup compares `repo_root` with this path, including in a linked checkout.
 
 5. **Print summary**:
    ```

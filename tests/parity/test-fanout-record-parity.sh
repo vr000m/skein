@@ -75,6 +75,8 @@ RECORD_FUNCTIONS=(
 	fanout_task_slug
 	cmd_status
 	command_supports_effort
+	fanout_require_git_floor
+	cmd_primary_root
 )
 
 # Functions deliberately allowed to differ between the mirrors. Any other
@@ -226,6 +228,12 @@ expect_violation "plan digest body edited in one copy" "$mutant" fanout_plan_sha
 	printf 'fanout_unlisted_new_function() {\n\ttrue\n}\n'
 } >"$mutant"
 expect_violation "unlisted new function added to one copy" "$mutant" fanout_unlisted_new_function
+
+sed 's/^\(.*\)local -r floor="2.36"$/\1local -r floor="2.35"/' "$CLAUDE_SH" >"$mutant"
+expect_violation "git floor value changed in one copy" "$mutant" fanout_require_git_floor
+
+awk '/^cmd_primary_root\(\) / { hit = 1; print; next } hit { $0 = $0 " #mutant"; hit = 0 } { print }' "$CLAUDE_SH" >"$mutant"
+expect_violation "primary-root body edited in one copy" "$mutant" cmd_primary_root
 
 {
 	cat "$CLAUDE_SH"

@@ -39,6 +39,7 @@ Commands:
   inventory                                        List current-base task records at the repo root
   publish <slug> <expected-tip-oid>                 Publish one approved tip from the repo root
   merge   <slug> <expected-tip-oid>                 Merge one approved tip from the repo root
+  primary-root                                     Print the main checkout for the state file
   spawn   <worktree-path> <prompt-file> <log-file> [--model MODEL] [--effort LEVEL]  Launch codex
   status  <state-file>                              Check agent PIDs
   cancel  <state-file> [task-id]                    Kill agent(s)
@@ -452,6 +453,18 @@ fanout_write_record() {
 	printf 'v=1\nslug=%s\nbase=%s\nbranch=%s\nworktree=%s\ntitle=%s\n' "$@"
 }
 
+fanout_require_git_floor() {
+	local -r floor="2.36"
+	local version pattern='^git version ([0-9]+)\.([0-9]+)([-.[:space:]]|$)'
+	if ! version="$(git --version 2>/dev/null)" || [[ ! "$version" =~ $pattern ]]; then
+		fanout_error "requires Git $floor or later (could not determine Git version)"
+	fi
+	local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+	local floor_major="${floor%.*}" floor_minor="${floor#*.}"
+	((10#$major > floor_major || (10#$major == floor_major && 10#$minor >= floor_minor))) ||
+		fanout_error "requires Git $floor or later (found Git $major.$minor)"
+}
+
 fanout_primary_root() {
 	local root="$1" entry common primary admin
 	IFS= read -r -d '' entry < <(git -C "$root" worktree list --porcelain -z) &&
@@ -513,7 +526,16 @@ fanout_checkout_root() {
 	printf '%s\n' "$top"
 }
 
+cmd_primary_root() {
+	fanout_require_git_floor
+	[[ $# -eq 0 ]] || fanout_error "primary-root takes no arguments"
+	local root
+	root="$(fanout_checkout_root)" || exit 1
+	fanout_primary_root "$root" || fanout_error "primary-root: cannot locate main checkout"
+}
+
 cmd_inventory() {
+	fanout_require_git_floor
 	[[ $# -eq 0 ]] || fanout_error "inventory takes no arguments"
 	local root primary records base file tip record_slug record_base record_branch record_worktree record_title
 	root="$(fanout_checkout_root)" || exit 1
@@ -575,6 +597,7 @@ fanout_origin_push_url() {
 }
 
 cmd_publish() {
+	fanout_require_git_floor
 	local base record_branch record_worktree record_title
 	fanout_validate_task publish "$@"
 	local expected_tip_oid="$2" origin_url current_url origin_repo report existing
@@ -622,6 +645,7 @@ cmd_publish() {
 }
 
 cmd_merge() {
+	fanout_require_git_floor
 	local base record_branch record_worktree record_title dirty merge_head before after squash_msg
 	fanout_validate_task merge "$@"
 	dirty="$(git status --porcelain --untracked-files=no)" || fanout_error "merge: cannot check working tree"
@@ -651,6 +675,7 @@ cmd_merge() {
 
 # --- setup: create branch + worktree ---
 cmd_setup() (
+	fanout_require_git_floor
 	local base_branch title
 
 	# Two call shapes: the derived `--plan <path> --task-id N --plan-sha256 <hex>
@@ -1162,6 +1187,7 @@ fanout_cleanup_branches() (
 
 # --- cleanup: remove worktrees and branches ---
 cmd_cleanup() {
+	fanout_require_git_floor
 	[[ $# -le 1 ]] || fanout_error "cleanup takes at most one state file"
 	if [[ $# -eq 0 ]]; then
 		local root primary
@@ -1324,6 +1350,7 @@ setup) cmd_setup "$@" ;;
 inventory) cmd_inventory "$@" ;;
 publish) cmd_publish "$@" ;;
 merge) cmd_merge "$@" ;;
+primary-root) cmd_primary_root "$@" ;;
 spawn) cmd_spawn "$@" ;;
 status) cmd_status "$@" ;;
 cancel) cmd_cancel "$@" ;;

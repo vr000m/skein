@@ -24,7 +24,7 @@
 # refs/heads/fanout/main-<slug>. Without that half the fixed-point guard's
 # anti-collision purpose would be untested.
 #
-# BASE BRANCH. setup reads the base from the main checkout's current branch
+# BASE BRANCH. setup reads the base from the supplied checkout's current branch
 # (no caller-spelled base), and it reaches `git worktree add` as a revision
 # argument, so it is validated at the same boundary: a leading '-' (which git
 # would parse as an option), a detached HEAD, and a HEAD git cannot resolve are
@@ -826,6 +826,43 @@ if [[ "$p1_rc" -ne 0 && "$p1_out" == *"refusing positional slug form"* && ! -d "
 else
 	fail "(p1) positional slug form must be refused without FANOUT_TEST_LITERAL_SLUG=1 (rc=$p1_rc): $p1_out"
 fi
+
+# --- (q) the Git floor wins over command-specific input errors --------------
+mkdir "$WORKDIR/old-git-bin"
+cat >"$WORKDIR/old-git-bin/git" <<'GITEOF'
+#!/usr/bin/env bash
+if [[ $# -eq 1 && "$1" == --version ]]; then
+	echo 'git version 2.35.9'
+else
+	echo "unexpected Git call: $*" >&2
+	exit 99
+fi
+GITEOF
+chmod +x "$WORKDIR/old-git-bin/git"
+for q_cmd in inventory publish merge setup cleanup primary-root; do
+	q_args=(invalid)
+	case "$q_cmd" in
+	publish | merge) q_args+=("0000000000000000000000000000000000000000") ;;
+	setup) q_args+=("$SCRATCH") ;;
+	cleanup) q_args+=("extra") ;;
+	esac
+	if q_out="$(cd "$SCRATCH" && PATH="$WORKDIR/old-git-bin:$PATH" bash "$FANOUT_SH" "$q_cmd" "${q_args[@]}" 2>&1)"; then
+		fail "(q) $q_cmd accepted Git 2.35.9: $q_out"
+	elif [[ "$q_out" == *"Git 2.36"* && "$q_out" != *"cannot locate main checkout"* && "$q_out" != *"unexpected Git call"* ]]; then
+		pass "(q) $q_cmd checks the Git floor before command-specific errors"
+	else
+		fail "(q) $q_cmd did not report the Git floor first: $q_out"
+	fi
+done
+
+# --- (r) help advertises the state-file root command -----------------------
+for r_cmd in help --help; do
+	if r_out="$(bash "$FANOUT_SH" "$r_cmd")" && [[ "$r_out" == *$'\n  primary-root '* ]]; then
+		pass "(r) $r_cmd lists primary-root"
+	else
+		fail "(r) $r_cmd omitted primary-root"
+	fi
+done
 
 echo
 echo "test-fanout-slug-guard.sh: $PASS_COUNT passed, $FAIL_COUNT failed"
