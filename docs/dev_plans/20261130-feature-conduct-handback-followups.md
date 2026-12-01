@@ -1,6 +1,6 @@
 # Task: conduct hand-back follow-ups
 
-**Status**: Not Started
+**Status**: In Review
 **Component**: planning-skills
 **Assigned to**: Claude (Codex half via codex:rescue)
 **Priority**: Medium
@@ -129,7 +129,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 - Decision record validates under `just check-decisions` and contains the three stated rules.
 - `repo_probes.py` is byte-identical across mirrors; full `just ci` green.
 
-<!-- reviewed: 2026-11-30 @ 925b3817872824088221ccb3bcf2c72491fb8dbb -->
+<!-- reviewed: 2026-12-01 @ 0b5f90dd7f81e555ac28d2fa95917301b22ea848 -->
 
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
 
@@ -167,4 +167,4 @@ All three phases are committed (`1227da80`, `d88aefbf`, `52e2d768`) and the full
 - Probe timeouts fail closed and leave a note naming the tool (`just` or `make`). The note reaches the no-command hand-back, the entry advisory and, under `--no-tests`, the phase warnings and stderr. The `JUST_*` guard leaves a note too, and both mirrors' conduct tests clear the `JUST_*` environment.
 - The no-command hand-back calls `on_handback` once in both mirrors. Claude's hook-failure retry respawns the implementer after a `test_contract_mismatch` round, as Codex already did.
 - The decision is recorded in `docs/decisions/20261130-hard-handback-when-no-tests-resolve.md`.
-- Open: the minor `JUST_*` guard-note ordering in `justfile_has_recipe` (see Findings) and a one-sentence addition to both conduct SKILL.md files about probe timeouts.
+- Code-review follow-ups (commit `43e87aa5`): the `JUST_*` guard note moved after the justfile-existence check; a `PROBE_TIMEOUT_MARKER`/`probe_timed_out` helper replaced string-prefix matching; the CI-parity and lint probes now stop on a timeout; the no-command blocker carries the probe note; `--no-tests` after a timeout commits `Tests: skipped (test-command probe timed out)`; both SKILL.md files describe the timeout stop. The review-gate marker was re-signed after moving the Status header to In Review.
