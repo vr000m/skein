@@ -151,7 +151,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 
 - [x] Phase 1: Parity guard, slug budget and record policy
 - [x] Phase 2: Git floor and primary-root subcommand
-- [ ] Phase 3: Path length measurement (item 4) and docs
+- [x] Phase 3: Path length measurement (item 4) and docs
 
 ## Findings
 
@@ -161,6 +161,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 - Phase 1 advisory review (opus): inverted guard missed `function name`, `name(){`, `name () {` and a later redefinition of a listed function; fixed (column-zero forms only, plus a duplicate-definition check, three new mutants). Not fixed, noted: `tasks` prints earlier tasks before refusing a later empty-slug one (exit 1); slugify/checklist code sets no `LC_ALL`, so invalid UTF-8 or non-ASCII letters give locale-dependent slugs (predates this plan).
 - Phase 2 floor source: Git 2.36.0 release notes (https://raw.githubusercontent.com/git/git/v2.36.0/Documentation/RelNotes/2.36.0.txt) add `-z` to `git worktree list --porcelain`. `cmd_cleanup`'s plain (non-`-z`) `git worktree list --porcelain` call works on Git 2.35 (git-worktree 2.35 docs), so it needs no gate of its own; cleanup still needs 2.36 because its main-checkout resolution uses the `-z` form, so the floor call at the top of `cmd_cleanup` covers it. `fanout_require_git_floor` is called first in inventory, publish, merge, setup, cleanup and primary-root (verified by the advisory review under bash 3.2 and 5.3), not in tasks, help or usage; minors are parsed with `10#`, so `2.08`/`2.09` are refused instead of raising an octal error.
 - Phase 2 red-proof against the Phase 1 base script: 15 pytest cases failed (7 version cases, 6 `primary-root` cases, 2 documentation checks) and 8 shell cases failed (6 floor-first checks, 2 `help` listings); `tasks`, `--help` and linked-worktree `setup` keeping its base branch passed at the base, as expected. The version matrix runs through `inventory` in pytest; the other five commands are covered by the slug-guard stub-git case (q).
+- Phase 3 measurement (real `fanout_branch_for`/`fanout_path_for` from the Claude script; scratch repo with real `git worktree add`): worst case is a 50-char task slug, a 50-char base slug that differs from its base (digest suffix) and a non-`main` base. Branch `fanout/<base 50>-<task 50>--<64 hex>` = 174 characters (173 measured with a base that slugifies to 49), record file name 171, worktree directory name = repository basename + 124 (224 for a 100-character basename; passes NAME_MAX 255 only up to a 131-byte basename). `getconf NAME_MAX /` = 255, `PATH_MAX` = 1024 (macOS); a typical parent path (~60 characters) plus 224 stays far below it. Git accepted the 173-character branch and the 224-character worktree directory. Decision rule met (no derived name above 255 bytes for a basename of 100 characters or fewer): measured, no change; the digest stays 64 hex and `v=1` is not bumped. `shasum -a 256` (already used by `fanout_base_digest`) is the digest tool, so no new dependency.
 - (append further findings here as work proceeds)
 
 ## Issues & Solutions
