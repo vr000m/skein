@@ -124,7 +124,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 - Path-length item is either fixed with tests or closed with recorded measurements.
 - Full `just ci` green; both mirrors' record code byte-identical.
 
-<!-- reviewed: pending /review-plan -->
+<!-- reviewed: YYYY-MM-DD @ <hash> -->
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
 
 ## Progress
