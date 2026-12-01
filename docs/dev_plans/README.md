@@ -27,7 +27,7 @@ _(none)_
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
-| 2026-11-30 | feature | fanout-hardening | planning-skills | — | feature/fanout-hardening | [plan](20261130-feature-fanout-hardening.md) |
+| 2026-11-30 | feature | fanout-hardening | planning-skills | [#70](https://github.com/vr000m/skein/pull/70) | feature/fanout-hardening | [plan](20261130-feature-fanout-hardening.md) |
 | 2026-11-30 | feature | conduct-handback-followups | planning-skills | [#69](https://github.com/vr000m/skein/pull/69) | feature/conduct-handback-followups | [plan](20261130-feature-conduct-handback-followups.md) |
 | 2026-11-27 | feature | cadence-alignment | planning-skills | [#68](https://github.com/vr000m/skein/pull/68) | feature/cadence-alignment | [plan](20261127-feature-cadence-alignment.md) |
 | 2026-11-22 | feature | decision-records | meta | [#66](https://github.com/vr000m/skein/pull/66) | feature/decision-records | [plan](20261122-feature-decision-records.md) |

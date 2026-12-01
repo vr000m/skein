@@ -1,6 +1,6 @@
 # Task: fan-out hardening
 
-**Status**: Complete
+**Status**: Shipped (PR #70)
 **Component**: planning-skills
 **Assigned to**: Claude (Codex half via codex:rescue)
 **Priority**: Medium
@@ -143,7 +143,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 - The decision record and `AGENTS.md:57` no longer say a `slugify` change always bumps `v=`; the CHANGELOG warns main-tracking installs.
 - Full `just ci` green; both mirrors' record code byte-identical.
 
-<!-- reviewed: 2026-12-01 @ c2cca270688d677e21f0ad0a4a691ed40597cd24 -->
+<!-- reviewed: 2026-12-01 @ 926c9cc58da37803ab2804145b686e70999e99d4 -->
 
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
 
