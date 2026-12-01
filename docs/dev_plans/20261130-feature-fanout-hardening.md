@@ -1,12 +1,12 @@
 # Task: fan-out hardening
 
-**Status**: Not Started
+**Status**: Complete
 **Component**: planning-skills
 **Assigned to**: Claude (Codex half via codex:rescue)
 **Priority**: Medium
 **Branch**: feature/fanout-hardening
 **Created**: 2026-11-30
-**Completed**: —
+**Completed**: 2026-12-01
 **Review Gates**: none
 
 ## Objective
@@ -120,18 +120,18 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 ## Testing Notes
 
 ### Test Approach
-- [ ] Parity: named mutants on `fanout_plan_sha256` and an unlisted function; guard stays green after Codex→Claude copy
-- [ ] Slug guard: 60-character title (one- and two-digit ids), title slugs of 48/49/50/51 characters, `- [ ]` / `- [ ] ` / `- [ ] ???` through `tasks` and `setup`, both mirrors
-- [ ] Version check with stubbed `git` (see Phase 2 cases); `--help` and `tasks` unaffected
-- [ ] `primary-root` output per layout (main checkout, linked worktree, submodule) and the refusal layouts; `setup` base branch in a linked worktree
-- [ ] SKILL.md prose and `help` assertions in `test-fanout-no-push.sh`
-- [ ] `just ci` in the background with a Monitor before the push gate
+- [x] Parity: named mutants on `fanout_plan_sha256` and an unlisted function; guard stays green after Codex→Claude copy
+- [x] Slug guard: 60-character title (one- and two-digit ids), title slugs of 48/49/50/51 characters, `- [ ]` / `- [x] ` / `- [x] ???` through `tasks` and `setup`, both mirrors
+- [x] Version check with stubbed `git` (see Phase 2 cases); `--help` and `tasks` unaffected
+- [x] `primary-root` output per layout (main checkout, linked worktree, submodule) and the refusal layouts; `setup` base branch in a linked worktree
+- [x] SKILL.md prose and `help` assertions in `test-fanout-no-push.sh`
+- [x] `just ci` in the background with a Monitor before the push gate
 
 ### Edge Cases (each is a task in the phase named above)
-- [ ] Task slug of exactly 50 and 51 characters, including the id prefix, with a hyphen on the cut boundary (Phase 1)
-- [ ] Non-ASCII title slugifying to empty (Phase 1)
-- [ ] Base name with a hyphen at character 50 (Phase 1)
-- [ ] Repo with a very long basename (Phase 3 measurement)
+- [x] Task slug of exactly 50 and 51 characters, including the id prefix, with a hyphen on the cut boundary (Phase 1)
+- [x] Non-ASCII title slugifying to empty (Phase 1)
+- [x] Base name with a hyphen at character 50 (Phase 1)
+- [x] Repo with a very long basename (Phase 3 measurement)
 
 ## Acceptance Criteria
 
@@ -143,7 +143,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 - The decision record and `AGENTS.md:57` no longer say a `slugify` change always bumps `v=`; the CHANGELOG warns main-tracking installs.
 - Full `just ci` green; both mirrors' record code byte-identical.
 
-<!-- reviewed: 2026-12-01 @ a4c5245e45f4be8e833f40fe23cc912f9e9e9d75 -->
+<!-- reviewed: 2026-12-01 @ c2cca270688d677e21f0ad0a4a691ed40597cd24 -->
 
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
 
