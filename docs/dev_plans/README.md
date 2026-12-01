@@ -9,7 +9,6 @@ parser can pick up the slug.
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
-| 2026-11-30 | feature | conduct-handback-followups | planning-skills | — | feature/conduct-handback-followups | [plan](20261130-feature-conduct-handback-followups.md) |
 | 2026-11-30 | feature | fanout-hardening | planning-skills | — | feature/fanout-hardening | [plan](20261130-feature-fanout-hardening.md) |
 | 2026-11-14 | feature | in-your-own-words | planning-skills | — | feature/in-your-own-words | [plan](20261114-feature-in-your-own-words.md) |
 | 2026-11-10 | feature | release-editorial-preflight | meta | — | feature/release-editorial-preflight | [plan](20261110-feature-release-editorial-preflight.md) |
@@ -29,6 +28,7 @@ _(none)_
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
+| 2026-11-30 | feature | conduct-handback-followups | planning-skills | [#69](https://github.com/vr000m/skein/pull/69) | feature/conduct-handback-followups | [plan](20261130-feature-conduct-handback-followups.md) |
 | 2026-11-27 | feature | cadence-alignment | planning-skills | [#68](https://github.com/vr000m/skein/pull/68) | feature/cadence-alignment | [plan](20261127-feature-cadence-alignment.md) |
 | 2026-11-22 | feature | decision-records | meta | [#66](https://github.com/vr000m/skein/pull/66) | feature/decision-records | [plan](20261122-feature-decision-records.md) |
 | 2026-11-22 | feature | comment-hygiene | meta | [#65](https://github.com/vr000m/skein/pull/65) | feature/comment-hygiene-and-decisions | [plan](20261122-feature-comment-hygiene.md) |

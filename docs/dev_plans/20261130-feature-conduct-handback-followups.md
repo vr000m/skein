@@ -1,6 +1,6 @@
 # Task: conduct hand-back follow-ups
 
-**Status**: In Review
+**Status**: Shipped (PR #69)
 **Component**: planning-skills
 **Assigned to**: Claude (Codex half via codex:rescue)
 **Priority**: Medium
@@ -129,7 +129,7 @@ Phase tasks are plain bullets; completion lives in `## Progress` below the marke
 - Decision record validates under `just check-decisions` and contains the three stated rules.
 - `repo_probes.py` is byte-identical across mirrors; full `just ci` green.
 
-<!-- reviewed: 2026-12-01 @ 0b5f90dd7f81e555ac28d2fa95917301b22ea848 -->
+<!-- reviewed: 2026-12-01 @ 81563c219bdeb5b3d0011900c00c4f68ec0544ed -->
 
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
 
