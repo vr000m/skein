@@ -1,0 +1,35 @@
+# Committed-diff table for tests/ci/test-ci-select.sh: name|expected|ops
+# expected: all (every leg, extra included), site (site-tests owner + core), core
+# ops (';'-separated): M:path modify, A:path add, D:path delete,
+#   R:old>new rename, C:old>new copy, T:path type change (file -> symlink)
+empty|core|
+docs-only-readme|all|M:README.md
+docs-only-agents|all|M:AGENTS.md
+docs-only-dir|all|M:docs/d.md
+site-only|site|M:site/a.txt
+site-add|site|A:site/new.txt
+site-nested-add|site|A:site/deep/er/new.txt
+site-and-doc|all|M:site/a.txt;M:README.md
+site-and-agents|all|M:site/a.txt;M:AGENTS.md
+agents-scripts-site|all|M:AGENTS.md;M:scripts/s.sh;M:site/a.txt
+site-and-unclaimed|all|M:site/a.txt;A:top-new.txt
+skill-file|all|M:plugins/skein/skills/x/SKILL.md
+scripts-change|all|M:scripts/s.sh
+tests-change|all|M:tests/t.sh
+justfile-change|all|M:justfile
+ci-tools-change|all|M:ci-tools.env
+github-change|all|M:.github/workflows/ci.yml
+precommit-change|all|M:.pre-commit-config.yaml
+ruff-change|all|M:ruff.toml
+unclaimed-top-level|all|A:top-new.txt
+rename-within-site|site|R:site/a.txt>site/c.txt
+rename-out-of-site|all|R:site/a.txt>docs/a.txt
+rename-into-site|all|R:docs/d.md>site/d.md
+rename-out-of-skill-into-site|all|R:plugins/skein/skills/x/SKILL.md>site/moved.md
+copy-from-site|all|C:site/a.txt>docs/a-copy.txt
+copy-within-site|site|C:site/a.txt>site/a-copy.txt
+type-change-site|site|T:site/b.txt
+type-change-doc|all|T:README.md
+delete-site|site|D:site/b.txt
+delete-doc|all|D:docs/d.md
+delete-skill|all|D:plugins/skein/skills/x/SKILL.md

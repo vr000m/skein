@@ -290,6 +290,7 @@ check-ci-coverage:
 ci-tests:
     /bin/bash tests/ci/test-ci-groups.sh
     /bin/bash tests/ci/test-tool-pins.sh
+    /bin/bash tests/ci/test-ci-select.sh
 
 # Run the recipes of one CI group from scripts/lib/ci-groups.sh, in map order.
 # A regular group inherits the justfile UV_PYTHON default; an `extra` group
@@ -314,6 +315,45 @@ ci-group $NAME:
     uv run python --version
     for recipe in $(ci_group_recipes "$NAME"); do
         just "$recipe"
+    done
+
+# The `core` group only (lint, sync and decision checks, coverage proof).
+ci-fast: (ci-group "core")
+
+# Print the groups a change set selects (scripts/ci-select.sh), e.g.
+# `just ci-select --base origin/main`.
+ci-select *ARGS:
+    ./scripts/ci-select.sh {{ARGS}}
+
+# Developer convenience: run the groups ci-select.sh picks for the working
+# tree against origin/main (fallback main), minus CI-only `extra` groups. An
+# unresolvable base makes ci-select.sh select every group. Conduct and the
+# release flow run `just ci`, not this.
+ci-normal:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . scripts/lib/ci-groups.sh
+    base=origin/main
+    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
+        base=main
+    fi
+    echo "ci-normal: base $base" >&2
+    status=0
+    selected="$(./scripts/ci-select.sh --base "$base")" || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "ci-normal: ci-select.sh failed (exit $status)" >&2
+        exit 1
+    fi
+    if [ -z "$selected" ]; then
+        echo "ci-normal: ci-select.sh printed no groups" >&2
+        exit 1
+    fi
+    for name in $selected; do
+        if ci_group_extra "$name"; then
+            echo "ci-normal: skipping CI-only group $name" >&2
+            continue
+        fi
+        just ci-group "$name"
     done
 
 # CI-only `py313` group: the two gauntlet pytest files plus `pytest-tests` on

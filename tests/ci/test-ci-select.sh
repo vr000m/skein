@@ -1,0 +1,433 @@
+#!/usr/bin/env bash
+# test-ci-select.sh — scripts/ci-select.sh (path selection) and the
+# `just ci-normal` recipe. Selection is a pure function of the changed paths:
+# table-driven, offline, and anything it cannot place selects every group with
+# the reason on stderr. Stdout carries group names only.
+#
+# Run it as `/bin/bash tests/ci/test-ci-select.sh` (bash 3.2 on macOS); the
+# script under test is called as "$BASH" <script>.
+#
+# Exit codes: 0 all assertions pass, 1 any assertion fails.
+
+# shellcheck disable=SC2016  # single-quoted text that must stay literal
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+FIX="$ROOT/tests/ci/fixtures/select"
+SELECT="$ROOT/scripts/ci-select.sh"
+SCRATCH="$(mktemp -d)"
+cd "$ROOT"
+trap 'rm -rf "$SCRATCH"' EXIT
+
+pass_count=0
+fail_count=0
+
+pass() {
+	echo "PASS: $1"
+	pass_count=$((pass_count + 1))
+}
+
+fail() {
+	echo "FAIL: $1"
+	fail_count=$((fail_count + 1))
+}
+
+for tool in git just; do
+	command -v "$tool" >/dev/null 2>&1 || {
+		echo "FAIL: $tool is required"
+		exit 1
+	}
+done
+
+# shellcheck source=scripts/lib/ci-groups.sh
+. "$ROOT/scripts/lib/ci-groups.sh"
+
+# The expected sets come from the map, so a rebalance does not break the table.
+norm() { sort -u | tr '\n' ' ' | sed 's/ $//'; }
+ALL="$(ci_legs | norm)"
+always_groups() {
+	local g
+	for g in $(ci_legs); do
+		if ci_group_always_on "$g"; then printf '%s\n' "$g"; fi
+	done
+}
+SITE_OWNER="$(ci_group_owning site-tests)"
+SITE="$({
+	printf '%s\n' "$SITE_OWNER"
+	always_groups
+} | norm)"
+ALWAYS="$(always_groups | norm)"
+
+expand() {
+	case "$1" in
+	all) printf '%s' "$ALL" ;;
+	site) printf '%s' "$SITE" ;;
+	core | always) printf '%s' "$ALWAYS" ;;
+	*) printf '%s' "$1" ;;
+	esac
+}
+
+if [[ ! -f "$SELECT" ]]; then
+	fail "scripts/ci-select.sh does not exist"
+	echo "---"
+	echo "Passed: $pass_count  Failed: $fail_count"
+	exit 1
+fi
+
+# OUT / ERR / RC hold the last run_split result.
+OUT="" ERR="" RC=0
+run_split() {
+	set +e
+	"$@" >"$SCRATCH/out" 2>"$SCRATCH/err"
+	RC=$?
+	set -e
+	OUT="$(cat "$SCRATCH/out")"
+	ERR="$(cat "$SCRATCH/err")"
+}
+
+# --- scratch repo --------------------------------------------------------
+
+SEED_FILES="site/a.txt site/b.txt README.md AGENTS.md docs/d.md scripts/s.sh plugins/skein/skills/x/SKILL.md tests/t.sh justfile ci-tools.env .pre-commit-config.yaml ruff.toml .github/workflows/ci.yml top.txt"
+
+mk_repo() {
+	local dir="$1" f
+	mkdir -p "$dir"
+	git -C "$dir" init -q
+	git -C "$dir" symbolic-ref HEAD refs/heads/main
+	git -C "$dir" config user.name t
+	git -C "$dir" config user.email t@example.invalid
+	git -C "$dir" config commit.gpgsign false
+	for f in $SEED_FILES; do
+		mkdir -p "$dir/$(dirname "$f")"
+		printf 'seed %s\nsecond line of %s\nthird line of %s keeps rename detection stable\n' "$f" "$f" "$f" >"$dir/$f"
+	done
+	# shellcheck disable=SC2086  # SEED_FILES is a space-separated path list
+	git -C "$dir" add -- $SEED_FILES
+	git -C "$dir" commit -q -m seed
+}
+
+# reset_repo DIR: detached at BASE, clean tree.
+reset_repo() {
+	git -C "$1" checkout -q -f --detach "$BASE"
+	git -C "$1" clean -fdq
+}
+
+apply_ops() {
+	local dir="$1" ops="$2" op kind arg old new
+	local -a list=()
+	[[ -n "$ops" ]] || return 0
+	IFS=';' read -r -a list <<<"$ops"
+	for op in "${list[@]}"; do
+		kind="${op%%:*}"
+		arg="${op#*:}"
+		case "$kind" in
+		M) printf 'edit\n' >>"$dir/$arg" ;;
+		A | U)
+			mkdir -p "$dir/$(dirname "$arg")"
+			printf 'new %s\n' "$arg" >"$dir/$arg"
+			;;
+		D) rm -f "$dir/$arg" ;;
+		R | C)
+			old="${arg%%>*}"
+			new="${arg#*>}"
+			mkdir -p "$dir/$(dirname "$new")"
+			if [[ "$kind" == R ]]; then mv "$dir/$old" "$dir/$new"; else cp "$dir/$old" "$dir/$new"; fi
+			;;
+		T)
+			rm -f "$dir/$arg"
+			ln -s target "$dir/$arg"
+			;;
+		S) git -C "$dir" add -- "$arg" ;;
+		esac
+	done
+}
+
+R="$SCRATCH/repo"
+mk_repo "$R"
+BASE="$(git -C "$R" rev-parse HEAD)"
+
+# check NAME EXPECT: rc 0, stdout is exactly the expected group set, one name
+# per line with no duplicates and no reason text; selecting everything or
+# anything fail-safe must explain itself on stderr.
+check() {
+	local name="$1" expect got want bad=""
+	want="$(expand "$2")"
+	got="$(printf '%s\n' "$OUT" | norm)"
+	if [[ "$RC" -ne 0 ]]; then
+		fail "$name: exit $RC (stderr: $ERR)"
+		return
+	fi
+	if [[ "$got" != "$want" ]]; then
+		fail "$name: selected [$got], expected [$want]"
+		return
+	fi
+	if [[ -n "$OUT" ]]; then
+		if [[ -n "$(printf '%s\n' "$OUT" | sort | uniq -d)" ]]; then bad="duplicate group names"; fi
+		while IFS= read -r line; do
+			ci_group_exists "$line" || bad="stdout line '$line' is not a group name"
+		done <<<"$OUT"
+	fi
+	if [[ -n "$bad" ]]; then
+		fail "$name: $bad"
+		return
+	fi
+	if [[ "$2" == all && -z "$ERR" ]]; then
+		fail "$name: selected everything without a stderr reason"
+		return
+	fi
+	pass "$name: [$got]"
+}
+
+# --- committed diffs (--base BASE --head HEAD) --------------------------
+
+while IFS='|' read -r name expect ops; do
+	case "$name" in '' | '#'*) continue ;; esac
+	reset_repo "$R"
+	apply_ops "$R" "$ops"
+	if [[ -n "$ops" ]]; then
+		git -C "$R" add -A
+		git -C "$R" commit -q -m case
+	fi
+	run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+	check "committed $name" "$expect"
+done <"$FIX/cases.txt"
+
+# Paths git cannot show raw: a space, and a newline inside one path name.
+reset_repo "$R"
+mkdir -p "$R/site"
+printf 'x\n' >"$R/site/my file.txt"
+git -C "$R" add -A
+git -C "$R" commit -q -m space
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+check "path with a space under site/" site
+
+reset_repo "$R"
+printf 'x\n' >"$R/my file.txt"
+git -C "$R" add -A
+git -C "$R" commit -q -m space2
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+check "unclaimed path with a space" all
+
+# One site/ path whose name embeds a newline then a doc-looking segment: a
+# newline-splitting reader would see the unclaimed "README.md" and select all.
+reset_repo "$R"
+nl_name=$'site/ok\nREADME.md'
+printf 'x\n' >"$R/$nl_name"
+git -C "$R" add -A
+git -C "$R" commit -q -m newline
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+check "one site/ path containing a newline (NUL-delimited read)" site
+
+reset_repo "$R"
+nl_name2=$'docs/a\nb.md'
+printf 'x\n' >"$R/$nl_name2"
+git -C "$R" add -A
+git -C "$R" commit -q -m newline2
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+check "doc path with a newline" all
+
+# --- fail-safe paths ----------------------------------------------------
+
+reset_repo "$R"
+printf 'edit\n' >>"$R/site/a.txt"
+git -C "$R" add -A
+git -C "$R" commit -q -m site
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base no-such-ref --head HEAD
+check "missing base ref selects everything" all
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head no-such-ref
+check "missing head ref selects everything" all
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base 0000000000000000000000000000000000000000 --head HEAD
+check "all-zero before (new branch) selects everything" all
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base 0000000000000000000000000000000000000000
+check "all-zero base in local mode selects everything" all
+
+mkdir -p "$SCRATCH/norepo"
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$SCRATCH/norepo" env GIT_DIR="$SCRATCH/norepo/nogit" "$BASH" "$SELECT" --base HEAD --head HEAD
+check "git diff error (no repository) selects everything" all
+
+# A base that resolves but is not a commit (a blob id) makes git diff fail.
+blob="$(git -C "$R" rev-parse HEAD:README.md)"
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$blob" --head HEAD
+check "a diff error from a non-commit base selects everything" all
+
+# --- recorded reasons ---------------------------------------------------
+
+reset_repo "$R"
+printf 'edit\n' >>"$R/top.txt"
+git -C "$R" add -A
+git -C "$R" commit -q -m unclaimed
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+check "unclaimed change" all
+if [[ -n "$ERR" ]] && ! printf '%s\n' "$OUT" | grep -qE '[^a-z0-9-]'; then
+	pass "stdout is group names only; the reason is on stderr"
+else
+	fail "stdout must hold group names only and stderr the reason (stdout: [$OUT] stderr: [$ERR])"
+fi
+
+# --- no just / uv on PATH (the plan job has neither) --------------------
+
+reset_repo "$R"
+printf 'edit\n' >>"$R/site/a.txt"
+git -C "$R" add -A
+git -C "$R" commit -q -m sitepath
+if [[ -z "$(PATH=/usr/bin:/bin command -v just || true)" && -z "$(PATH=/usr/bin:/bin command -v uv || true)" ]]; then
+	run_split "$BASH" -c 'cd "$1" && shift && PATH=/usr/bin:/bin "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+	check "just and uv off PATH: narrowed result, not the fail-safe one" site
+else
+	echo "SKIP: just or uv is in /usr/bin:/bin; the PATH-stripped case cannot run here"
+fi
+
+# --- local mode (--base only): merge-base to working tree + untracked ---
+
+while IFS='|' read -r name expect ops; do
+	case "$name" in '' | '#'*) continue ;; esac
+	reset_repo "$R"
+	apply_ops "$R" "$ops"
+	run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE"
+	check "local $name" "$expect"
+done <"$FIX/local-cases.txt"
+
+# Local mode diffs against the merge-base: a doc landed on the base branch
+# after the work branched is not part of this developer's change.
+M="$SCRATCH/mb"
+mk_repo "$M"
+MB_BASE="$(git -C "$M" rev-parse HEAD)"
+git -C "$M" checkout -q -b work
+printf 'edit\n' >>"$M/site/a.txt"
+git -C "$M" commit -q -am work-site
+git -C "$M" checkout -q main
+printf 'edit\n' >>"$M/README.md"
+git -C "$M" commit -q -am main-doc
+git -C "$M" checkout -q work
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$M" "$BASH" "$SELECT" --base main
+check "local mode uses the merge-base, not the base tip" site
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$M" "$BASH" "$SELECT" --base main --head HEAD
+if [[ "$RC" -eq 0 ]]; then
+	pass "--base with --head runs a direct two-commit diff (exit 0)"
+else
+	fail "--base with --head exited $RC"
+fi
+got="$(printf '%s\n' "$OUT" | norm)"
+if [[ "$got" == "$ALL" ]]; then
+	pass "two-commit mode diffs main..work directly, so main's doc change counts"
+else
+	fail "two-commit mode: selected [$got], expected [$ALL]"
+fi
+: "$MB_BASE"
+
+# --- just ci-normal ------------------------------------------------------
+
+# A scratch repo holding the real ci-normal recipe text, the real group map
+# and a stub ci-select.sh; `ci-group` is a stub recipe that records its name.
+mk_normal() {
+	local dir="$1"
+	mk_repo "$dir"
+	mkdir -p "$dir/scripts/lib"
+	cp "$ROOT/scripts/lib/ci-groups.sh" "$ROOT/scripts/lib/ci-tools.sh" "$dir/scripts/lib/"
+	cp "$ROOT/ci-tools.env" "$dir/" 2>/dev/null || true
+	cat >"$dir/scripts/ci-select.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SELECT_ARGS"
+printf '%b' "${STUB_OUT:-}"
+printf '%b' "${STUB_ERR:-}" >&2
+exit "${STUB_RC:-0}"
+EOF
+	chmod +x "$dir/scripts/ci-select.sh"
+	{
+		just --justfile "$ROOT/justfile" --show ci-normal
+		printf '\nci-group $NAME:\n    #!/usr/bin/env bash\n    printf "%%s\\n" "$NAME" >> "$CALLS"\n    [ "$NAME" != "${STUB_FAIL:-}" ]\n'
+	} >"$dir/justfile"
+}
+
+# normal_run DIR: runs ci-normal in DIR; CALLS / SELECT_ARGS files are reset.
+normal_run() {
+	local dir="$1"
+	: >"$SCRATCH/calls"
+	: >"$SCRATCH/select-args"
+	run_split "$BASH" -c 'cd "$1" && CALLS="$2" SELECT_ARGS="$3" just ci-normal' _ "$dir" "$SCRATCH/calls" "$SCRATCH/select-args"
+}
+
+calls() { tr '\n' ' ' <"$SCRATCH/calls" | sed 's/ $//'; }
+
+if ! just --justfile "$ROOT/justfile" --show ci-normal >/dev/null 2>&1; then
+	fail "justfile has no ci-normal recipe"
+else
+	N="$SCRATCH/normal"
+	mk_normal "$N"
+	git -C "$N" update-ref refs/remotes/origin/main HEAD
+	export STUB_OUT="" STUB_ERR="" STUB_RC=0 STUB_FAIL=""
+
+	STUB_OUT='core\nparity\ngauntlet-b\n' normal_run "$N"
+	if [[ "$RC" -eq 0 && "$(calls)" == "core parity gauntlet-b" ]]; then
+		pass "ci-normal runs the groups ci-select.sh printed, through ci-group, in order"
+	else
+		fail "ci-normal: rc $RC, ran [$(calls)] (stderr: $ERR)"
+	fi
+	if grep -q -- 'origin/main' "$SCRATCH/select-args" && printf '%s\n' "$ERR" | grep -q 'origin/main'; then
+		pass "ci-normal bases on origin/main and prints the resolved base to stderr"
+	else
+		fail "ci-normal origin/main base: select args [$(cat "$SCRATCH/select-args")] stderr [$ERR]"
+	fi
+
+	STUB_OUT="$(ci_legs | tr '\n' ' ' | sed 's/ /\\n/g')" normal_run "$N"
+	want_calls="$(for g in $(ci_legs); do if ! ci_group_extra "$g"; then printf '%s\n' "$g"; fi; done | tr '\n' ' ' | sed 's/ $//')"
+	if [[ "$RC" -eq 0 && "$(calls)" == "$want_calls" ]]; then
+		pass "ci-normal drops every extra group locally"
+	else
+		fail "ci-normal extra groups: rc $RC, ran [$(calls)], expected [$want_calls]"
+	fi
+
+	STUB_OUT='core\nparity\n' STUB_ERR='py313 selected because everything changed\nparity\ncore: reason\n' normal_run "$N"
+	if [[ "$RC" -eq 0 && "$(calls)" == "core parity" ]]; then
+		pass "ci-normal never reads stderr reasons as group names"
+	else
+		fail "ci-normal stderr isolation: rc $RC, ran [$(calls)]"
+	fi
+
+	STUB_OUT='core\nparity\ngauntlet-a\n' STUB_FAIL=parity normal_run "$N"
+	if [[ "$RC" -ne 0 ]]; then
+		pass "ci-normal propagates a failing group"
+	else
+		fail "ci-normal swallowed a failing group (ran [$(calls)])"
+	fi
+
+	STUB_OUT='core\n' STUB_RC=3 normal_run "$N"
+	if [[ "$RC" -ne 0 && -z "$(calls)" ]]; then
+		pass "a non-zero ci-select.sh exit fails the recipe before any group runs"
+	else
+		fail "ci-select.sh failure: rc $RC, ran [$(calls)]"
+	fi
+
+	STUB_OUT='' normal_run "$N"
+	if [[ "$RC" -ne 0 && -z "$(calls)" ]]; then
+		pass "an empty ci-select.sh stdout fails the recipe"
+	else
+		fail "empty selection: rc $RC, ran [$(calls)]"
+	fi
+
+	git -C "$N" update-ref -d refs/remotes/origin/main
+	STUB_OUT='core\n' normal_run "$N"
+	if [[ "$RC" -eq 0 ]] && grep -q -- 'main' "$SCRATCH/select-args" && ! grep -q -- 'origin/main' "$SCRATCH/select-args" &&
+		printf '%s\n' "$ERR" | grep -q 'main'; then
+		pass "ci-normal falls back to main when origin/main is absent"
+	else
+		fail "ci-normal main fallback: rc $RC, args [$(cat "$SCRATCH/select-args")] stderr [$ERR]"
+	fi
+
+	# No base at all: every non-extra group runs (through the real selector).
+	U="$SCRATCH/unres"
+	mk_normal "$U"
+	git -C "$U" branch -q -m main trunk
+	cp "$SELECT" "$U/scripts/ci-select.sh"
+	normal_run "$U"
+	if [[ "$RC" -eq 0 && "$(calls)" == "$want_calls" ]]; then
+		pass "an unresolvable base runs every group except the extra ones"
+	else
+		fail "unresolvable base: rc $RC, ran [$(calls)], expected [$want_calls] (stderr: $ERR)"
+	fi
+	unset STUB_OUT STUB_ERR STUB_RC STUB_FAIL
+fi
+
+echo "---"
+echo "Passed: $pass_count  Failed: $fail_count"
+[[ "$fail_count" -eq 0 ]]

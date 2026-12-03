@@ -870,6 +870,21 @@ else
 	fail "tests/ci suites must call scripts as \"\$BASH\" <script>: $suite_hits"
 fi
 
+# `just ci-fast` is the `core` group: the real recipe text runs against a stub
+# `ci-group` that records the group it is asked for.
+if just --justfile "$ROOT/justfile" --show ci-fast >"$SCRATCH/ci-fast.just" 2>/dev/null; then
+	printf '\nci-group $NAME:\n    #!/usr/bin/env bash\n    printf "%%s\\n" "$NAME" >> "$CALLS"\n' >>"$SCRATCH/ci-fast.just"
+	: >"$SCRATCH/ci-fast.calls"
+	if CALLS="$SCRATCH/ci-fast.calls" just --justfile "$SCRATCH/ci-fast.just" --working-directory "$ROOT" ci-fast >/dev/null 2>&1 &&
+		[[ "$(cat "$SCRATCH/ci-fast.calls")" == "core" ]]; then
+		pass "ci-fast runs exactly the core group"
+	else
+		fail "ci-fast must run exactly ci-group core (ran: $(tr '\n' ' ' <"$SCRATCH/ci-fast.calls"))"
+	fi
+else
+	fail "justfile has no ci-fast recipe"
+fi
+
 echo "---"
 echo "Passed: $pass_count  Failed: $fail_count"
 [[ "$fail_count" -eq 0 ]]
