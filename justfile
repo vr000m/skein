@@ -285,8 +285,10 @@ check-ci-coverage:
 
 # Tests of the CI tooling itself (tests/ci). One explicit line per suite so the
 # registration helper sees each path as a token; a suite missing from this
-# recipe fails tests/ci/test-ci-groups.sh. Each runs under /bin/bash, which is
-# bash 3.2 on macOS, so the bash 3.2 floor is exercised from the first suite.
+# recipe fails tests/ci/test-ci-groups.sh. Each runs under /bin/bash: bash 3.2
+# on a macOS host, so a local run there exercises the bash 3.2 floor; CI's
+# ubuntu-24.04 /bin/bash is bash 5, where only test-ci-groups.sh's denylist
+# scan guards the floor.
 ci-tests:
     /bin/bash tests/ci/test-ci-groups.sh
     /bin/bash tests/ci/test-tool-pins.sh
@@ -363,11 +365,14 @@ ci-normal:
 
 # Pre-push check, not a hook and not the push-cadence gate: runs ci-fast, then
 # `git push` with the same arguments only if it passed. scripts/just-push.sh
-# holds the argument allowlist and the config and environment checks;
-# positional-arguments keeps each argument intact for them.
+# holds the argument allowlist and the effect, config and environment checks;
+# positional-arguments keeps each argument intact for them. bash reads BASH_ENV
+# (and ENV, SHELLOPTS, BASHOPTS) before the script's first line, so they are
+# removed here, where this sh line does not read them; /usr/bin/env by path, as
+# an exported function named env would shadow a bare `env`.
 [positional-arguments]
 push *ARGS:
-    @bash scripts/just-push.sh "$@"
+    @/usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS bash scripts/just-push.sh "$@"
 
 # CI-only `py313` group: the two gauntlet pytest files plus `pytest-tests` on
 # the extra Python. Not reachable from `ci:`; run it through `just ci-group
