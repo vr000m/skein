@@ -173,8 +173,12 @@ reconciliation-tests:
 # base-branch guards, so they sit under both shellcheck and shfmt like every
 # other bundled script.
 lint-scripts:
-    shellcheck scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh
-    shfmt -d scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . scripts/lib/ci-tools.sh
+    files=(scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh)
+    ci_shellcheck "${files[@]}"
+    ci_shfmt -d "${files[@]}"
     ./scripts/lint-temp-paths.sh
 
 # Plugin-level guards and skill-script guard suites: CLAUDE.md hygiene rules,
@@ -208,8 +212,11 @@ plugin-tests:
 # Python lint: ruff format --check + ruff check over the whole repo (docs/ is
 # excluded in ruff.toml so the formatter never touches a dev plan).
 lint-python:
-    ruff format --check .
-    ruff check .
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . scripts/lib/ci-tools.sh
+    ci_ruff format --check .
+    ci_ruff check .
 
 # Added comment lines on the current branch against main (heuristic; see
 # scripts/count-added-comments.sh). Compare by hand with the recorded baseline
@@ -282,6 +289,7 @@ check-ci-coverage:
 # bash 3.2 on macOS, so the bash 3.2 floor is exercised from the first suite.
 ci-tests:
     /bin/bash tests/ci/test-ci-groups.sh
+    /bin/bash tests/ci/test-tool-pins.sh
 
 # Run the recipes of one CI group from scripts/lib/ci-groups.sh, in map order.
 # A regular group inherits the justfile UV_PYTHON default; an `extra` group

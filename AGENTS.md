@@ -17,7 +17,7 @@ just reconciliation-tests        # Reconciliation parity + fixture + renderer + 
 just lint-scripts                # shellcheck + shfmt on scripts/ and review-gauntlet's lib/
 just plugin-tests                # Plugin-level guards + skill-script guard suites: CLAUDE.md hygiene + manifest checks (incl. AGENTS.md recipe registration) + temp-path lint + fan-out slug/base-branch guards
 just noqa-probe                  # Diagnostic (not a suite member): does ~/.claude/hooks/format-on-edit.sh strip `# noqa`? Hook is sync-computer-owned
-just lint-python                 # ruff format --check + ruff check (rule set = ruff 0.16.6 defaults; docs/ excluded, see ruff.toml)
+just lint-python                 # ruff format --check + ruff check (rule set = ruff defaults at the `SKEIN_CI_RUFF` pin in `ci-tools.env`; docs/ excluded, see ruff.toml)
 just lint                        # lint-python + lint-scripts
 just pytest-tests                # conduct + plan-view + fan-out pytest suites, one invocation per skill per mirror
 just pi-tests                    # Pi mirror suites (tests/pi): extension/package guards and the Pi release skill's prose pins
@@ -34,7 +34,7 @@ just ci-tests                    # tests/ci suites: group map vs `ci:` coverage 
 just ci                          # Full gate: lint + every check/test recipe above. Discovered by conduct's CI-parity gate; run by .github/workflows/ci.yml on non-draft PRs (it also runs on `ready_for_review`, `workflow_dispatch` and pushes to main, installs the Pi CLI for `tests/pi`, and cancels a superseded run only on pull requests: every push-to-main or dispatched run has its own concurrency group, so none is cancelled or replaced while queued); local `just ci` is the gate, so push when a round is done, not per commit
 ```
 
-Requires: `brew install just jq shellcheck shfmt ruff uv`. Optional: `brew install pre-commit && pre-commit install` runs ruff, shellcheck and shfmt on every commit (`.pre-commit-config.yaml`); pin the ruff rev there and in `.github/workflows/ci.yml` to the same version.
+Requires: `brew install just jq uv`. ruff, shellcheck and shfmt are not installed on the host: `lint-python` and `lint-scripts` run them through `uv tool run` at the versions in `ci-tools.env`, the single source of every CI tool version. Optional: `brew install pre-commit && pre-commit install` runs the same three tools on every commit (`.pre-commit-config.yaml`); its ruff and shellcheck-py revs and the shfmt-py pin in its local hook must equal `ci-tools.env` (`tests/ci/test-tool-pins.sh` checks).
 
 ## Architecture
 

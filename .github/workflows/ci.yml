@@ -28,25 +28,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Load tool pins
+        run: cat ci-tools.env >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v6
         with:
+          version: "0.13.11"
           python-version: "3.12"
       - uses: extractions/setup-just@v3
-      - name: Install lint toolchain
-        run: |
-          uv tool install ruff==0.16.6
-          sudo apt-get update -q
-          sudo apt-get install -y -q shellcheck jq
-          curl -sSL -o /usr/local/bin/shfmt \
-            https://github.com/mvdan/sh/releases/download/v3.12.0/shfmt_v3.12.0_linux_amd64
-          sudo chmod +x /usr/local/bin/shfmt
+        with:
+          just-version: "1.59.0"
       # tests/pi runs the real Pi CLI (readiness suite fails, never skips, without it).
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - name: Install Pi CLI
         run: |
-          npm install -g @earendil-works/pi-coding-agent@1.5.0
+          npm install -g "@earendil-works/pi-coding-agent@${SKEIN_CI_PI:?}"
           pi --version
       - name: just ci
         run: just ci
@@ -63,8 +60,11 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
         with:
+          version: "0.13.11"
           python-version: "3.13"
       - uses: extractions/setup-just@v3
+        with:
+          just-version: "1.59.0"
       - name: pytest suites on Python 3.13
         run: |
           uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q

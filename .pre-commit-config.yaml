@@ -1,6 +1,7 @@
 # Install once: `brew install pre-commit && pre-commit install`.
-# The ruff rev must stay equal to the ruff version pinned in
-# .github/workflows/ci.yml so hooks and CI agree on the default rule set.
+# Every pin here must equal ci-tools.env (tests/ci/test-tool-pins.sh checks):
+# the ruff and shellcheck-py revs are v<version>, and the shfmt hook runs the
+# SKEIN_CI_SHFMT_PY version through `uv tool run`.
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.16.6
@@ -18,8 +19,12 @@ repos:
         # (pre-commit only passes changed files, so a one-file change to a
         # lib/*.sh script that `source`s a sibling otherwise SC1091s).
         args: ["-x"]
-  - repo: https://github.com/scop/pre-commit-shfmt
-    rev: v3.12.0-2
+  - repo: local
     hooks:
       - id: shfmt
+        name: shfmt
+        entry: uv tool run --from shfmt-py==4.2.0 shfmt
+        language: system
+        types: [shell]
+        args: [--write]
         files: ^(scripts/[^/]+\.sh|scripts/lib/[^/]+\.sh|plugins/skein/skills/review-gauntlet/lib/[^/]+\.sh|plugins/skein/skills/release/lib/[^/]+\.sh|plugins/skein(-codex)?/skills/fan-out/fan-out\.sh|tests/[^/]+/[^/]+\.sh)$

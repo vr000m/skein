@@ -96,7 +96,7 @@ Claude and Codex also run a non-blocking editorial preflight over the exact comp
 1. Install tools:
 
 ```bash
-brew install just jq shellcheck shfmt
+brew install just jq uv
 ```
 
 2. Repo invariants worth running before pushing:
