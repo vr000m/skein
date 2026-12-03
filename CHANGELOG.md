@@ -34,6 +34,9 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `conduct`: the automatic `just test` default is treated as absent when `JUST_DRY_RUN`, `JUST_NO_DEPS` or `JUST_ALLOW_MISSING` is set to anything but `false`, because `just` would then exit zero without running the suite; the phase hands back unless `--no-tests` is set, and then commits with `Tests: skipped (no test command)`. Plain `just` is never used as a test default, since it runs the default recipe.
 - `conduct`: the Make probe accepts a `Makefile` whose required include is missing when Make's database has an explicit rule with a recipe for that file, because plain `make test` remakes the include first. A missing required include with no such rule still fails the probe; a missing optional include (`-include`) is allowed.
 
+### Fixed
+- Ubuntu 26.04 support (#59): the Codex executable policy trusts `/usr/lib/cargo/bin/coreutils` (where Rust coreutils' `ls`, `ln`, `stat` resolve), pinned by a test that rejects its siblings; `tests/gauntlet/test-gate-timeout.sh` no longer fails on a dangling `/usr/bin` symlink.
+
 ## [0.13.0] - 2026-11-27
 
 ### Added

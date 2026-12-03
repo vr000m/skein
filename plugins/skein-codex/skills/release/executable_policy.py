@@ -17,6 +17,8 @@ TRUSTED_ROOTS = (
     Path("/usr/bin"),
     Path("/usr/sbin"),
     Path("/usr/libexec"),
+    # Ubuntu 26.04 system utilities resolve into this Rust coreutils multicall directory.
+    Path("/usr/lib/cargo/bin/coreutils"),
     Path("/Library/Developer/CommandLineTools"),
     Path("/opt/homebrew/bin"),
     Path("/opt/homebrew/sbin"),

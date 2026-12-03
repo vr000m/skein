@@ -134,7 +134,8 @@ for sysdir in /usr/bin /bin /sbin; do
 	for exe in "$sysdir"/*; do
 		name="${exe##*/}"
 		case "$name" in timeout | gtimeout) continue ;; esac
-		[ -e "$HIDDEN_TIMEOUT_BIN/$name" ] || ln -s "$exe" "$HIDDEN_TIMEOUT_BIN/$name"
+		# -L: a dangling link (Ubuntu 26.04 grub-ntldr-img) fails -e, so ln would hit "File exists" on the second sysdir pass.
+		[ -e "$HIDDEN_TIMEOUT_BIN/$name" ] || [ -L "$HIDDEN_TIMEOUT_BIN/$name" ] || ln -s "$exe" "$HIDDEN_TIMEOUT_BIN/$name"
 	done
 done
 HIDDEN_TIMEOUT_PATH="$HIDDEN_TIMEOUT_BIN"

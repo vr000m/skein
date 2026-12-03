@@ -20,6 +20,7 @@ concurrency:
 jobs:
   ci:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Pinned on purpose, not ubuntu-latest: image drift (26.04 swapped in Rust coreutils) broke CI with no code change. 26.04 was verified green on 2026-12-01; move the pin deliberately.
     runs-on: ubuntu-24.04
     env:
       PYTEST_ADDOPTS: -p no:cacheprovider

@@ -92,6 +92,19 @@ def test_strict_system_executable_can_be_pinned_and_reverified():
     assert policy.verify(record) == record
 
 
+def test_ubuntu_rust_coreutils_canonical_root_is_scoped():
+    coreutils = Path("/usr/lib/cargo/bin/coreutils")
+    assert coreutils in policy.TRUSTED_ROOTS
+    assert any(policy.within(coreutils / "ls", root) for root in policy.TRUSTED_ROOTS)
+
+    for path in (
+        Path("/usr/lib/cargo/bin/other"),
+        Path("/usr/lib/cargo/bin"),
+        Path("/usr/lib/cargo"),
+    ):
+        assert not any(policy.within(path, root) for root in policy.TRUSTED_ROOTS)
+
+
 @pytest.mark.parametrize("key,value", [("sha256", "0" * 64), ("canonical", "/bin/rm")])
 def test_changed_identity_is_rejected(key, value):
     record = policy.pin("/bin/ls")
