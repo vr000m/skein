@@ -2,7 +2,13 @@
 # ci-reachable.sh — the one implementation of "which recipes does `just ci`
 # run". Built on `just --dump --dump-format json` and jq (the way conduct's
 # repo_probes.py reads parameters, attributes and dependencies). Edges are the
-# declared dependencies plus `just NAME` calls on non-comment body lines.
+# declared dependencies plus `just NAME` calls in command position on
+# non-comment body lines: at the line start (after just's `@`/`-` prefixes) or
+# after `;`, `&`, `|`, `(`, a backtick or `{`, past any `if`/`!`/`then`/`do`/
+# `exec`/`env`-style keyword or `VAR=value` prefix. Quoted text is dropped
+# first (a double-quoted string only when it holds no `$(` or backtick), so an
+# `echo "... just NAME"` is never an edge; a call the matcher misses leaves the
+# callee unreachable, which the coverage check reports instead of passing.
 #
 # Source it for the functions, or run it:
 #   bash scripts/lib/ci-reachable.sh reachable | registered PATH | deps NAME | unsupported | model
@@ -16,9 +22,13 @@
 _CI_REACH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # One object per recipe: declared deps (in order), `just NAME` calls to known
-# recipes, the non-blank non-comment body lines, and the three properties
-# conduct's probe rejects (required parameter, dependency with arguments,
-# confirm).
+# recipes, the non-blank non-comment body lines, and three properties
+# (required parameter, dependency with arguments, confirm). The rule built on
+# them (ci_unsupported_reachable) is deliberately stricter than conduct's
+# repo_probes.justfile_has_recipe, which checks parameters on the root recipe
+# only and accepts argument-carrying dependencies: a group runs each recipe as
+# a bare `just NAME`, so every reachable recipe must run without arguments.
+# test-ci-groups.sh runs both on scratch justfiles to pin that relation.
 _CI_MODEL_JQ='
 .recipes as $r
 | $r
@@ -29,7 +39,11 @@ _CI_MODEL_JQ='
     | {key: .key, value: {
         deps: [$v.dependencies[] | .recipe],
         arg_deps: [$v.dependencies[] | select((.arguments | length) > 0) | .recipe],
-        calls: ([$code[] | scan("(?:^|[^A-Za-z0-9_-])just[ \\t]+([A-Za-z0-9_-]+)") | .[0]]
+        calls: ([$code[]
+                 | gsub("\u0027[^\u0027]*\u0027"; "")
+                 | gsub("\"(?:[^\"\\\\$`]|\\\\.|\\$(?!\\())*\""; "")
+                 | scan("(?:^[ \\t]*[@-]*|[;&|(`{][ \\t]*)(?:(?:then|do|else|elif|if|while|until|time|exec|command|env|!)[ \\t]+|[A-Za-z_][A-Za-z0-9_]*=[^ \\t;&|]*[ \\t]+)*just[ \\t]+([A-Za-z0-9_-]+)")
+                 | .[0]]
                 | map(select($r[.] != null)) | unique),
         code: $code,
         required: [$v.parameters[]
@@ -84,9 +98,9 @@ ci_direct_deps() {
 	printf '%s\n' "$model" | jq -r --arg n "$1" '.[$n].deps[]?'
 }
 
-# One "recipe: reason" line per recipe reachable from `ci:` that conduct's
-# probe would reject: a required parameter, a dependency carrying arguments,
-# or `confirm`.
+# One "recipe: reason" line per recipe reachable from `ci:` that has a
+# required parameter, a dependency carrying arguments, or `confirm` (a
+# superset of what conduct's probe rejects; see _CI_MODEL_JQ).
 ci_unsupported_reachable() {
 	local model
 	model="$(ci_model)" || return 2

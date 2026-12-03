@@ -481,6 +481,103 @@ else
 	fail "a hanging gh was not bounded: ${elapsed}s"
 fi
 
+# A gh that ignores TERM: the watchdog escalates to KILL after its grace, so
+# the bound still holds.
+DEAF="$SCRATCH/deaf"
+mkdir -p "$DEAF"
+cat >"$DEAF/gh" <<'DEAFEOF'
+#!/bin/sh
+echo "$*" >>"$STUB_LOG"
+trap '' TERM
+exec sleep 30
+DEAFEOF
+chmod +x "$DEAF/gh"
+reset
+green_run 181
+start="$(date +%s)"
+set +e
+OUT="$(env "SKEIN_TEST_NOW=$NOW" "SKEIN_TEST_HEAD=$SHA" "SKEIN_TEST_LEGS_FILE=$LEGS_FILE" CI_GH_TIMEOUT_SECONDS=1 PATH="$DEAF:$PATH" \
+	"$BASH" "$SCRIPT" "$SHA" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+elapsed=$(($(date +%s) - start))
+if [[ "$elapsed" -lt 10 ]]; then
+	check "a gh that ignores TERM is killed and exits 3 within the bound plus the grace (${elapsed}s)" 3
+else
+	fail "a TERM-ignoring gh was not bounded: ${elapsed}s"
+fi
+
+# A gh that answers at once leaves no watchdog sleep behind (the trap is in
+# before the sleep starts). The race it closes is narrow, so this guards the
+# common path; 4177 is a bound no other test uses, to find its sleep by name.
+reset
+green_run 182
+lfr CI_GH_TIMEOUT_SECONDS=4177 -- "$SHA"
+check "a fast gh with a long bound still exits 0" 0 182
+if pgrep -fx 'sleep 4177' >/dev/null 2>&1; then
+	fail "a watchdog sleep 4177 outlived the lookup"
+else
+	pass "no watchdog sleep outlives a fast gh call"
+fi
+
+# --- the leg list ----------------------------------------------------------
+
+# A leg list with no names (whitespace only) is unreadable, not "zero legs to
+# check": it must exit 3 rather than certify any run.
+reset
+green_run 190
+printf ' \n\t\n' >"$SCRATCH/blank-legs.txt"
+lfr "SKEIN_TEST_LEGS_FILE=$SCRATCH/blank-legs.txt" -- "$SHA"
+check "a whitespace-only leg list exits 3" 3
+: >"$SCRATCH/empty-legs.txt"
+lfr "SKEIN_TEST_LEGS_FILE=$SCRATCH/empty-legs.txt" -- "$SHA"
+check "an empty leg list exits 3" 3
+
+# Without the seam the legs come from the map committed at HEAD: an
+# uncommitted edit to scripts/lib/ci-groups.sh changes nothing, in either
+# direction (a removed leg is still required, an added one is not).
+MAPREPO="$SCRATCH/maprepo"
+mkdir -p "$MAPREPO/scripts/lib"
+cp "$SCRIPT" "$MAPREPO/scripts/"
+printf 'ci_legs() {\n\tprintf "%%s\\n" core parity\n}\n' >"$MAPREPO/scripts/lib/ci-groups.sh"
+git -C "$MAPREPO" init -q
+git -C "$MAPREPO" config user.name t
+git -C "$MAPREPO" config user.email t@example.invalid
+git -C "$MAPREPO" config commit.gpgsign false
+git -C "$MAPREPO" add -A
+git -C "$MAPREPO" commit -q -m map
+MAP_SHA="$(git -C "$MAPREPO" rev-parse HEAD)"
+# map_lfr: the script in MAPREPO with only the clock seam.
+map_lfr() {
+	set +e
+	OUT="$(cd "$MAPREPO" && env -u SKEIN_TEST_HEAD -u SKEIN_TEST_LEGS_FILE "SKEIN_TEST_NOW=$NOW" PATH="$STUB:$PATH" \
+		"$BASH" scripts/ci-last-full-run.sh "$MAP_SHA" 2>"$SCRATCH/err")"
+	RC=$?
+	set -e
+	ERR="$(cat "$SCRATCH/err")"
+}
+reset
+add_run 191 push completed success "$DAY" "$MAP_SHA"
+add_view 191 core=success
+printf 'ci_legs() {\n\tprintf "%%s\\n" core\n}\n' >"$MAPREPO/scripts/lib/ci-groups.sh"
+map_lfr
+check "an uncommitted map that drops a leg does not let a run without that leg qualify" 1
+reset
+add_run 192 push completed success "$DAY" "$MAP_SHA"
+add_view 192 core=success parity=success
+printf 'ci_legs() {\n\tprintf "%%s\\n" core parity extra\n}\n' >"$MAPREPO/scripts/lib/ci-groups.sh"
+map_lfr
+check "an uncommitted map that adds a leg does not disqualify a run with every committed leg" 0 192
+git -C "$MAPREPO" rm -q --cached scripts/lib/ci-groups.sh
+git -C "$MAPREPO" commit -q -m "drop the map"
+MAP_SHA="$(git -C "$MAPREPO" rev-parse HEAD)"
+reset
+add_run 193 push completed success "$DAY" "$MAP_SHA"
+add_view 193 core=success parity=success
+map_lfr
+check "a map missing from HEAD (present only in the working tree) exits 3" 3
+
 # --- real captured JSON ---------------------------------------------------
 
 # The pre-restructure run is real `gh` output: it fixes the field names, the

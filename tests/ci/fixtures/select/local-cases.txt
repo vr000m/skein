@@ -10,3 +10,4 @@ untracked-site-and-doc|all|U:site/untracked.txt;U:README-new.md
 uncommitted-delete-site|site|D:site/b.txt
 uncommitted-delete-doc|all|D:docs/d.md
 uncommitted-rename-site|site|R:site/a.txt>site/c.txt
+staged-copy-from-unchanged-doc-into-site|all|C:docs/d.md>site/d-copy.md;S:site/d-copy.md

@@ -28,6 +28,8 @@ rename-into-site|all|R:docs/d.md>site/d.md
 rename-out-of-skill-into-site|all|R:plugins/skein/skills/x/SKILL.md>site/moved.md
 copy-from-site|all|C:site/a.txt>docs/a-copy.txt
 copy-within-site|site|C:site/a.txt>site/a-copy.txt
+copy-from-unchanged-doc-into-site|all|C:docs/d.md>site/d-copy.md
+copy-from-unchanged-skill-into-site|all|C:plugins/skein/skills/x/SKILL.md>site/skill-copy.md
 type-change-site|site|T:site/b.txt
 type-change-doc|all|T:README.md
 delete-site|site|D:site/b.txt

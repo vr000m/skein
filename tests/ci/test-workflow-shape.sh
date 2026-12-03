@@ -225,6 +225,18 @@ dc = find(done, uses("actions/checkout@"))
 need(di is not None, "ci-complete has no ci-plan.sh verdict step")
 need(dc is not None and di is not None and dc < di, "ci-complete: no checkout before the verdict step")
 
+# Failure must reach ci-complete: no job or step may swallow it, and the step
+# that runs a group or the verdict carries no `if` that could skip it (a
+# skipped step is a green step).
+for name, job in jobs.items():
+    need("continue-on-error" not in job, f"{name}: job sets continue-on-error")
+    for i, s in enumerate(steps_of(job)):
+        need("continue-on-error" not in s, f"{name}: step {i} ({s.get('name') or s.get('uses') or s.get('run')!r}) sets continue-on-error")
+if gi is not None:
+    need("if" not in steps_of(group)[gi], f"group: the just ci-group step has an if: {steps_of(group)[gi].get('if')!r}")
+if di is not None:
+    need("if" not in steps_of(done)[di], f"ci-complete: the verdict step has an if: {steps_of(done)[di].get('if')!r}")
+
 # Every checkout in every job drops the persisted token: no later step needs
 # git credentials, and a leaked .git/config token would outlive the checkout.
 for name, job in jobs.items():
@@ -376,6 +388,21 @@ negative "a non-weekly cron fails" "$SCRATCH/bad-cron.yml" "cron"
 
 mutate bad-runner '{sub(/runs-on: ubuntu-24.04/, "runs-on: ubuntu-latest")} 1'
 negative "a drifted runs-on literal fails" "$SCRATCH/bad-runner.yml" "runs-on"
+
+mutate group-step-coe '{print} /^      - name: Run group$/{print "        continue-on-error: true"}'
+negative "continue-on-error on the Run group step fails" "$SCRATCH/group-step-coe.yml" "continue-on-error"
+
+mutate group-job-coe '{print} /^  group:$/{print "    continue-on-error: true"}'
+negative "continue-on-error on the group job fails" "$SCRATCH/group-job-coe.yml" "job sets continue-on-error"
+
+mutate verdict-coe '{print} /^      - name: Verdict$/{print "        continue-on-error: true"}'
+negative "continue-on-error on the Verdict step fails" "$SCRATCH/verdict-coe.yml" "continue-on-error"
+
+mutate verdict-if '{print} /^      - name: Verdict$/{print "        if: false"}'
+negative "an if: false on the Verdict step fails" "$SCRATCH/verdict-if.yml" "verdict step has an if"
+
+mutate group-step-if '{print} /^      - name: Run group$/{print "        if: false"}'
+negative "an if: false on the Run group step fails" "$SCRATCH/group-step-if.yml" "ci-group step has an if"
 
 mutate dispatch-input '{print} /^  workflow_dispatch:$/{print "    inputs:"; print "      x:"; print "        type: string"}'
 negative "a workflow_dispatch input fails" "$SCRATCH/dispatch-input.yml" "inputs"

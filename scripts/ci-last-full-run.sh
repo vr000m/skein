@@ -5,18 +5,19 @@
 # workflow_dispatch run under the age limit (default 6 days) succeeded with a
 # successful `group (<leg>)` job for every leg in the group map, and it is not
 # the current run (GITHUB_RUN_ID). Exit 1: no qualifying run. Exit 2: usage
-# error or the checkout HEAD is not <sha> (the leg list is read from that
-# tree). Exit 3: a gh or jq failure. Stdout is empty on every non-zero exit.
+# error or the checkout HEAD is not <sha> (the leg list is read from the
+# group map committed at HEAD, `git show HEAD:scripts/lib/ci-groups.sh`, never
+# from the working tree). Exit 3: a gh or jq failure, or a leg list that cannot
+# be read or is empty. Stdout is empty on every non-zero exit.
+#
+# CI_GH_TIMEOUT_SECONDS (default 60) bounds each gh call; past it gh gets TERM,
+# then KILL after a short grace, and the lookup exits 3.
 #
 # Test seams (stderr notice for each active one): SKEIN_TEST_NOW (epoch
 # seconds), SKEIN_TEST_HEAD (overrides the HEAD read), SKEIN_TEST_LEGS_FILE
 # (one leg name per line). Needs gh, jq and git only; bash 3.2 compatible.
 
 set -u
-
-_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=/dev/null
-. "$_here/lib/ci-groups.sh"
 
 usage() {
 	echo "usage: ci-last-full-run.sh <sha> [--max-age-days N]" >&2
@@ -67,9 +68,23 @@ if [ -n "${SKEIN_TEST_LEGS_FILE:-}" ]; then
 		exit 3
 	}
 else
-	legs="$(ci_legs)"
+	# The map as committed at HEAD: the check above binds HEAD to <sha>, and an
+	# uncommitted edit to the map must not change which legs a run needs.
+	mapf="$(mktemp "${TMPDIR:-/tmp}/ci-last-full-run-map.XXXXXX")" || exit 3
+	if ! git show HEAD:scripts/lib/ci-groups.sh >"$mapf" 2>/dev/null; then
+		rm -f "$mapf"
+		echo "ci-last-full-run: cannot read scripts/lib/ci-groups.sh at HEAD" >&2
+		exit 3
+	fi
+	# shellcheck source=/dev/null
+	legs="$(. "$mapf" && ci_legs)" || legs=""
+	rm -f "$mapf"
 fi
-[ -n "$legs" ] || {
+nlegs=0
+for leg in $legs; do
+	nlegs=$((nlegs + 1))
+done
+[ "$nlegs" -gt 0 ] || {
 	echo "ci-last-full-run: empty leg list" >&2
 	exit 3
 }
@@ -84,19 +99,28 @@ esac
 
 # gh_bounded ARGS...: gh with a wall-clock bound (CI_GH_TIMEOUT_SECONDS, default
 # 60). A hang or a timeout is a non-zero exit, which every caller maps to exit 3,
-# so ci-plan.sh runs every group instead of the plan job stalling. Pure bash:
-# macOS has no timeout(1).
+# so ci-plan.sh runs every group instead of the plan job stalling. Past the
+# bound gh gets TERM, then KILL 2 s later, because the caller waits for it to
+# exit and a gh that ignored TERM would hold the bound open. Pure bash: macOS
+# has no timeout(1).
 gh_bounded() {
 	local limit="${CI_GH_TIMEOUT_SECONDS:-60}" outf pid wd rc
 	outf="$(mktemp "${TMPDIR:-/tmp}/ci-last-full-run-gh.XXXXXX")" || return 1
 	gh "$@" >"$outf" &
 	pid=$!
 	(
+		# The trap goes in before any sleep starts: a TERM from the caller in
+		# between would otherwise kill this shell and orphan the sleep.
+		sp=""
+		trap '[ -z "$sp" ] || kill "$sp" 2>/dev/null; exit 0' TERM
 		sleep "$limit" &
 		sp=$!
-		trap 'kill "$sp" 2>/dev/null; exit 0' TERM
 		wait "$sp"
-		kill "$pid" 2>/dev/null
+		kill -TERM "$pid" 2>/dev/null || exit 0
+		sleep 2 &
+		sp=$!
+		wait "$sp"
+		kill -KILL "$pid" 2>/dev/null
 	) >/dev/null 2>&1 &
 	wd=$!
 	{ wait "$pid"; } 2>/dev/null

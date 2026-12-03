@@ -77,6 +77,7 @@ cp "$ROOT/scripts/lib/ci-groups.sh" "$REPO/scripts/lib/"
 printf 'readme\n' >"$REPO/README.md"
 printf 'site a\n' >"$REPO/site/a.txt"
 printf 'test\n' >"$REPO/tests/t.sh"
+printf 'line %s of a file the base branch moves out of site/\n' 1 2 3 4 5 6 7 8 9 10 >"$REPO/site/r.txt"
 git -C "$REPO" init -q
 git -C "$REPO" symbolic-ref HEAD refs/heads/main
 git -C "$REPO" config user.name t
@@ -111,6 +112,40 @@ git -C "$REPO" checkout -q -f main
 git -C "$REPO" clean -fdq
 git -C "$REPO" checkout -q --detach "$M1"
 HEAD_SHA="$M1"
+
+# GitHub's pull_request GITHUB_SHA is a merge of the PR head into the base;
+# merge_into BASE HEAD prints such a merge (base first parent, head second).
+merge_into() {
+	git -C "$REPO" checkout -q --detach "$1"
+	git -C "$REPO" merge -q --no-ff --no-edit -m merge "$2" >/dev/null
+	git -C "$REPO" rev-parse HEAD
+}
+MS="$(merge_into "$M1" "$S_SHA")"
+MT="$(merge_into "$M1" "$T_SHA")"
+
+# The base moves site/r.txt to scripts/ while the PR edits it at the old path:
+# the merge carries the edit to scripts/r.txt, which merge-base..head never
+# shows (that range holds only site/r.txt).
+git -C "$REPO" checkout -q --detach "$M1"
+git -C "$REPO" mv site/r.txt scripts/r.txt
+git -C "$REPO" commit -q -m "move r out of site"
+MV_BASE="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q --detach "$M1"
+printf 'edit\n' >>"$REPO/site/r.txt"
+git -C "$REPO" commit -q -am "edit r at its old path"
+R_SHA="$(git -C "$REPO" rev-parse HEAD)"
+MR="$(merge_into "$MV_BASE" "$R_SHA")"
+if git -C "$REPO" diff --quiet "$MV_BASE" "$MR" -- scripts/r.txt; then
+	fail "fixture: the merge did not carry the site/r.txt edit to scripts/r.txt"
+fi
+git -C "$REPO" checkout -q --detach "$M0"
+cmd_name=$'docs/x\n::error::forged'
+mkdir -p "$REPO/docs"
+printf 'x\n' >"$REPO/$cmd_name"
+git -C "$REPO" add -A
+git -C "$REPO" commit -q -m "a path name holding a workflow command"
+CMD_SHA="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q --detach "$M1"
 
 # --- stub gh -------------------------------------------------------------
 
@@ -252,12 +287,30 @@ expect_reason() {
 
 mk_event pull_request.json "$SCRATCH/pr-site.json" "$M1" "$S_SHA"
 reset_gh
-run_plan pull_request "$SCRATCH/pr-site.json"
-expect_plan "pull_request, site-only change behind a moved base (merge-base, not tip diff): site group plus core" true "$SITE_JSON"
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$MS"
+expect_plan "pull_request, site-only change behind a moved base (the merge against its first parent, not the tip diff): site group plus core" true "$SITE_JSON"
 
 mk_event pull_request.json "$SCRATCH/pr-tests.json" "$M1" "$T_SHA"
-run_plan pull_request "$SCRATCH/pr-tests.json"
+run_plan pull_request "$SCRATCH/pr-tests.json" GITHUB_SHA="$MT"
 expect_plan "pull_request, tests/ edit selects every group" true "$ALL_JSON"
+
+mk_event pull_request.json "$SCRATCH/pr-moved.json" "$MV_BASE" "$R_SHA"
+run_plan pull_request "$SCRATCH/pr-moved.json" GITHUB_SHA="$MR"
+expect_plan "pull_request whose site/ edit the merge carries out of site/ (base-side rename) selects every group" true "$ALL_JSON"
+
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$M1"
+expect_plan "pull_request whose GITHUB_SHA is not a merge commit selects every group" true "$ALL_JSON"
+expect_reason "non-merge GITHUB_SHA"
+
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$MT"
+expect_plan "pull_request whose GITHUB_SHA merges a different head selects every group" true "$ALL_JSON"
+expect_reason "merge of another head"
+
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA=0123456789012345678901234567890123456789
+expect_plan "pull_request whose GITHUB_SHA does not resolve selects every group" true "$ALL_JSON"
+
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA=
+expect_plan "pull_request with GITHUB_SHA empty selects every group" true "$ALL_JSON"
 
 mk_event pull_request-draft.json "$SCRATCH/pr-draft.json" "$M1" "$T_SHA"
 run_plan pull_request "$SCRATCH/pr-draft.json"
@@ -291,6 +344,17 @@ expect_reason "all-zero before"
 mk_event push.json "$SCRATCH/push-badbefore.json" "" "" "0123456789012345678901234567890123456789" "$S_SHA"
 run_plan push "$SCRATCH/push-badbefore.json"
 expect_plan "push with an unknown before sha selects every group" true "$ALL_JSON"
+
+# The plan replays ci-select.sh's stderr into the Actions log: a changed path
+# whose name holds a newline and a workflow command must not reach a line start.
+mk_event push.json "$SCRATCH/push-cmd.json" "" "" "$M0" "$CMD_SHA"
+run_plan push "$SCRATCH/push-cmd.json"
+expect_plan "push whose changed path names a workflow command selects every group" true "$ALL_JSON"
+if printf '%s\n' "$OUT" | grep -q '^::error::'; then
+	fail "a changed path name forged a workflow command line in the plan log: $OUT"
+else
+	pass "a changed path name cannot forge a workflow command line in the plan log"
+fi
 
 # --- schedule ------------------------------------------------------------
 
@@ -390,24 +454,24 @@ expect_plan "pull_request whose event lacks the PR object selects every group" t
 REPO_BAK="$REPO/scripts/ci-select.sh"
 cp "$REPO_BAK" "$SCRATCH/ci-select.real"
 printf '#!/usr/bin/env bash\necho "boom" >&2\nexit 4\n' >"$REPO_BAK"
-run_plan pull_request "$SCRATCH/pr-site.json"
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$MS"
 expect_plan "a non-zero ci-select.sh exit selects every group" true "$ALL_JSON"
 expect_reason "ci-select.sh failure"
 
 printf '#!/usr/bin/env bash\nprintf "core\\nno-such-group\\n"\n' >"$REPO_BAK"
-run_plan pull_request "$SCRATCH/pr-site.json"
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$MS"
 expect_plan "an unknown group name on ci-select.sh stdout selects every group" true "$ALL_JSON"
 expect_reason "unknown group name"
 
 printf '#!/usr/bin/env bash\nexit 0\n' >"$REPO_BAK"
-run_plan pull_request "$SCRATCH/pr-site.json"
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$MS"
 expect_plan "an empty ci-select.sh stdout selects every group (the matrix is never empty)" true "$ALL_JSON"
 
 cp "$SCRATCH/ci-select.real" "$REPO_BAK"
 
 # --- leg JSON, versions, seams -------------------------------------------
 
-run_plan pull_request "$SCRATCH/pr-site.json"
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$MS"
 if [[ "$LEGS" != *$'\n'* && "$LEGS" = '{"group":['*']}' ]]; then
 	pass "legs has the {\"group\":[...]} shape on one line"
 else
@@ -457,7 +521,7 @@ PLAN_PATH=""
 
 PLAN_PATH="$MINI"
 reset_gh
-run_plan pull_request "$SCRATCH/pr-site.json"
+run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$MS"
 expect_plan "without just and uv on PATH a site-only PR still narrows (no fail-safe)" true "$SITE_JSON"
 if printf '%s' "$OUT" | grep -q 'running every group'; then
 	fail "the just-free run took a fail-safe path: $OUT"
@@ -478,16 +542,16 @@ PLAN_PATH=""
 # run_verdict PLAN SHOULD GROUP [EVENT]: env-driven, like ci-complete.
 run_verdict() {
 	set +e
-	OUT="$(cd "$REPO" && env PLAN_RESULT="$1" SHOULD_RUN="$2" GROUP_RESULT="$3" GITHUB_EVENT_NAME="${4:-push}" \
+	OUT="$(cd "$REPO" && env PLAN_RESULT="$1" SHOULD_RUN="$2" GROUP_RESULT="$3" GITHUB_EVENT_NAME="${4-push}" \
 		PATH="$STUB:$PATH" "$BASH" scripts/ci-plan.sh verdict 2>&1)"
 	RC=$?
 	set -e
 }
 
-# verdict_row PLAN SHOULD GROUP WANT_RC
+# verdict_row PLAN SHOULD GROUP WANT_RC [EVENT]
 verdict_row() {
-	run_verdict "$1" "$2" "$3"
-	local want="$4" label="verdict plan=$1 should_run='$2' group=$3"
+	run_verdict "$1" "$2" "$3" "${5-push}"
+	local want="$4" label="verdict plan=$1 should_run='$2' group=$3 event=${5-push}"
 	if [[ "$want" = 0 && "$RC" -eq 0 ]] || [[ "$want" = nonzero && "$RC" -ne 0 ]]; then
 		pass "$label -> $want"
 	else
@@ -501,17 +565,61 @@ for g in success failure cancelled skipped; do
 done
 for p in skipped failure cancelled; do
 	verdict_row "$p" true success nonzero
-	verdict_row "$p" false skipped nonzero
+	verdict_row "$p" false skipped nonzero pull_request
 	verdict_row "$p" false success nonzero
 done
-verdict_row success false skipped 0
-verdict_row success false success 0
-verdict_row success false failure 0
+# should_run=false is green only on the two events that set it, with the legs
+# skipped: a group that ran (whatever its result) or another event is red.
+verdict_row success false skipped 0 pull_request
+verdict_row success false skipped 0 schedule
+verdict_row success false '' 0 schedule
+verdict_row success false failure nonzero schedule
+verdict_row success false failure nonzero pull_request
+verdict_row success false success nonzero pull_request
+verdict_row success false cancelled nonzero schedule
+verdict_row success false failure nonzero push
+verdict_row success false success nonzero push
+verdict_row success false skipped nonzero push
+verdict_row success false skipped nonzero workflow_dispatch
+verdict_row success false skipped nonzero ''
 verdict_row success '' success 0
 verdict_row success '' failure nonzero
 verdict_row success '' skipped nonzero
 verdict_row success '' cancelled nonzero
 verdict_row '' true success nonzero
+
+# The whole state space against the rule, one assertion over every cell:
+# green iff plan=success and either (should_run=false, event pull_request or
+# schedule, group skipped or empty) or (should_run not false, group success).
+verdict_want() {
+	[[ "$1" == success ]] || return 1
+	if [[ "$2" == false ]]; then
+		[[ "$4" == pull_request || "$4" == schedule ]] && [[ "$3" == skipped || -z "$3" ]]
+	else
+		[[ "$3" == success ]]
+	fi
+}
+cells=0
+bad=""
+for p in success failure cancelled skipped ''; do
+	for sr in true false ''; do
+		for g in success failure cancelled skipped ''; do
+			for e in pull_request schedule push workflow_dispatch merge_group ''; do
+				cells=$((cells + 1))
+				run_verdict "$p" "$sr" "$g" "$e"
+				if verdict_want "$p" "$sr" "$g" "$e"; then w=0; else w=1; fi
+				if [[ "$w" -eq 0 && "$RC" -ne 0 ]] || [[ "$w" -ne 0 && "$RC" -eq 0 ]]; then
+					bad="$bad [plan=$p should=$sr group=$g event=$e exit=$RC]"
+				fi
+			done
+		done
+	done
+done
+if [[ -z "$bad" ]]; then
+	pass "verdict matches the rule in all $cells cells (plan x should_run x group x event)"
+else
+	fail "verdict differs from the rule in:$bad"
+fi
 
 run_verdict success false skipped pull_request
 if [[ "$RC" -eq 0 ]] && printf '%s\n' "$OUT" | grep -qiE '^::notice::.*draft'; then

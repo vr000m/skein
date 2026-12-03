@@ -7,14 +7,20 @@
 # {"group":[...]}, never empty) to $GITHUB_OUTPUT (stdout when unset). Every
 # failure to decide selects every group and never fails the job. Reasons and
 # the tool versions are printed on stdout.
-#   pull_request     draft => should_run=false; else ci-select.sh over merge-base..head
+#   pull_request     draft => should_run=false; else ci-select.sh over the first
+#                    parent of GITHUB_SHA (GitHub's merge commit, which the group
+#                    jobs check out) to GITHUB_SHA, once its second parent is the
+#                    PR head
 #   push             ci-select.sh over before..after
 #   schedule         skip (should_run=false) when ci-last-full-run.sh finds a full run
 #   workflow_dispatch every group; the last-full-run lookup is report-only
 #   anything else    every group
 #
 # verdict [PLAN_RESULT SHOULD_RUN GROUP_RESULT] reads the same three values from
-# PLAN_RESULT, SHOULD_RUN and GROUP_RESULT when no arguments are given.
+# PLAN_RESULT, SHOULD_RUN and GROUP_RESULT when no arguments are given, and
+# GITHUB_EVENT_NAME. Green only when the plan succeeded and either the group
+# result is success (should_run not false) or should_run=false on a
+# pull_request or schedule event with the group legs skipped.
 # Needs bash, git, jq (and gh for the lookup) only. bash 3.2 compatible.
 
 set -u
@@ -30,12 +36,26 @@ verdict() {
 		return 1
 	fi
 	if [ "$should" = false ]; then
+		# The plan sets should_run=false only on these two events, and the group
+		# job's `if` then skips every leg. Any other event or group result means
+		# the skip did not come from this plan, or a leg ran anyway.
+		local reason
 		case "${GITHUB_EVENT_NAME:-}" in
-		pull_request) echo "::notice::ci-complete: no tests ran; the pull request is a draft (mark it ready to test)" ;;
-		schedule) echo "::notice::ci-complete: no tests ran; a full run already exists for this SHA" ;;
-		*) echo "::notice::ci-complete: no tests ran; the plan job set should_run=false" ;;
+		pull_request) reason="the pull request is a draft (mark it ready to test)" ;;
+		schedule) reason="a full run already exists for this SHA" ;;
+		*)
+			echo "ci-complete: should_run=false on event '${GITHUB_EVENT_NAME:-unset}'; only a draft pull_request or a covered schedule run may skip the tests" >&2
+			return 1
+			;;
 		esac
-		return 0
+		case "$group" in
+		skipped | "")
+			echo "::notice::ci-complete: no tests ran; $reason"
+			return 0
+			;;
+		esac
+		echo "ci-complete: should_run=false but the group result is '$group', not skipped" >&2
+		return 1
 	fi
 	if [ "$group" = success ]; then
 		return 0
@@ -145,8 +165,21 @@ pull_request)
 	fi
 	base="$(ev '.pull_request.base.sha')" || run_all "no base sha in the event"
 	head="$(ev '.pull_request.head.sha')" || run_all "no head sha in the event"
-	mb="$(git merge-base "$base" "$head" 2>/dev/null)" || run_all "no merge-base for $base and $head"
-	select_range "$mb" "$head"
+	git merge-base "$base" "$head" >/dev/null 2>&1 || run_all "no merge-base for $base and $head"
+	# The group jobs test GITHUB_SHA, GitHub's merge of the head into the base,
+	# so the range is that merge against its first parent: merge-base..head
+	# misses what the merge itself moves (a base-side rename of a file the PR
+	# edits lands the edit outside the paths the PR touched).
+	head="$(git rev-parse --verify -q "$head^{commit}" 2>/dev/null)" || run_all "head sha does not resolve"
+	merge="${GITHUB_SHA:-}"
+	[ -n "$merge" ] || run_all "GITHUB_SHA is unset"
+	parents="$(git rev-list --parents -n 1 "$merge^{commit}" 2>/dev/null)" || run_all "GITHUB_SHA $merge does not resolve"
+	# shellcheck disable=SC2086  # commit id then parent ids, space-separated
+	set -- $parents
+	if [ "$#" -ne 3 ] || [ "$3" != "$head" ]; then
+		run_all "GITHUB_SHA $merge is not a two-parent merge of the PR head $head"
+	fi
+	select_range "$2" "$1"
 	;;
 push)
 	before="$(ev '.before')" || run_all "no before sha in the event"

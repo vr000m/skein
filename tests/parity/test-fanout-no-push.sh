@@ -376,12 +376,11 @@ fi
 
 # The option-2 executable tests live in each mirror's fan-out tests/; just ci must
 # collect the whole skill directory so a new test module there runs too.
-pytest_recipe="$(sed -n '/^pytest-tests:/,/^$/p' "$ROOT_DIR/justfile")"
 for tree in plugins/skein/skills/fan-out plugins/skein-codex/skills/fan-out; do
-	if grep -qE "pytest $tree -q\$" <<<"$pytest_recipe"; then
-		pass "justfile pytest-tests runs the $tree directory"
+	if CI_JUSTFILE="$ROOT_DIR/justfile" ci_recipe_registered "$tree"; then
+		pass "a recipe reachable from ci runs the $tree directory"
 	else
-		fail "justfile pytest-tests must run pytest on the $tree directory, not a single file"
+		fail "a recipe reachable from ci must pass the $tree directory itself (not a single file) to pytest"
 	fi
 done
 

@@ -250,6 +250,58 @@ blob="$(git -C "$R" rev-parse HEAD:README.md)"
 run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$blob" --head HEAD
 check "a diff error from a non-commit base selects everything" all
 
+# Both refs resolve and `git diff` itself fails after writing a partial,
+# site-only record: the diff's own exit status must select everything.
+GW="$SCRATCH/gitwrap"
+mkdir -p "$GW"
+cat >"$GW/git" <<GITEOF
+#!/bin/sh
+if [ "\$1" = diff ]; then
+	printf 'M\\000site/a.txt\\000'
+	exit 1
+fi
+exec "$(command -v git)" "\$@"
+GITEOF
+chmod +x "$GW/git"
+reset_repo "$R"
+printf 'edit\n' >>"$R/site/a.txt"
+git -C "$R" add -A
+git -C "$R" commit -q -m site-diff-fail
+run_split "$BASH" -c 'cd "$1" && shift && PATH="$1:$PATH" && shift && "$@"' _ "$R" "$GW" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+check "a failing git diff between two resolved commits selects everything" all
+if printf '%s\n' "$ERR" | grep -q "git diff .* failed"; then
+	pass "the two-commit git diff failure is named on stderr"
+else
+	fail "two-commit git diff failure reason missing: [$ERR]"
+fi
+reset_repo "$R"
+printf 'edit\n' >>"$R/site/a.txt"
+run_split "$BASH" -c 'cd "$1" && shift && PATH="$1:$PATH" && shift && "$@"' _ "$R" "$GW" "$BASH" "$SELECT" --base "$BASE"
+check "a failing git diff against the working tree selects everything" all
+if printf '%s\n' "$ERR" | grep -q "git diff against the working tree failed"; then
+	pass "the working-tree git diff failure is named on stderr"
+else
+	fail "working-tree git diff failure reason missing: [$ERR]"
+fi
+
+# A path name carrying a newline and a workflow command: the reason that names
+# it must not put `::` at the start of a stderr line (the plan job replays
+# stderr into the Actions log, where such a line is a command).
+reset_repo "$R"
+cmd_name=$'docs/x\n::error::forged'
+printf 'x\n' >"$R/$cmd_name"
+git -C "$R" add -A
+git -C "$R" commit -q -m cmd-name
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+check "a path holding a workflow command selects everything" all
+if printf '%s\n' "$ERR" | grep -q '^::'; then
+	fail "a path name started a stderr line with '::': [$ERR]"
+elif printf '%s\n' "$ERR" | grep -qF 'docs/x?::error::forged'; then
+	pass "the path is echoed on one line, its newline shown as '?'"
+else
+	fail "the path's reason is missing or not neutralised: [$ERR]"
+fi
+
 # --- recorded reasons ---------------------------------------------------
 
 reset_repo "$R"

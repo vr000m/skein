@@ -275,6 +275,65 @@ cov_case "a just NAME body call is covered by the caller's group" pass "" 'g1|0|
 cov_case "a callee listed beside its caller is a duplicate" fail "callee is covered more than once" 'g1|0|a caller callee' "$CALL_JF"
 cov_case "a callee listed alone leaves the caller with a body no group lists" fail "caller has dependencies and a non-empty body" 'g1|0|a callee' "$CALL_JF"
 
+# A recipe name inside an echoed argument is text, not a call: the leaf ci
+# reaches directly stays uncovered.
+ECHO_JF='ci: a grouped leaf
+a:
+    echo a
+grouped:
+    echo "now run: just leaf"
+    echo just leaf
+    printf '"'"'%s\n'"'"' "then just leaf"
+leaf:
+    echo leaf'
+cov_case "a just NAME inside an echo argument is not a call (the leaf stays uncovered)" fail "leaf" 'g1|0|a grouped' "$ECHO_JF"
+
+# The call matcher over every body-line form: CALL rows must be edges from
+# `caller` to the named recipe, TEXT rows must not. `caller` is a shebang
+# recipe so one row can carry extra indentation.
+CALLS_FORMS='CALL|t01|just t01
+CALL|t02|@just t02
+CALL|t03|-just t03
+CALL|t04|    just t04 "$x"
+CALL|t05|true && just t05
+CALL|t06|true; just t06
+CALL|t07|true || just t07
+CALL|t08|true | just t08
+CALL|t09|if ! just t09; then :; fi
+CALL|t10|out="$(just t10)"
+CALL|t11|out=`just t11`
+CALL|t12|X=1 Y=2 just t12
+CALL|t13|env X=1 just t13
+CALL|t14|for r in a; do just t14; done
+CALL|t15|exec just t15
+TEXT|x01|echo just x01
+TEXT|x02|echo "run just x02"
+TEXT|x03|echo '"'"'x; just x03'"'"'
+TEXT|x04|echo "then just x04"
+TEXT|x05|printf "%s\n" "a | just x05"
+TEXT|x06|echo adjust x06
+TEXT|x07|echo $(date) just x07
+TEXT|x08|# just x08'
+forms_jf="$SCRATCH/forms.justfile"
+{
+	echo 'ci: caller'
+	echo 'caller:'
+	echo '    #!/usr/bin/env bash'
+	while IFS='|' read -r _ _ line; do printf '    %s\n' "$line"; done <<<"$CALLS_FORMS"
+	while IFS='|' read -r _ name _; do printf '%s:\n    echo %s\n' "$name" "$name"; done <<<"$CALLS_FORMS"
+} >"$forms_jf"
+forms_calls="$(CI_JUSTFILE="$forms_jf" ci_model | jq -r '.caller.calls[]' 2>&1 || true)"
+forms_bad=""
+while IFS='|' read -r kind name line; do
+	if grep -qx -- "$name" <<<"$forms_calls"; then got=CALL; else got=TEXT; fi
+	[[ "$got" == "$kind" ]] || forms_bad="$forms_bad [$kind wanted, $got got: $line]"
+done <<<"$CALLS_FORMS"
+if [[ -z "$forms_bad" ]]; then
+	pass "the just NAME matcher takes every command-position form and no echoed text"
+else
+	fail "just NAME matcher:$forms_bad"
+fi
+
 cov_case "a required parameter reachable from ci fails" fail "p: required parameter" 'g1|0|caller' 'ci: caller
 caller:
     just p
@@ -342,6 +401,43 @@ if [[ "$rc" -eq 0 ]]; then
 else
 	fail "conduct's justfile_has_recipe no longer finds ci"
 fi
+
+# ci_unsupported_reachable is deliberately stricter than conduct's probe: on
+# scratch justfiles, every one the probe rejects is also reported here, and the
+# documented extra cells (a required parameter below the root, a dependency
+# with arguments) are reported here while the probe accepts them.
+# probe_case LABEL PROBE_WANT(0 accept, 1 reject) OURS_WANT(clean|reported) JUSTFILE_TEXT
+probe_case() {
+	local label="$1" want_probe="$2" want_ours="$3" jf="$4" d prc=0 ours
+	d="$(mktemp -d "$SCRATCH/probe.XXXXXX")"
+	printf '%s\n' "$jf" >"$d/justfile"
+	(cd "$d" && PYTHONPATH="$ROOT/plugins/skein/skills/conduct" python3 -c \
+		'import sys; from pathlib import Path; import repo_probes; sys.exit(0 if repo_probes.justfile_has_recipe(Path("."), "ci") else 1)') || prc=$?
+	ours="$(CI_JUSTFILE="$d/justfile" ci_unsupported_reachable 2>&1 || true)"
+	local got_ours=clean
+	[[ -z "$ours" ]] || got_ours=reported
+	if [[ "$prc" -eq "$want_probe" && "$got_ours" == "$want_ours" ]]; then
+		pass "probe relation: $label (probe exit $prc, ours $got_ours)"
+	else
+		fail "probe relation: $label (probe exit $prc want $want_probe; ours $got_ours want $want_ours: $ours)"
+	fi
+}
+probe_case "a clean justfile passes both" 0 clean 'ci: a
+a:
+    echo a'
+probe_case "a required parameter on ci fails both" 1 reported 'ci x:
+    echo {{x}}'
+probe_case "a confirm recipe under ci fails both" 1 reported 'ci: c
+[confirm]
+c:
+    echo c'
+probe_case "a required parameter below the root: probe accepts, ours reports" 0 reported 'ci: p
+p x="d": (q x)
+q y:
+    echo {{y}}'
+probe_case "a dependency with arguments: probe accepts, ours reports" 0 reported 'ci: (q "1")
+q x="d":
+    echo {{x}}'
 
 # --- 4. ci-group ---------------------------------------------------------
 
