@@ -294,6 +294,7 @@ ci-tests:
     /bin/bash tests/ci/test-workflow-shape.sh
     /bin/bash tests/ci/test-ci-plan.sh
     /bin/bash tests/ci/test-last-full-run.sh
+    /bin/bash tests/ci/test-just-push.sh
 
 # Run the recipes of one CI group from scripts/lib/ci-groups.sh, in map order.
 # A regular group inherits the justfile UV_PYTHON default; an `extra` group
@@ -358,6 +359,48 @@ ci-normal:
         fi
         just ci-group "$name"
     done
+
+# Pre-push check, not a hook and not the push-cadence gate: runs ci-fast, then
+# `git push` with the same arguments only if it passed. Arguments are an
+# allowlist (-u/--set-upstream, a remote, a refspec starting with neither `+`
+# nor `:`); every other `-` option is rejected because force, mirror, delete
+# and prune forms would bypass the harness deny rules that key on the literal
+# `git push --force`. Whitespace is rejected because just would otherwise
+# flatten it; positional-arguments keeps each argument intact for the check.
+[positional-arguments]
+push *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for arg in "$@"; do
+        case "$arg" in
+        "")
+            echo "just push: empty argument rejected" >&2
+            exit 2
+            ;;
+        *[[:space:]]*)
+            echo "just push: argument with whitespace rejected: '$arg'" >&2
+            exit 2
+            ;;
+        -u | --set-upstream) ;;
+        -*)
+            echo "just push: option '$arg' rejected; allowed: -u, --set-upstream, a remote, a refspec" >&2
+            exit 2
+            ;;
+        +*)
+            echo "just push: forced refspec '$arg' rejected" >&2
+            exit 2
+            ;;
+        :*)
+            echo "just push: delete refspec '$arg' rejected" >&2
+            exit 2
+            ;;
+        esac
+    done
+    if ! just ci-fast; then
+        echo "just push: ci-fast failed (group: core); nothing pushed" >&2
+        exit 1
+    fi
+    git push "$@"
 
 # CI-only `py313` group: the two gauntlet pytest files plus `pytest-tests` on
 # the extra Python. Not reachable from `ci:`; run it through `just ci-group
