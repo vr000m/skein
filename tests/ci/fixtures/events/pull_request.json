@@ -1,0 +1,12 @@
+{
+  "action": "synchronize",
+  "number": 7,
+  "pull_request": {
+    "number": 7,
+    "draft": false,
+    "state": "open",
+    "base": {"ref": "main", "sha": "@BASE@"},
+    "head": {"ref": "feature/x", "sha": "@HEAD@"}
+  },
+  "repository": {"full_name": "example/skein", "default_branch": "main"}
+}

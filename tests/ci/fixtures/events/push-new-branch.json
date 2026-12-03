@@ -1,0 +1,6 @@
+{
+  "ref": "refs/heads/main",
+  "before": "0000000000000000000000000000000000000000",
+  "after": "@AFTER@",
+  "repository": {"full_name": "example/skein", "default_branch": "main"}
+}

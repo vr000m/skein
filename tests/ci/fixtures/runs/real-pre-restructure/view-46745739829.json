@@ -1,0 +1,22 @@
+{
+  "jobs": [
+    {
+      "completedAt": "2026-12-01T21:31:33Z",
+      "conclusion": "success",
+      "databaseId": 142994850925,
+      "name": "ci",
+      "startedAt": "2026-12-01T21:09:41Z",
+      "status": "completed",
+      "url": "https://github.com/vr000m/skein/actions/runs/46745739829/job/142994850925"
+    },
+    {
+      "completedAt": "2026-12-01T21:12:46Z",
+      "conclusion": "success",
+      "databaseId": 142994851305,
+      "name": "pytest (python 3.13)",
+      "startedAt": "2026-12-01T21:09:41Z",
+      "status": "completed",
+      "url": "https://github.com/vr000m/skein/actions/runs/46745739829/job/142994851305"
+    }
+  ]
+}

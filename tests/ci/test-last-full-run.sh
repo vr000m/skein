@@ -1,0 +1,508 @@
+#!/usr/bin/env bash
+# test-last-full-run.sh — scripts/ci-last-full-run.sh: full-run identity (the
+# leg set on one SHA), the 6-day age rule with an injectable clock, run-list
+# filtering and the exit-code contract. Offline: `gh` is a stub on PATH that
+# serves canned `gh run list` and `gh run view --json jobs` JSON.
+#
+# Run it as `/bin/bash tests/ci/test-last-full-run.sh` (bash 3.2 on macOS); the
+# script under test is called as "$BASH" <script>.
+#
+# Exit codes: 0 all assertions pass, 1 any assertion fails.
+
+# shellcheck disable=SC2016  # single-quoted text that must stay literal
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+RUNS="$ROOT/tests/ci/fixtures/runs"
+SCRIPT="$ROOT/scripts/ci-last-full-run.sh"
+SCRATCH="$(mktemp -d)"
+cd "$ROOT"
+trap 'rm -rf "$SCRATCH"' EXIT
+
+pass_count=0
+fail_count=0
+skip_count=0
+
+pass() {
+	echo "PASS: $1"
+	pass_count=$((pass_count + 1))
+}
+
+fail() {
+	echo "FAIL: $1"
+	fail_count=$((fail_count + 1))
+}
+
+note_skip() {
+	echo "SKIP: $1"
+	skip_count=$((skip_count + 1))
+}
+
+for tool in git jq; do
+	command -v "$tool" >/dev/null 2>&1 || {
+		echo "FAIL: $tool is required"
+		exit 1
+	}
+done
+
+if [[ ! -f "$SCRIPT" ]]; then
+	fail "scripts/ci-last-full-run.sh does not exist"
+	echo "---"
+	echo "Passed: $pass_count  Failed: $fail_count"
+	exit 1
+fi
+
+# --- canned data ----------------------------------------------------------
+
+SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+OTHER=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+NOW=1800000000
+DAY=86400
+LEGS_FILE="$SCRATCH/legs.txt"
+printf 'core\nparity\npy313\n' >"$LEGS_FILE"
+
+STUB="$SCRATCH/stub"
+GHDIR="$SCRATCH/ghdata"
+mkdir -p "$STUB" "$GHDIR"
+cat >"$STUB/gh" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$STUB_LOG"
+if [ -f "$STUB_DIR/all.fail" ]; then
+	exit 1
+fi
+case "$1 $2" in
+"run list")
+	cat "$STUB_DIR/list.json"
+	;;
+"run view")
+	[ -f "$STUB_DIR/view-$3.json" ] || exit 1
+	cat "$STUB_DIR/view-$3.json"
+	;;
+*) exit 1 ;;
+esac
+EOF
+chmod +x "$STUB/gh"
+export STUB_DIR="$GHDIR" STUB_LOG="$SCRATCH/gh.log"
+
+reset() {
+	rm -f "$GHDIR"/* "$STUB_LOG"
+	echo '[]' >"$GHDIR/list.json"
+}
+
+# add_run ID EVENT STATUS CONCLUSION AGE_SECONDS [HEADSHA]: append a run to the
+# list (createdAt is NOW - AGE, generated at test time).
+add_run() {
+	local id="$1" event="$2" status="$3" concl="$4" age="$5" sha="${6:-$SHA}"
+	jq --argjson id "$id" --arg ev "$event" --arg st "$status" --arg co "$concl" --argjson now "$NOW" \
+		--argjson age "$age" --arg sha "$sha" \
+		'. + [{databaseId:$id,status:$st,conclusion:$co,createdAt:(($now-$age)|todate),headSha:$sha,event:$ev}]' \
+		"$GHDIR/list.json" >"$GHDIR/list.tmp"
+	mv "$GHDIR/list.tmp" "$GHDIR/list.json"
+}
+
+# add_view ID [LEG=CONCLUSION ...]: the jobs `gh run view ID --json jobs`
+# prints; plan and ci-complete jobs are always present.
+add_view() {
+	local id="$1" spec leg concl
+	shift
+	{
+		echo '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"}'
+		for spec in "$@"; do
+			leg="${spec%%=*}"
+			concl="${spec#*=}"
+			printf ',{"name":"group (%s)","status":"completed","conclusion":"%s"}\n' "$leg" "$concl"
+		done
+		echo ',{"name":"ci-complete","status":"completed","conclusion":"success"}]}'
+	} >"$GHDIR/view-$id.json"
+}
+
+GREEN=(core=success parity=success py313=success)
+
+# A green qualifying run: id, event, age.
+green_run() {
+	add_run "$1" "${2:-push}" completed success "${3:-$DAY}"
+	add_view "$1" "${GREEN[@]}"
+}
+
+# --- runner ---------------------------------------------------------------
+
+LFR_PATH=""
+OUT="" ERR="" RC=0
+
+# lfr [ENV=VAL ...] -- ARGS...: run the script in the repo with the seams set.
+# Defaults: all three seams. SEAMS=none drops them (use `env -u` via LFR_RAW).
+lfr() {
+	local envs=()
+	while [[ "$#" -gt 0 && "$1" != "--" ]]; do
+		envs+=("$1")
+		shift
+	done
+	shift
+	set +e
+	OUT="$(env "SKEIN_TEST_NOW=$NOW" "SKEIN_TEST_HEAD=$SHA" "SKEIN_TEST_LEGS_FILE=$LEGS_FILE" \
+		PATH="${LFR_PATH:+$LFR_PATH:}$STUB:$PATH" ${envs[@]+"${envs[@]}"} \
+		"$BASH" "$SCRIPT" "$@" 2>"$SCRATCH/err")"
+	RC=$?
+	set -e
+	ERR="$(cat "$SCRATCH/err")"
+}
+
+# check LABEL WANT_RC [WANT_STDOUT]: the last lfr call. A non-zero exit must
+# leave stdout empty; exit 0 prints the run id alone.
+check() {
+	local label="$1" want="$2" want_out="${3:-}"
+	if [[ "$RC" -ne "$want" ]]; then
+		fail "$label: exit $RC, want $want (stdout '$OUT', stderr '$ERR')"
+	elif [[ "$want" -ne 0 && -n "$OUT" ]]; then
+		fail "$label: stdout must be empty on a non-zero exit, got '$OUT'"
+	elif [[ "$want" -eq 0 && "$OUT" != "$want_out" ]]; then
+		fail "$label: stdout '$OUT', want only the run id '$want_out'"
+	else
+		pass "$label"
+	fi
+}
+
+# --- positive and negative runs ------------------------------------------
+
+reset
+green_run 101
+lfr -- "$SHA"
+check "green full run on the same SHA exits 0 and prints the run id alone" 0 101
+
+# The query: workflow, --all, the SHA and the limit, and the JSON fields.
+if grep -q 'run list' "$STUB_LOG" && grep -q -- '--workflow ci.yml' "$STUB_LOG" && grep -q -- '--all' "$STUB_LOG" &&
+	grep -q -- "--commit $SHA" "$STUB_LOG" && grep -q -- '--limit 50' "$STUB_LOG" &&
+	grep -q 'databaseId,status,conclusion,createdAt,headSha,event' "$STUB_LOG"; then
+	pass "gh run list is queried with --workflow ci.yml --all --commit <sha> --limit 50 and the six JSON fields"
+else
+	fail "gh run list arguments differ from the contract: $(cat "$STUB_LOG")"
+fi
+
+reset
+add_run 102 push completed failure "$DAY"
+add_view 102 "${GREEN[@]}"
+lfr -- "$SHA"
+check "a failed-conclusion run whose jobs all show success does not qualify" 1
+
+reset
+add_run 103 push completed cancelled "$DAY"
+add_view 103 "${GREEN[@]}"
+lfr -- "$SHA"
+check "a cancelled run does not qualify" 1
+
+reset
+add_run 104 push in_progress "" "$DAY"
+add_view 104 "${GREEN[@]}"
+lfr -- "$SHA"
+check "an in-progress run does not qualify" 1
+
+reset
+add_run 105 schedule completed success "$DAY"
+cat >"$GHDIR/view-105.json" <<'EOF'
+{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"group (${{ matrix.group }})","status":"completed","conclusion":"skipped"},{"name":"ci-complete","status":"completed","conclusion":"success"}]}
+EOF
+lfr -- "$SHA"
+check "a skip-only success run (no legs ran) never qualifies" 1
+
+reset
+add_run 106 push completed success "$DAY"
+add_view 106 core=success parity=skipped py313=success
+lfr -- "$SHA"
+check "one leg skipped disqualifies the run" 1
+
+reset
+add_run 107 push completed success "$DAY"
+add_view 107 core=success parity=success
+lfr -- "$SHA"
+check "a missing py313 leg disqualifies the run" 1
+
+reset
+add_run 108 push completed success "$DAY"
+add_view 108 core=success parity=success py313=failure
+lfr -- "$SHA"
+check "a failed py313 leg disqualifies the run" 1
+
+reset
+add_run 109 push completed success "$DAY" "$OTHER"
+add_view 109 "${GREEN[@]}"
+lfr -- "$SHA"
+check "a run whose headSha differs from the argument does not qualify" 1
+
+reset
+add_run 110 pull_request completed success "$DAY"
+add_view 110 "${GREEN[@]}"
+lfr -- "$SHA"
+check "an otherwise all-green pull_request run is excluded" 1
+
+for ev in dynamic release repository_dispatch; do
+	reset
+	add_run 111 "$ev" completed success "$DAY"
+	add_view 111 "${GREEN[@]}"
+	lfr -- "$SHA"
+	check "an all-green $ev run is outside the event allowlist" 1
+done
+
+for ev in push schedule workflow_dispatch; do
+	reset
+	green_run 112 "$ev"
+	lfr -- "$SHA"
+	check "a green $ev run qualifies (a main push that selected every group counts)" 0 112
+done
+
+reset
+lfr -- "$SHA"
+check "no runs at all exits 1" 1
+
+reset
+green_run 113
+: >"$GHDIR/all.fail"
+lfr -- "$SHA"
+check "a gh failure exits 3" 3
+
+reset
+green_run 114
+rm -f "$GHDIR/view-114.json"
+lfr -- "$SHA"
+check "a failing gh run view exits 3" 3
+
+reset
+printf 'not json\n' >"$GHDIR/list.json"
+lfr -- "$SHA"
+check "an unparseable run list exits 3" 3
+
+reset
+add_run 120 push completed failure "$((DAY / 2))"
+add_view 120 core=failure parity=success py313=success
+green_run 121 push "$((2 * DAY))"
+lfr -- "$SHA"
+check "a newer red run with an older green one: exit 0 with the green run id" 0 121
+
+reset
+add_run 122 push completed success "$DAY"
+add_view 122 core=success parity=failure py313=success
+add_run 123 push completed success "$((2 * DAY))"
+add_view 123 "${GREEN[@]}"
+lfr -- "$SHA"
+check "the newest run with a red leg is skipped for an older fully green one" 0 123
+
+# A re-run attempt: the run list says success and `gh run view` reports the
+# jobs of the latest attempt; the verdict follows those jobs.
+reset
+add_run 124 push completed success "$DAY"
+add_view 124 core=success parity=failure py313=success
+lfr -- "$SHA"
+check "a re-run attempt whose jobs still show a failed leg does not qualify" 1
+add_view 124 "${GREEN[@]}"
+lfr -- "$SHA"
+check "a re-run attempt whose jobs now all succeed qualifies" 0 124
+
+# --- the current run ------------------------------------------------------
+
+reset
+green_run 130
+lfr GITHUB_RUN_ID=130 -- "$SHA"
+check "the only all-green run is the current run: excluded" 1
+lfr GITHUB_RUN_ID=131 -- "$SHA"
+check "a different GITHUB_RUN_ID does not exclude it" 0 130
+set +e
+OUT="$(env -u GITHUB_RUN_ID "SKEIN_TEST_NOW=$NOW" "SKEIN_TEST_HEAD=$SHA" "SKEIN_TEST_LEGS_FILE=$LEGS_FILE" PATH="$STUB:$PATH" \
+	"$BASH" "$SCRIPT" "$SHA" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+check "GITHUB_RUN_ID unset is not an error" 0 130
+
+# --- the age rule ---------------------------------------------------------
+
+reset
+green_run 140 push "$((6 * DAY - 1))"
+lfr -- "$SHA"
+check "6 days minus one second old qualifies" 0 140
+
+reset
+green_run 141 push "$((6 * DAY))"
+lfr -- "$SHA"
+check "exactly 6 days old does not qualify" 1
+
+reset
+green_run 142 push "$((6 * DAY + 1))"
+lfr -- "$SHA"
+check "6 days plus one second old does not qualify" 1
+
+reset
+green_run 143 push -60
+lfr -- "$SHA"
+check "a run dated after the clock (negative age) does not qualify" 1
+
+reset
+green_run 144 push 0
+lfr -- "$SHA"
+check "a run created at exactly the clock (age 0) qualifies" 0 144
+
+reset
+green_run 145 push "$((2 * DAY))"
+lfr -- "$SHA" --max-age-days 1
+check "an explicit --max-age-days 1 rejects a 2-day-old run" 1
+lfr -- "$SHA" --max-age-days 3
+check "an explicit --max-age-days 3 accepts a 2-day-old run" 0 145
+lfr -- --max-age-days 3 "$SHA"
+check "the option may precede the SHA" 0 145
+green_run 146 push "$((8 * DAY))"
+lfr -- "$SHA" --max-age-days 9
+check "a longer --max-age-days accepts an 8-day-old run" 0 145
+
+# --- usage errors and HEAD binding ---------------------------------------
+
+lfr -- "$SHA" --max-age-days abc
+check "a non-numeric --max-age-days exits 2" 2
+lfr -- "$SHA" --max-age-days
+check "--max-age-days without a value exits 2" 2
+lfr -- "$SHA" --max-age-days -1
+check "a negative --max-age-days exits 2" 2
+lfr -- "$SHA" --bogus
+check "an unknown option exits 2" 2
+lfr --
+check "no SHA argument exits 2" 2
+lfr -- "$SHA" extra
+check "a second positional argument exits 2" 2
+lfr -- "$OTHER"
+check "HEAD (the SKEIN_TEST_HEAD stub) different from the SHA argument exits 2" 2
+
+# The real HEAD read: this checkout's HEAD equals the SHA, or does not.
+reset
+real_head="$(git rev-parse HEAD)"
+add_run 150 push completed success "$DAY" "$real_head"
+add_view 150 "${GREEN[@]}"
+set +e
+OUT="$(env "SKEIN_TEST_NOW=$NOW" PATH="$STUB:$PATH" "$BASH" "$SCRIPT" "$real_head" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+check "with no HEAD seam the script reads the checkout HEAD and the live leg list" 1
+set +e
+OUT="$(env "SKEIN_TEST_NOW=$NOW" PATH="$STUB:$PATH" "$BASH" "$SCRIPT" "$OTHER" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+check "a SHA argument that is not the real HEAD exits 2" 2
+
+# --- seams ---------------------------------------------------------------
+
+reset
+green_run 160
+lfr -- "$SHA"
+n="$(printf '%s\n' "$ERR" | grep -c 'SKEIN_TEST_' || true)"
+if [[ "$n" -eq 3 ]] && printf '%s' "$ERR" | grep -q SKEIN_TEST_NOW && printf '%s' "$ERR" | grep -q SKEIN_TEST_HEAD &&
+	printf '%s' "$ERR" | grep -q SKEIN_TEST_LEGS_FILE; then
+	pass "three active seams print one stderr line each, naming each seam"
+else
+	fail "seam notices wrong ($n lines): $ERR"
+fi
+set +e
+OUT="$(env -u SKEIN_TEST_HEAD -u SKEIN_TEST_LEGS_FILE "SKEIN_TEST_NOW=$NOW" PATH="$STUB:$PATH" \
+	"$BASH" "$SCRIPT" "$(git rev-parse HEAD)" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+n="$(printf '%s\n' "$ERR" | grep -c 'SKEIN_TEST_' || true)"
+if [[ "$n" -eq 1 ]] && printf '%s' "$ERR" | grep -q SKEIN_TEST_NOW; then
+	pass "one active seam prints exactly one stderr line"
+else
+	fail "a single seam printed $n lines: $ERR"
+fi
+set +e
+OUT="$(env -u SKEIN_TEST_NOW -u SKEIN_TEST_HEAD -u SKEIN_TEST_LEGS_FILE PATH="$STUB:$PATH" \
+	"$BASH" "$SCRIPT" "$(git rev-parse HEAD)" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+if ! printf '%s' "$ERR" | grep -q 'SKEIN_TEST_'; then
+	pass "no active seam prints no seam line"
+else
+	fail "a seam line was printed with no seam active: $ERR"
+fi
+
+# --- no just, no uv on PATH ----------------------------------------------
+
+# The plan job has neither; the lookup must give the normal result.
+MINI="$SCRATCH/mini"
+mkdir -p "$MINI"
+for t in git jq sed awk date mktemp cat grep tr sort uniq head tail wc cut dirname basename rm mkdir cp mv env sh ls chmod find diff cmp expr test true false sleep printf; do
+	p="$(command -v "$t" 2>/dev/null || true)"
+	[[ -n "$p" && "$p" = /* ]] && ln -sf "$p" "$MINI/$t"
+done
+ln -sf "$BASH" "$MINI/bash"
+cp "$STUB/gh" "$MINI/gh"
+if PATH="$MINI" command -v just >/dev/null 2>&1 || PATH="$MINI" command -v uv >/dev/null 2>&1; then
+	fail "the minimal PATH still resolves just or uv"
+fi
+reset
+green_run 170
+set +e
+OUT="$(env "SKEIN_TEST_NOW=$NOW" "SKEIN_TEST_HEAD=$SHA" "SKEIN_TEST_LEGS_FILE=$LEGS_FILE" PATH="$MINI" "$BASH" "$SCRIPT" "$SHA" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+check "without just and uv on PATH the lookup gives the normal result" 0 170
+
+# --- real captured JSON ---------------------------------------------------
+
+# The pre-restructure run is real `gh` output: it fixes the field names, the
+# createdAt format and the event values the script parses. Its job names are
+# `ci` and `pytest (python 3.13)`, not `group (<name>)`, so the legs file maps
+# them for the positive case; unmapped, the run holds no leg and must not match.
+REAL="$RUNS/real-pre-restructure"
+REAL_SHA="$(jq -r '.[0].headSha' "$REAL/list.json")"
+REAL_ID="$(jq -r '.[0].databaseId' "$REAL/list.json")"
+REAL_AT="$(jq -r '.[0].createdAt' "$REAL/list.json")"
+REAL_EPOCH="$(jq -n --arg t "$REAL_AT" '$t | fromdateiso8601')"
+reset
+cp "$REAL/list.json" "$GHDIR/list.json"
+jq '.jobs |= map(.name |= (if . == "ci" then "group (core)" elif . == "pytest (python 3.13)" then "group (py313)" else . end))' \
+	"$REAL/view-$REAL_ID.json" >"$GHDIR/view-$REAL_ID.json"
+printf 'core\npy313\n' >"$SCRATCH/real-legs.txt"
+lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 3600))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$SCRATCH/real-legs.txt" -- "$REAL_SHA"
+check "the real captured run list and jobs parse: createdAt age, event, conclusion and job fields" 0 "$REAL_ID"
+lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 6 * DAY))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$SCRATCH/real-legs.txt" -- "$REAL_SHA"
+check "the real run's createdAt is exactly 6 days old at the boundary: no longer qualifies" 1
+cp "$REAL/view-$REAL_ID.json" "$GHDIR/view-$REAL_ID.json"
+lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 3600))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$SCRATCH/real-legs.txt" -- "$REAL_SHA"
+check "the real run's own job names are not group legs: it does not qualify" 1
+
+# --- /usr/bin/jq (the macOS jq-1.7.1-apple) ------------------------------
+
+# The runner ships jq 1.7.1. Where /usr/bin/jq is that version, run the date
+# arithmetic and the leg-set filter under it; elsewhere say so, visibly. The
+# first Ubuntu leg stays the authority for 1.7.1 behaviour.
+SYSJQ=/usr/bin/jq
+if [[ -x "$SYSJQ" ]] && "$SYSJQ" --version 2>/dev/null | grep -q '^jq-1\.7\.1'; then
+	mkdir -p "$SCRATCH/jq17"
+	ln -sf "$SYSJQ" "$SCRATCH/jq17/jq"
+	LFR_PATH="$SCRATCH/jq17"
+	reset
+	green_run 180 push "$((6 * DAY - 1))"
+	lfr -- "$SHA"
+	check "[jq 1.7.1] 6 days minus one second qualifies" 0 180
+	reset
+	green_run 181 push "$((6 * DAY))"
+	lfr -- "$SHA"
+	check "[jq 1.7.1] exactly 6 days does not qualify" 1
+	reset
+	green_run 182 push -60
+	lfr -- "$SHA"
+	check "[jq 1.7.1] a negative age does not qualify" 1
+	reset
+	add_run 183 push completed success "$DAY"
+	add_view 183 core=success parity=success
+	lfr -- "$SHA"
+	check "[jq 1.7.1] a missing leg disqualifies the run (leg-set filter)" 1
+	add_view 183 "${GREEN[@]}"
+	lfr -- "$SHA"
+	check "[jq 1.7.1] every leg green qualifies (leg-set filter)" 0 183
+	LFR_PATH=""
+else
+	note_skip "$SYSJQ is '$("$SYSJQ" --version 2>/dev/null || echo absent)', not jq-1.7.1*: the date arithmetic and the leg-set filter run only under the host jq here; the first Ubuntu leg is the 1.7.1 authority"
+fi
+
+echo "---"
+echo "Passed: $pass_count  Failed: $fail_count  Skipped: $skip_count"
+[[ "$fail_count" -eq 0 ]]

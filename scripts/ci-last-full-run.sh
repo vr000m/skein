@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# ci-last-full-run.sh <sha> [--max-age-days N] — find a green full CI run.
+#
+# Exit 0 and print the run id alone when, on exactly <sha>, a push, schedule or
+# workflow_dispatch run under the age limit (default 6 days) succeeded with a
+# successful `group (<leg>)` job for every leg in the group map, and it is not
+# the current run (GITHUB_RUN_ID). Exit 1: no qualifying run. Exit 2: usage
+# error or the checkout HEAD is not <sha> (the leg list is read from that
+# tree). Exit 3: a gh or jq failure. Stdout is empty on every non-zero exit.
+#
+# Test seams (stderr notice for each active one): SKEIN_TEST_NOW (epoch
+# seconds), SKEIN_TEST_HEAD (overrides the HEAD read), SKEIN_TEST_LEGS_FILE
+# (one leg name per line). Needs gh, jq and git only; bash 3.2 compatible.
+
+set -u
+
+_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+. "$_here/lib/ci-groups.sh"
+
+usage() {
+	echo "usage: ci-last-full-run.sh <sha> [--max-age-days N]" >&2
+	exit 2
+}
+
+sha=""
+max_age=6
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--max-age-days)
+		[ "$#" -ge 2 ] || usage
+		max_age="$2"
+		shift 2
+		;;
+	-*) usage ;;
+	*)
+		[ -z "$sha" ] || usage
+		sha="$1"
+		shift
+		;;
+	esac
+done
+[ -n "$sha" ] || usage
+case "$max_age" in
+'' | *[!0-9]*) usage ;;
+esac
+
+[ -z "${SKEIN_TEST_NOW:-}" ] || echo "ci-last-full-run: test seam SKEIN_TEST_NOW active" >&2
+[ -z "${SKEIN_TEST_HEAD:-}" ] || echo "ci-last-full-run: test seam SKEIN_TEST_HEAD active" >&2
+[ -z "${SKEIN_TEST_LEGS_FILE:-}" ] || echo "ci-last-full-run: test seam SKEIN_TEST_LEGS_FILE active" >&2
+
+head_sha="${SKEIN_TEST_HEAD:-}"
+if [ -z "$head_sha" ]; then
+	head_sha="$(git rev-parse HEAD 2>/dev/null)" || {
+		echo "ci-last-full-run: cannot read HEAD" >&2
+		exit 2
+	}
+fi
+if [ "$head_sha" != "$sha" ]; then
+	echo "ci-last-full-run: checkout HEAD $head_sha is not $sha" >&2
+	exit 2
+fi
+
+if [ -n "${SKEIN_TEST_LEGS_FILE:-}" ]; then
+	legs="$(cat "$SKEIN_TEST_LEGS_FILE" 2>/dev/null)" || {
+		echo "ci-last-full-run: cannot read SKEIN_TEST_LEGS_FILE" >&2
+		exit 3
+	}
+else
+	legs="$(ci_legs)"
+fi
+[ -n "$legs" ] || {
+	echo "ci-last-full-run: empty leg list" >&2
+	exit 3
+}
+
+now="${SKEIN_TEST_NOW:-$(date +%s)}"
+case "$now" in
+'' | *[!0-9]*)
+	echo "ci-last-full-run: SKEIN_TEST_NOW is not epoch seconds" >&2
+	exit 2
+	;;
+esac
+
+runs="$(gh run list --workflow ci.yml --all --commit "$sha" --limit 50 --json databaseId,status,conclusion,createdAt,headSha,event)" || {
+	echo "ci-last-full-run: gh run list failed" >&2
+	exit 3
+}
+
+# Newest first. Strict `< max_age` and `>= 0`: a run exactly at the limit or
+# dated after the clock does not qualify.
+ids="$(printf '%s' "$runs" | jq -r --arg sha "$sha" --arg cur "${GITHUB_RUN_ID:-}" \
+	--argjson now "$now" --argjson max "$max_age" '
+	[.[]
+	 | select((.databaseId | tostring) != $cur)
+	 | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch")
+	 | select(.headSha == $sha)
+	 | select(.conclusion == "success")
+	 | select(($now - (.createdAt | fromdateiso8601)) as $age | $age >= 0 and $age < ($max * 86400))]
+	| sort_by(.createdAt) | reverse | .[].databaseId')" || {
+	echo "ci-last-full-run: cannot parse the run list" >&2
+	exit 3
+}
+
+for id in $ids; do
+	jobs="$(gh run view "$id" --json jobs)" || {
+		echo "ci-last-full-run: gh run view $id failed" >&2
+		exit 3
+	}
+	ok=1
+	for leg in $legs; do
+		if ! printf '%s' "$jobs" | jq -e --arg n "group ($leg)" \
+			'[.jobs[] | select(.name == $n)] | length > 0 and all(.conclusion == "success")' >/dev/null 2>&1; then
+			ok=0
+			break
+		fi
+	done
+	if [ "$ok" -eq 1 ]; then
+		printf '%s\n' "$id"
+		exit 0
+	fi
+done
+echo "ci-last-full-run: no qualifying full run on $sha" >&2
+exit 1

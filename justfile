@@ -291,6 +291,9 @@ ci-tests:
     /bin/bash tests/ci/test-ci-groups.sh
     /bin/bash tests/ci/test-tool-pins.sh
     /bin/bash tests/ci/test-ci-select.sh
+    /bin/bash tests/ci/test-workflow-shape.sh
+    /bin/bash tests/ci/test-ci-plan.sh
+    /bin/bash tests/ci/test-last-full-run.sh
 
 # Run the recipes of one CI group from scripts/lib/ci-groups.sh, in map order.
 # A regular group inherits the justfile UV_PYTHON default; an `extra` group

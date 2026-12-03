@@ -194,10 +194,11 @@ for name, job in doc["jobs"].items():
         uses = step.get("uses", "")
         w = step.get("with", {}) or {}
         if uses.startswith("astral-sh/setup-uv@"):
-            if "version" in w:
-                seen["uv"] += 1
-                if str(w["version"]) != uv:
-                    problems.append(f"{name}: setup-uv version {w['version']!r} != {uv!r}")
+            seen["uv"] += 1
+            if "version" not in w:
+                problems.append(f"{name}: setup-uv step has no version input (the action would install its default)")
+            elif str(w["version"]) != uv:
+                problems.append(f"{name}: setup-uv version {w['version']!r} != {uv!r}")
             if "python-version" in w:
                 want = extra if "py313" in name else py
                 if str(w["python-version"]) != want:
@@ -222,6 +223,22 @@ if out="$(check_workflow_literals "$WF" "$ENVF")"; then
 	pass "runner, uv, just, node and python-version literals equal ci-tools.env"
 else
 	fail "workflow literals: $out"
+fi
+
+# A setup-uv step with no version input is counted and fails; a drifted one fails.
+awk '/astral-sh\/setup-uv@/ {print; getline; print; getline; if ($0 ~ /version:/) next} 1' "$WF" >"$SCRATCH/uv-noversion.yml"
+if cmp -s "$WF" "$SCRATCH/uv-noversion.yml"; then
+	fail "the setup-uv negative fixture did not change the workflow"
+elif out="$(check_workflow_literals "$SCRATCH/uv-noversion.yml" "$ENVF")"; then
+	fail "a setup-uv step without a version input must fail"
+else
+	case "$out" in *"setup-uv step has no version input"*) pass "a setup-uv step without a version input fails" ;; *) fail "wrong failure for a missing setup-uv version: $out" ;; esac
+fi
+sed 's/version: "0.13.11"/version: "0.0.1"/' "$WF" >"$SCRATCH/uv-drift.yml"
+if out="$(check_workflow_literals "$SCRATCH/uv-drift.yml" "$ENVF")"; then
+	fail "a drifted setup-uv version literal must fail"
+else
+	case "$out" in *"setup-uv version"*) pass "a drifted setup-uv version literal fails" ;; *) fail "wrong failure for a drifted setup-uv version: $out" ;; esac
 fi
 
 # Two runs-on literals, one differing.
@@ -454,7 +471,8 @@ scan_drift() {
 		for f in AGENTS.md README.md ruff.toml; do
 			while IFS= read -r hit; do
 				[ -n "$hit" ] || continue
-				case "$hit" in *"$v") ;; *) drift="$drift $f:$hit" ;; esac
+				# the whole trailing version token, so 10.16.6 is not accepted for 0.16.6
+				[ "${hit##*[!0-9.]}" = "$v" ] || drift="$drift $f:$hit"
 			done <<EOF
 $(grep -oE "$pat" "$dir/$f" || true)
 EOF
@@ -486,6 +504,14 @@ for f in AGENTS.md README.md ruff.toml; do
 		esac
 	fi
 done
+mkdir -p "$SCRATCH/drift-prefix"
+for g in AGENTS.md README.md ruff.toml; do : >"$SCRATCH/drift-prefix/$g"; done
+printf 'ruff 1%s\n' "$(env_get "$ENVF" SKEIN_CI_RUFF)" >"$SCRATCH/drift-prefix/AGENTS.md"
+if scan_drift "$SCRATCH/drift-prefix" >/dev/null; then
+	fail "a literal that only ends with the pinned version (1${SKEIN_CI_RUFF}) was accepted as equal"
+else
+	pass "a literal that only ends with the pinned version is drift"
+fi
 mkdir -p "$SCRATCH/drift-ok"
 for g in AGENTS.md README.md ruff.toml; do : >"$SCRATCH/drift-ok/$g"; done
 printf 'ruff %s and shfmt-py==%s\n' "$(env_get "$ENVF" SKEIN_CI_RUFF)" "$(env_get "$ENVF" SKEIN_CI_SHFMT_PY)" >"$SCRATCH/drift-ok/AGENTS.md"
