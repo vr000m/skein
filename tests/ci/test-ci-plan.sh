@@ -430,6 +430,29 @@ else
 	pass "no seam notice reaches the lookup under ci-plan"
 fi
 
+# A gh that hangs ends the lookup within its bound; the plan job still exits 0
+# and runs every group (schedule) or reports the failed lookup (dispatch).
+HANG="$SCRATCH/hang"
+mkdir -p "$HANG"
+cat >"$HANG/gh" <<'HANGEOF'
+#!/bin/sh
+[ "$1" = "--version" ] && { echo "gh version 2.99.0 (stub)"; exit 0; }
+exec sleep 30
+HANGEOF
+chmod +x "$HANG/gh"
+PLAN_PATH="$HANG:$PATH"
+start="$(date +%s)"
+run_plan schedule "$SCRATCH/schedule.json" CI_GH_TIMEOUT_SECONDS=1
+expect_plan "schedule with a hanging gh runs every group and the plan job still exits 0" true "$ALL_JSON"
+run_plan workflow_dispatch "$SCRATCH/schedule.json" CI_GH_TIMEOUT_SECONDS=1
+expect_plan "workflow_dispatch with a hanging gh runs every group" true "$ALL_JSON"
+if [[ $(($(date +%s) - start)) -lt 20 ]]; then
+	pass "a hanging gh is bounded: the plan runs return within the timeout"
+else
+	fail "the plan runs took $(($(date +%s) - start))s with a hanging gh"
+fi
+PLAN_PATH=""
+
 # --- no just, no uv on PATH ----------------------------------------------
 
 PLAN_PATH="$MINI"

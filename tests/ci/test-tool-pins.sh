@@ -153,19 +153,54 @@ else
 	pass "an unclassified key fails the one-class rule"
 fi
 
-# Read keys have a non-test reader.
-readers_missing=""
-while read -r key class; do
-	[ "$class" = read ] || continue
-	grep -qs "$key" "$ROOT/justfile" "$ROOT/scripts/lib/ci-tools.sh" "$ROOT/scripts/lib/ci-groups.sh" "$WF" ||
-		readers_missing="$readers_missing $key"
-done <<EOF
+# A reader is a non-comment line naming the key in the justfile, a helper or the
+# workflow; a comment that mentions a key does not read it. Read keys must have
+# one; mirrored keys (literal copies only) must have none.
+# check_readers FILE...: reports "missing:<key>" and "unexpected:<key>".
+check_readers() {
+	local key class problems="" f body
+	body="$(for f in "$@"; do grep -v '^[[:space:]]*#' "$f" 2>/dev/null || true; done)"
+	while read -r key class; do
+		[ -n "$key" ] || continue
+		if printf '%s\n' "$body" | grep -qE "$key([^A-Z0-9_]|\$)"; then
+			[ "$class" = read ] || problems="$problems unexpected:$key"
+		else
+			[ "$class" = mirrored ] || problems="$problems missing:$key"
+		fi
+	done <<EOF
 $CLASS_TABLE
 EOF
-if [ -z "$readers_missing" ]; then
-	pass "every read key has a non-test reader"
+	[ -z "$problems" ] || {
+		echo "$problems"
+		return 1
+	}
+}
+
+READER_FILES=("$ROOT/justfile" "$ROOT/scripts/lib/ci-tools.sh" "$ROOT/scripts/lib/ci-groups.sh" "$WF")
+if out="$(check_readers "${READER_FILES[@]}")"; then
+	pass "every read key has a non-comment reader and no mirrored key has one"
 else
-	fail "read keys without a reader:$readers_missing"
+	fail "key readers:$out"
+fi
+
+# Negative fixtures run through check_readers itself: turning every line that
+# names SKEIN_CI_RUFF into a comment leaves it without a reader.
+sed -E 's/^(.*SKEIN_CI_RUFF.*)$/# \1/' "$ROOT/scripts/lib/ci-tools.sh" >"$SCRATCH/tools-ruff-commented.sh"
+if cmp -s "$ROOT/scripts/lib/ci-tools.sh" "$SCRATCH/tools-ruff-commented.sh"; then
+	fail "the commented-out reader fixture did not change ci-tools.sh"
+elif out="$(check_readers "$ROOT/justfile" "$SCRATCH/tools-ruff-commented.sh" "$ROOT/scripts/lib/ci-groups.sh" "$WF")"; then
+	fail "a read key whose only mentions are comments must fail"
+else
+	case "$out" in *"missing:SKEIN_CI_RUFF"*) pass "a read key mentioned only in comments has no reader" ;; *) fail "wrong failure for a comment-only reader: $out" ;; esac
+fi
+{
+	cat "$ROOT/justfile"
+	echo '    echo "$SKEIN_CI_NODE"'
+} >"$SCRATCH/justfile-reads-mirrored"
+if out="$(check_readers "$SCRATCH/justfile-reads-mirrored" "$ROOT/scripts/lib/ci-tools.sh" "$ROOT/scripts/lib/ci-groups.sh" "$WF")"; then
+	fail "a mirrored key with a reader must fail"
+else
+	case "$out" in *"unexpected:SKEIN_CI_NODE"*) pass "a mirrored key with a reader fails" ;; *) fail "wrong failure for a mirrored key with a reader: $out" ;; esac
 fi
 
 # --- 2. literal copies equal the keys ------------------------------------

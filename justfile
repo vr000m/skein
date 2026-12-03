@@ -397,6 +397,33 @@ push *ARGS:
             ;;
         esac
     done
+    # Config and environment can force a push the argument allowlist never
+    # sees: a mirror remote, a `+` push refspec, injected config.
+    if [ -n "${GIT_CONFIG_COUNT:-}" ] || [ -n "${GIT_CONFIG_PARAMETERS:-}" ]; then
+        echo "just push: GIT_CONFIG_COUNT/GIT_CONFIG_PARAMETERS set; unset them (they can force the push)" >&2
+        exit 2
+    fi
+    mirrors="$(git config --type=bool --get-regexp '^remote\..*\.mirror$' 2>/dev/null || true)"
+    case "$mirrors" in
+    *" true"*)
+        echo "just push: a remote sets remote.<name>.mirror=true; mirror pushes are rejected" >&2
+        exit 2
+        ;;
+    esac
+    pushspecs="$(git config --get-regexp '^remote\..*\.push$' 2>/dev/null || true)"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        case "${line#* }" in
+        +*)
+            echo "just push: remote.<name>.push has a '+' (forced) refspec: '${line#* }'" >&2
+            exit 2
+            ;;
+        :?*)
+            echo "just push: remote.<name>.push has a delete refspec: '${line#* }'" >&2
+            exit 2
+            ;;
+        esac
+    done <<<"$pushspecs"
     if ! just ci-fast; then
         echo "just push: ci-fast failed (group: core); nothing pushed" >&2
         exit 1
@@ -411,7 +438,7 @@ pytest-py313-tests:
     #!/usr/bin/env bash
     set -euo pipefail
     . scripts/lib/ci-tools.sh
-    version="$(uv run python --version 2>&1)"
+    version="$(uv run python --version)"
     version="${version#Python }"
     if [ "$(printf '%s\n' "$version" | cut -d. -f1,2)" != "$SKEIN_CI_PY_EXTRA" ]; then
         echo "pytest-py313-tests: interpreter is $version, expected $SKEIN_CI_PY_EXTRA.x" >&2

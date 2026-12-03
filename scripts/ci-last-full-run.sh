@@ -82,7 +82,37 @@ case "$now" in
 	;;
 esac
 
-runs="$(gh run list --workflow ci.yml --all --commit "$sha" --limit 50 --json databaseId,status,conclusion,createdAt,headSha,event)" || {
+# gh_bounded ARGS...: gh with a wall-clock bound (CI_GH_TIMEOUT_SECONDS, default
+# 60). A hang or a timeout is a non-zero exit, which every caller maps to exit 3,
+# so ci-plan.sh runs every group instead of the plan job stalling. Pure bash:
+# macOS has no timeout(1).
+gh_bounded() {
+	local limit="${CI_GH_TIMEOUT_SECONDS:-60}" outf pid wd rc
+	outf="$(mktemp "${TMPDIR:-/tmp}/ci-last-full-run-gh.XXXXXX")" || return 1
+	gh "$@" >"$outf" &
+	pid=$!
+	(
+		sleep "$limit" &
+		sp=$!
+		trap 'kill "$sp" 2>/dev/null; exit 0' TERM
+		wait "$sp"
+		kill "$pid" 2>/dev/null
+	) >/dev/null 2>&1 &
+	wd=$!
+	{ wait "$pid"; } 2>/dev/null
+	rc=$?
+	kill "$wd" 2>/dev/null
+	{ wait "$wd"; } 2>/dev/null
+	if [ "$rc" -eq 0 ]; then
+		cat "$outf"
+	else
+		echo "ci-last-full-run: gh $1 $2 failed or exceeded ${limit}s" >&2
+	fi
+	rm -f "$outf"
+	return "$rc"
+}
+
+runs="$(gh_bounded run list --workflow ci.yml --all --commit "$sha" --limit 50 --json databaseId,status,conclusion,createdAt,headSha,event)" || {
 	echo "ci-last-full-run: gh run list failed" >&2
 	exit 3
 }
@@ -103,7 +133,7 @@ ids="$(printf '%s' "$runs" | jq -r --arg sha "$sha" --arg cur "${GITHUB_RUN_ID:-
 }
 
 for id in $ids; do
-	jobs="$(gh run view "$id" --json jobs)" || {
+	jobs="$(gh_bounded run view "$id" --json jobs)" || {
 		echo "ci-last-full-run: gh run view $id failed" >&2
 		exit 3
 	}

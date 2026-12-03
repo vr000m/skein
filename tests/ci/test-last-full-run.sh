@@ -353,9 +353,12 @@ lfr -- "$SHA" --max-age-days 3
 check "an explicit --max-age-days 3 accepts a 2-day-old run" 0 145
 lfr -- --max-age-days 3 "$SHA"
 check "the option may precede the SHA" 0 145
+reset
 green_run 146 push "$((8 * DAY))"
+lfr -- "$SHA"
+check "an 8-day-old run is rejected by the default 6-day limit" 1
 lfr -- "$SHA" --max-age-days 9
-check "a longer --max-age-days accepts an 8-day-old run" 0 145
+check "a longer --max-age-days accepts the 8-day-old run itself" 0 146
 
 # --- usage errors and HEAD binding ---------------------------------------
 
@@ -450,6 +453,34 @@ RC=$?
 set -e
 check "without just and uv on PATH the lookup gives the normal result" 0 170
 
+# --- a hanging gh ---------------------------------------------------------
+
+# A gh that never answers must end as exit 3 within the bound, with stdout
+# empty; ci-plan.sh then runs every group instead of the job hanging.
+HANG="$SCRATCH/hang"
+mkdir -p "$HANG"
+cat >"$HANG/gh" <<'HANGEOF'
+#!/bin/sh
+echo "$*" >>"$STUB_LOG"
+exec sleep 30
+HANGEOF
+chmod +x "$HANG/gh"
+reset
+green_run 180
+start="$(date +%s)"
+set +e
+OUT="$(env "SKEIN_TEST_NOW=$NOW" "SKEIN_TEST_HEAD=$SHA" "SKEIN_TEST_LEGS_FILE=$LEGS_FILE" CI_GH_TIMEOUT_SECONDS=1 PATH="$HANG:$PATH" \
+	"$BASH" "$SCRIPT" "$SHA" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+elapsed=$(($(date +%s) - start))
+if [[ "$elapsed" -lt 15 ]]; then
+	check "a hanging gh run list exits 3 within the bound" 3
+else
+	fail "a hanging gh was not bounded: ${elapsed}s"
+fi
+
 # --- real captured JSON ---------------------------------------------------
 
 # The pre-restructure run is real `gh` output: it fixes the field names, the
@@ -465,13 +496,15 @@ reset
 cp "$REAL/list.json" "$GHDIR/list.json"
 jq '.jobs |= map(.name |= (if . == "ci" then "group (core)" elif . == "pytest (python 3.13)" then "group (py313)" else . end))' \
 	"$REAL/view-$REAL_ID.json" >"$GHDIR/view-$REAL_ID.json"
-printf 'core\npy313\n' >"$SCRATCH/real-legs.txt"
-lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 3600))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$SCRATCH/real-legs.txt" -- "$REAL_SHA"
+# The leg list frozen with the run (mapped names); a later group change leaves
+# the case green.
+REAL_LEGS="$REAL/legs.txt"
+lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 3600))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$REAL_LEGS" -- "$REAL_SHA"
 check "the real captured run list and jobs parse: createdAt age, event, conclusion and job fields" 0 "$REAL_ID"
-lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 6 * DAY))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$SCRATCH/real-legs.txt" -- "$REAL_SHA"
+lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 6 * DAY))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$REAL_LEGS" -- "$REAL_SHA"
 check "the real run's createdAt is exactly 6 days old at the boundary: no longer qualifies" 1
 cp "$REAL/view-$REAL_ID.json" "$GHDIR/view-$REAL_ID.json"
-lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 3600))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$SCRATCH/real-legs.txt" -- "$REAL_SHA"
+lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 3600))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$REAL_LEGS" -- "$REAL_SHA"
 check "the real run's own job names are not group legs: it does not qualify" 1
 
 # --- /usr/bin/jq (the macOS jq-1.7.1-apple) ------------------------------

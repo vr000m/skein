@@ -124,6 +124,8 @@ new_case() {
 # stub that logs and fails when STUB_FAIL=1.
 stub_ci_fast() {
 	local jf="$WORK/justfile" tmp="$SCRATCH/justfile.stub"
+	# The header line, its dependencies and every indented body line go: a
+	# surviving body would run after the stub and could change the outcome.
 	awk '
 		/^ci-fast:/ {
 			print "ci-fast:"
@@ -131,9 +133,11 @@ stub_ci_fast() {
 			print "    echo ci-fast >>\"$STUB_LOG\""
 			print "    if [ \"${STUB_FAIL:-}\" = 1 ]; then echo \"ci-group: group core failed\" >&2; exit 1; fi"
 			replaced = 1
+			skipping = 1
 			next
 		}
-		{ print }
+		skipping && /^[ \t]/ { next }
+		{ skipping = 0; print }
 		END { if (!replaced) exit 3 }
 	' "$jf" >"$tmp" || {
 		fail "could not stub ci-fast in the scratch justfile (no 'ci-fast:' line)"
@@ -233,6 +237,60 @@ stub_ci_fast && {
 	fi
 }
 
+# --- config and environment forces --------------------------------------
+
+# check_rejected_forced LABEL WANT_TEXT SETUP...: a scratch clone with the
+# forcing configuration applied by SETUP (a command run with WORK set); the
+# push is rejected before ci-fast and the message names WANT_TEXT.
+check_rejected_forced() {
+	local label="$1" want="$2" setup="$3"
+	new_case
+	stub_ci_fast || return 0
+	eval "$setup"
+	run_push origin feat
+	if [[ "$RC" -eq 0 ]]; then
+		fail "$label: expected non-zero, got 0"
+	elif [[ "$REMOTE_UNCHANGED" -ne 1 ]]; then
+		fail "$label: remote changed"
+	elif [[ -n "$(log)" ]]; then
+		fail "$label: ci-fast or git push ran before rejection (log: $(log | tr '\n' '|'))"
+	elif ! grep -qF -- "$want" <<<"$ERR"; then
+		fail "$label: stderr does not name [$want]: [$ERR]"
+	else
+		pass "$label"
+	fi
+}
+
+check_rejected_forced "remote.<name>.mirror=true is rejected before ci-fast" "remote.<name>.mirror" \
+	'"$REAL_GIT" -C "$WORK" config remote.origin.mirror true'
+check_rejected_forced "a '+' remote.<name>.push refspec is rejected before ci-fast" "'+' (forced) refspec" \
+	'"$REAL_GIT" -C "$WORK" config remote.origin.push "+refs/heads/*:refs/heads/*"'
+check_rejected_forced "a '+' refspec added as a second remote.<name>.push value is rejected" "'+' (forced) refspec" \
+	'"$REAL_GIT" -C "$WORK" config --add remote.origin.push refs/heads/feat; "$REAL_GIT" -C "$WORK" config --add remote.origin.push "+refs/heads/x:refs/heads/x"'
+check_rejected_forced "a delete refspec in remote.<name>.push is rejected before ci-fast" "delete refspec" \
+	'"$REAL_GIT" -C "$WORK" config remote.origin.push ":feat"'
+check_rejected_forced "a delete refspec as a later remote.<name>.push value is rejected" "delete refspec" \
+	'"$REAL_GIT" -C "$WORK" config --add remote.origin.push refs/heads/feat; "$REAL_GIT" -C "$WORK" config --add remote.origin.push ":old"'
+check_rejected_forced "GIT_CONFIG_COUNT is rejected before ci-fast" "GIT_CONFIG_COUNT" \
+	'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.mirror GIT_CONFIG_VALUE_0=true'
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+check_rejected_forced "GIT_CONFIG_PARAMETERS is rejected before ci-fast" "GIT_CONFIG_PARAMETERS" \
+	"export GIT_CONFIG_PARAMETERS=\"'remote.origin.mirror=true'\""
+unset GIT_CONFIG_PARAMETERS
+
+# A non-forcing push refspec and an explicit mirror=false stay accepted.
+new_case
+stub_ci_fast && {
+	"$REAL_GIT" -C "$WORK" config remote.origin.push "refs/heads/feat:refs/heads/feat"
+	"$REAL_GIT" -C "$WORK" config remote.origin.mirror false
+	run_push origin feat
+	if [[ "$RC" -eq 0 && "$(log)" == "$(printf 'ci-fast\ngit push origin feat')" ]]; then
+		pass "a non-forcing remote.<name>.push and mirror=false are accepted"
+	else
+		fail "non-forcing config: rc $RC, log [$(log | tr '\n' '|')], stderr [$ERR]"
+	fi
+}
+
 # --- failure and ordering ------------------------------------------------
 
 new_case
@@ -283,6 +341,12 @@ if grep -q 'core' <<<"$ERR"; then
 	pass "the real ci-fast failure names the core group on stderr"
 else
 	fail "real ci-fast failure does not name the group on stderr: [$ERR]"
+fi
+# The lint error is the cause: ruff names the planted file and rule.
+if grep -qF 'zz_lint_error.py' "$SCRATCH/out" "$SCRATCH/err" && grep -qE 'F401' "$SCRATCH/out" "$SCRATCH/err"; then
+	pass "the real ci-fast failure is the planted lint error (ruff F401 on zz_lint_error.py)"
+else
+	fail "the real ci-fast failed without naming the planted lint error: [$(cat "$SCRATCH/out" "$SCRATCH/err" | tail -20)]"
 fi
 
 # --- no hook installed ---------------------------------------------------

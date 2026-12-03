@@ -270,11 +270,20 @@ reset_repo "$R"
 printf 'edit\n' >>"$R/site/a.txt"
 git -C "$R" add -A
 git -C "$R" commit -q -m sitepath
-if [[ -z "$(PATH=/usr/bin:/bin command -v just || true)" && -z "$(PATH=/usr/bin:/bin command -v uv || true)" ]]; then
-	run_split "$BASH" -c 'cd "$1" && shift && PATH=/usr/bin:/bin "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
-	check "just and uv off PATH: narrowed result, not the fail-safe one" site
+# A scratch PATH of symlinks to the tools the script needs, so the case runs
+# wherever just or uv sit (a host with either in /usr/bin included).
+MINI="$SCRATCH/mini"
+mkdir -p "$MINI"
+for t in git sed awk grep tr sort uniq head tail wc cut dirname basename cat date mktemp rm mkdir env sh expr test printf ls find xargs diff; do
+	p="$(command -v "$t" 2>/dev/null || true)"
+	if [[ -n "$p" && "$p" = /* ]]; then ln -sf "$p" "$MINI/$t"; fi
+done
+ln -sf "$BASH" "$MINI/bash"
+if PATH="$MINI" command -v just >/dev/null 2>&1 || PATH="$MINI" command -v uv >/dev/null 2>&1; then
+	fail "the scratch PATH still resolves just or uv"
 else
-	echo "SKIP: just or uv is in /usr/bin:/bin; the PATH-stripped case cannot run here"
+	run_split "$BASH" -c 'cd "$1" && shift && PATH="$1" && shift && "$@"' _ "$R" "$MINI" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+	check "just and uv off PATH: narrowed result, not the fail-safe one" site
 fi
 
 # --- local mode (--base only): merge-base to working tree + untracked ---
@@ -323,6 +332,26 @@ printf 'edit\n' >>"$R/site/a.txt"
 printf 'new\n' >"$R/untracked-doc.md"
 run_split "$BASH" -c 'cd "$1/site" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE"
 check "local mode from a subdirectory sees an untracked file outside it" all
+
+# --- just ci-select passes its arguments through -------------------------
+
+# The real ci-select recipe text with a stub script that records its argv.
+P="$SCRATCH/passthru"
+mkdir -p "$P/scripts"
+cat >"$P/scripts/ci-select.sh" <<'PASSEOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$SELECT_ARGS"
+printf 'core\n'
+PASSEOF
+chmod +x "$P/scripts/ci-select.sh"
+just --justfile "$ROOT/justfile" --show ci-select >"$P/justfile"
+: >"$SCRATCH/select-args"
+run_split "$BASH" -c 'cd "$1" && SELECT_ARGS="$2" just ci-select --base origin/main --head "HEAD~1"' _ "$P" "$SCRATCH/select-args"
+if [[ "$RC" -eq 0 && "$OUT" == core && "$(tr '\n' '|' <"$SCRATCH/select-args")" == "--base|origin/main|--head|HEAD~1|" ]]; then
+	pass "just ci-select passes its arguments to ci-select.sh unchanged"
+else
+	fail "just ci-select arguments: rc $RC, out [$OUT], argv [$(tr '\n' '|' <"$SCRATCH/select-args")], stderr [$ERR]"
+fi
 
 # --- just ci-normal ------------------------------------------------------
 
