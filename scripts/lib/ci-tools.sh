@@ -1,16 +1,69 @@
 #!/usr/bin/env bash
 # ci-tools.sh — sourced by recipes and scripts that need the pinned CI tool
-# versions. Exports every SKEIN_CI_* key from ci-tools.env. The file is
-# sourced, not loaded through just's dotenv settings, because those would stop
-# `.env` loading (`set dotenv-load` reads one file or the other).
+# versions. Exports every SKEIN_CI_* key from ci-tools.env. The file is read
+# here, not through just's dotenv settings, because those would stop `.env`
+# loading (`set dotenv-load` reads one file or the other).
+#
+# Every line must be `SKEIN_CI_<KEY>=<value>` (value of [A-Za-z0-9._-]) or the
+# load fails and nothing is exported: the file reaches every recipe's
+# environment and the workflow's $GITHUB_ENV, so a line such as
+# JUST_DRY_RUN=true would turn each nested `just` into a no-op that exits 0.
+#
+#   scripts/lib/ci-tools.sh github-env FILE   print FILE's lines once all
+#                                             pass (the ci.yml pin step)
 # bash 3.2 compatible.
 
+# ci_tools_env_lines FILE: FILE's lines on stdout when every one is a pin line;
+# otherwise nothing on stdout, the first bad line on stderr, and status 1.
+ci_tools_env_lines() {
+	local file="$1" line out="" n=0 nl='
+'
+	[ -f "$file" ] || {
+		echo "ci-tools: $file not found" >&2
+		return 1
+	}
+	while IFS= read -r line || [ -n "$line" ]; do
+		n=$((n + 1))
+		case "$line" in
+		SKEIN_CI_*=*) ;;
+		*)
+			echo "ci-tools: $file line $n is not a SKEIN_CI_<KEY>=<value> pin: '$line'" >&2
+			return 1
+			;;
+		esac
+		case "${line%%=*}" in
+		SKEIN_CI_ | *[!A-Z0-9_]*)
+			echo "ci-tools: $file line $n has an invalid key: '$line'" >&2
+			return 1
+			;;
+		esac
+		case "${line#*=}" in
+		'' | *[!A-Za-z0-9._-]*)
+			echo "ci-tools: $file line $n has an empty value or one outside [A-Za-z0-9._-]: '$line'" >&2
+			return 1
+			;;
+		esac
+		out="$out$line$nl"
+	done <"$file"
+	[ -n "$out" ] || {
+		echo "ci-tools: $file holds no pins" >&2
+		return 1
+	}
+	printf '%s' "$out"
+}
+
 _ci_tools_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-set -a
-# shellcheck source=/dev/null
-. "$_ci_tools_root/ci-tools.env"
-set +a
-unset _ci_tools_root
+_ci_tools_lines="$(ci_tools_env_lines "$_ci_tools_root/ci-tools.env")" || {
+	unset _ci_tools_root _ci_tools_lines
+	# shellcheck disable=SC2317  # exit is reached only when run, not sourced
+	return 1 2>/dev/null || exit 1
+}
+while IFS= read -r _ci_tools_line; do
+	export "${_ci_tools_line?}"
+done <<EOF
+$_ci_tools_lines
+EOF
+unset _ci_tools_root _ci_tools_lines _ci_tools_line
 
 # ci_pinned_tool PKG VERSION KEY TOOL [ARGS...]: run TOOL from the pinned PyPI
 # package through `uv tool run`, so the host needs no copy and cannot differ
@@ -34,3 +87,19 @@ ci_shfmt() { ci_pinned_tool shfmt-py "${SKEIN_CI_SHFMT_PY:?}" SKEIN_CI_SHFMT_PY 
 ci_pyyaml_python() {
 	uv run --no-project --with "pyyaml==${SKEIN_CI_PYYAML:?}" python "$@"
 }
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	case "${1:-}" in
+	github-env)
+		[ "$#" -eq 2 ] || {
+			echo "usage: ci-tools.sh github-env FILE" >&2
+			exit 2
+		}
+		ci_tools_env_lines "$2"
+		;;
+	*)
+		echo "usage: ci-tools.sh github-env FILE" >&2
+		exit 2
+		;;
+	esac
+fi

@@ -64,8 +64,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Validated, not cat: a non-SKEIN_CI_ line (JUST_DRY_RUN=true) would reach every step's environment.
       - name: Load tool pins
-        run: cat ci-tools.env >> "$GITHUB_ENV"
+        run: scripts/lib/ci-tools.sh github-env ci-tools.env >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.13.11"

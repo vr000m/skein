@@ -313,7 +313,19 @@ TEXT|x04|echo "then just x04"
 TEXT|x05|printf "%s\n" "a | just x05"
 TEXT|x06|echo adjust x06
 TEXT|x07|echo $(date) just x07
-TEXT|x08|# just x08'
+TEXT|x08|# just x08
+TEXT|x09|echo ok # ignored; just x09
+TEXT|x10|true # just x10
+TEXT|x11|echo "a \$(just x11)"
+TEXT|x12|: just x12
+TEXT|x13|echo '"'"'it'"'"''"'"'s; just x13'"'"'
+TEXT|x14|echo "a"'"'"'; just x14'"'"'
+CALL|t16|echo "a $(just t16) b"
+CALL|t17|diff <(just t17) /dev/null
+CALL|t18|{ just t18; }
+CALL|t19|(just t19)
+CALL|t20|cmd 2>&1 | just t20
+CALL|t21|echo ok; just t21 # trailing comment'
 forms_jf="$SCRATCH/forms.justfile"
 {
 	echo 'ci: caller'
@@ -329,7 +341,7 @@ while IFS='|' read -r kind name line; do
 	[[ "$got" == "$kind" ]] || forms_bad="$forms_bad [$kind wanted, $got got: $line]"
 done <<<"$CALLS_FORMS"
 if [[ -z "$forms_bad" ]]; then
-	pass "the just NAME matcher takes every command-position form and no echoed text"
+	pass "the just NAME matcher takes every command-position form and no echoed, quoted or commented text"
 else
 	fail "just NAME matcher:$forms_bad"
 fi
@@ -384,6 +396,49 @@ reg_case "a substring of a longer path fails" 1 tests/x/two.sh
 reg_case "a path with a longer prefix fails" 1 x/one.sh
 reg_case "an empty path is a usage error" 2 ""
 reg_case "a path with a space is a usage error" 2 "tests/x/a b.sh"
+
+# Registration over every body-line form: REG rows run the path (as the
+# command word or an argument of a command that runs something), TEXT rows only
+# print, test, quote, comment on or redirect to it.
+REG_FORMS='REG|tests/r/a01.sh|bash tests/r/a01.sh
+REG|tests/r/a02.sh|/bin/bash tests/r/a02.sh
+REG|tests/r/a03.sh|uv run python -m pytest tests/r/a03.sh -q
+REG|tests/r/a04.sh|bash "tests/r/a04.sh"
+REG|tests/r/a05.sh|tests/r/a05.sh
+REG|tests/r/a06.sh|X=1 bash tests/r/a06.sh
+REG|tests/r/a07.sh|true && bash tests/r/a07.sh
+REG|tests/r/a08.sh|if ! bash tests/r/a08.sh; then exit 1; fi
+REG|tests/r/a09.sh|echo start; bash tests/r/a09.sh
+REG|tests/r/a10.sh|out="$(bash tests/r/a10.sh)"
+TEXT|tests/r/b01.sh|echo tests/r/b01.sh
+TEXT|tests/r/b02.sh|printf "%s\n" tests/r/b02.sh
+TEXT|tests/r/b03.sh|echo ok # bash tests/r/b03.sh
+TEXT|tests/r/b04.sh|echo "bash tests/r/b04.sh"
+TEXT|tests/r/b05.sh|: tests/r/b05.sh
+TEXT|tests/r/b06.sh|bash tests/r/a01.sh > tests/r/b06.sh
+TEXT|tests/r/b07.sh|test -f tests/r/b07.sh
+TEXT|tests/r/b08.sh|[ -f tests/r/b08.sh ]
+TEXT|tests/r/b09.sh|bash "tests/r/b09.sh x"
+TEXT|tests/r/b10.sh|echo "$(date) tests/r/b10.sh"'
+regf_jf="$SCRATCH/reg-forms.justfile"
+{
+	echo 'ci: regs'
+	echo 'regs:'
+	echo '    #!/usr/bin/env bash'
+	while IFS='|' read -r _ _ line; do printf '    %s\n' "$line"; done <<<"$REG_FORMS"
+} >"$regf_jf"
+regf_bad=""
+while IFS='|' read -r kind path line; do
+	rc=0
+	CI_JUSTFILE="$regf_jf" ci_recipe_registered "$path" 2>/dev/null || rc=$?
+	case "$rc" in 0) got=REG ;; 1) got=TEXT ;; *) got="rc$rc" ;; esac
+	[[ "$got" == "$kind" ]] || regf_bad="$regf_bad [$kind wanted, $got got: $line]"
+done <<<"$REG_FORMS"
+if [[ -z "$regf_bad" ]]; then
+	pass "registration takes every running form and no printed, tested, quoted, commented or redirected path"
+else
+	fail "registration forms:$regf_bad"
+fi
 
 out=""
 rc=0
@@ -877,6 +932,7 @@ while IFS= read -r f; do
 done < <(cd "$ROOT" && {
 	find scripts -name 'ci-*.sh'
 	echo scripts/check-ci-coverage.sh
+	echo scripts/just-push.sh
 	find tests/ci -maxdepth 1 -name '*.sh'
 } | sort -u)
 if [[ "${#port_files[@]}" -gt 0 ]]; then
@@ -884,7 +940,7 @@ if [[ "${#port_files[@]}" -gt 0 ]]; then
 else
 	fail "the portability file list is empty"
 fi
-for required in scripts/lib/ci-groups.sh scripts/lib/ci-reachable.sh scripts/lib/ci-tools.sh scripts/check-ci-coverage.sh tests/ci/test-ci-groups.sh; do
+for required in scripts/lib/ci-groups.sh scripts/lib/ci-reachable.sh scripts/lib/ci-tools.sh scripts/check-ci-coverage.sh scripts/just-push.sh tests/ci/test-ci-groups.sh; do
 	found=0
 	for f in "${port_files[@]}"; do
 		[[ "$f" == "$required" ]] && found=1

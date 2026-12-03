@@ -539,11 +539,15 @@ PLAN_PATH=""
 
 # --- verdict --------------------------------------------------------------
 
-# run_verdict PLAN SHOULD GROUP [EVENT]: env-driven, like ci-complete.
+# run_verdict PLAN SHOULD GROUP [EVENT [EVENT_PATH]]: env-driven, like
+# ci-complete. EVENT_PATH defaults to the draft pull request payload (the
+# payload dimension has its own table below); an empty one unsets it.
+DRAFT_EVENT="$EVENTS/pull_request-draft.json"
 run_verdict() {
+	local evp="${5-$DRAFT_EVENT}"
 	set +e
 	OUT="$(cd "$REPO" && env PLAN_RESULT="$1" SHOULD_RUN="$2" GROUP_RESULT="$3" GITHUB_EVENT_NAME="${4-push}" \
-		PATH="$STUB:$PATH" "$BASH" scripts/ci-plan.sh verdict 2>&1)"
+		${evp:+GITHUB_EVENT_PATH="$evp"} PATH="$STUB:$PATH" "$BASH" scripts/ci-plan.sh verdict 2>&1)"
 	RC=$?
 	set -e
 }
@@ -621,6 +625,63 @@ else
 	fail "verdict differs from the rule in:$bad"
 fi
 
+# The payload dimension: should_run=false on a pull_request is green only when
+# the event payload says `.pull_request.draft == true`. A ready pull request
+# (the planner claiming a skip it had no ground for), a draft flag that is
+# missing or not the boolean true, and an unset, missing or malformed payload
+# are all red; schedule and push ignore the payload.
+printf '{"pull_request":{"number":1}}\n' >"$SCRATCH/ev-nodraft.json"
+printf '{"pull_request":{"draft":"true"}}\n' >"$SCRATCH/ev-draftstr.json"
+PAYLOADS="draft|$DRAFT_EVENT
+ready|$EVENTS/pull_request.json
+nofield|$SCRATCH/ev-nodraft.json
+string|$SCRATCH/ev-draftstr.json
+malformed|$EVENTS/malformed.json
+missing|$SCRATCH/no-such-event.json
+unset|"
+payload_want() {
+	[[ "$1" == success ]] || return 1
+	if [[ "$2" == false ]]; then
+		[[ "$3" == skipped || -z "$3" ]] || return 1
+		case "$4" in
+		pull_request) [[ "$5" == draft ]] ;;
+		schedule) return 0 ;;
+		*) return 1 ;;
+		esac
+	else
+		[[ "$3" == success ]]
+	fi
+}
+cells=0
+bad=""
+for p in success failure; do
+	for sr in false true ''; do
+		for g in skipped '' success; do
+			for e in pull_request schedule push; do
+				while IFS='|' read -r pname ppath; do
+					cells=$((cells + 1))
+					run_verdict "$p" "$sr" "$g" "$e" "$ppath"
+					if payload_want "$p" "$sr" "$g" "$e" "$pname"; then w=0; else w=1; fi
+					if [[ "$w" -eq 0 && "$RC" -ne 0 ]] || [[ "$w" -ne 0 && "$RC" -eq 0 ]]; then
+						bad="$bad [plan=$p should=$sr group=$g event=$e payload=$pname exit=$RC]"
+					fi
+				done <<<"$PAYLOADS"
+			done
+		done
+	done
+done
+if [[ -z "$bad" ]]; then
+	pass "verdict matches the payload rule in all $cells cells (plan x should_run x group x event x payload)"
+else
+	fail "verdict differs from the payload rule in:$bad"
+fi
+run_verdict success false skipped pull_request "$EVENTS/pull_request.json"
+if [[ "$RC" -ne 0 ]] && printf '%s\n' "$OUT" | grep -q 'does not say draft'; then
+	pass "a ready pull request with should_run=false and skipped legs is red and says why"
+else
+	fail "ready pull request skip verdict ($RC): $OUT"
+fi
+
 run_verdict success false skipped pull_request
 if [[ "$RC" -eq 0 ]] && printf '%s\n' "$OUT" | grep -qiE '^::notice::.*draft'; then
 	pass "verdict with should_run=false on pull_request prints a ::notice:: naming the draft"
@@ -640,7 +701,7 @@ else
 	pass "a verdict with should_run=true prints no no-tests notice"
 fi
 
-# verdict needs only jq-free bash, never calls gh and runs without just or uv.
+# verdict needs only bash and jq, never calls gh and runs without just or uv.
 cat >"$MINI/gh" <<'EOF'
 #!/bin/sh
 echo called >>"$STUB_LOG.verdict"

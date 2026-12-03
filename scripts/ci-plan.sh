@@ -17,10 +17,14 @@
 #   anything else    every group
 #
 # verdict [PLAN_RESULT SHOULD_RUN GROUP_RESULT] reads the same three values from
-# PLAN_RESULT, SHOULD_RUN and GROUP_RESULT when no arguments are given, and
-# GITHUB_EVENT_NAME. Green only when the plan succeeded and either the group
-# result is success (should_run not false) or should_run=false on a
-# pull_request or schedule event with the group legs skipped.
+# PLAN_RESULT, SHOULD_RUN and GROUP_RESULT when no arguments are given, plus
+# GITHUB_EVENT_NAME and, on pull_request, the payload at GITHUB_EVENT_PATH.
+# Green only when the plan succeeded and either the group result is success
+# (should_run not false) or should_run=false with the group legs skipped on a
+# pull_request whose payload has `.pull_request.draft == true` (an unreadable
+# or malformed payload is red) or on a schedule event. The verdict never calls
+# gh, so it cannot re-check the schedule lookup; a skipped schedule run is never
+# a full run for ci-last-full-run.sh either way.
 # Needs bash, git, jq (and gh for the lookup) only. bash 3.2 compatible.
 
 set -u
@@ -36,12 +40,20 @@ verdict() {
 		return 1
 	fi
 	if [ "$should" = false ]; then
-		# The plan sets should_run=false only on these two events, and the group
-		# job's `if` then skips every leg. Any other event or group result means
-		# the skip did not come from this plan, or a leg ran anyway.
+		# The plan sets should_run=false only for a draft pull request or a
+		# covered schedule run, and the group job's `if` then skips every leg. A
+		# pull request skip is green only when the event payload itself says
+		# draft: should_run is the planner's claim, the payload is GitHub's.
 		local reason
 		case "${GITHUB_EVENT_NAME:-}" in
-		pull_request) reason="the pull request is a draft (mark it ready to test)" ;;
+		pull_request)
+			if [ -z "${GITHUB_EVENT_PATH:-}" ] || [ ! -f "$GITHUB_EVENT_PATH" ] ||
+				! jq -e '.pull_request.draft == true' "$GITHUB_EVENT_PATH" >/dev/null 2>&1; then
+				echo "ci-complete: should_run=false on a pull_request whose event payload (GITHUB_EVENT_PATH '${GITHUB_EVENT_PATH:-unset}') does not say draft; a ready pull request must run the tests" >&2
+				return 1
+			fi
+			reason="the pull request is a draft (mark it ready to test)"
+			;;
 		schedule) reason="a full run already exists for this SHA" ;;
 		*)
 			echo "ci-complete: should_run=false on event '${GITHUB_EVENT_NAME:-unset}'; only a draft pull_request or a covered schedule run may skip the tests" >&2

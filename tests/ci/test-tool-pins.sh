@@ -113,6 +113,60 @@ else
 	pass "a quoted value fails the grammar check"
 fi
 
+# The loaders enforce the same grammar. Both ci-tools.sh (sourced by every
+# recipe that needs a pin) and its `github-env` mode (the ci.yml step that
+# appends to $GITHUB_ENV) must refuse a file with any non-pin line, whole: a
+# JUST_DRY_RUN=true line would make every nested `just` a no-op exiting 0.
+run_capture out rc "$BASH" "$ROOT/scripts/lib/ci-tools.sh" github-env "$ENVF"
+if [[ "$rc" -eq 0 && "$out" == "$(cat "$ENVF")" ]]; then
+	pass "ci-tools.sh github-env prints the real ci-tools.env unchanged"
+else
+	fail "ci-tools.sh github-env on the real file: rc $rc, output differs: $out"
+fi
+PINROOT="$SCRATCH/pinroot"
+mkdir -p "$PINROOT/scripts/lib"
+cp "$ROOT/scripts/lib/ci-tools.sh" "$PINROOT/scripts/lib/"
+# pin_load_case LABEL WANT(ok|refused) LINE: ci-tools.env is the real file plus
+# LINE; both loaders must agree.
+pin_load_case() {
+	local label="$1" want="$2" line="$3" cli_out cli_rc src_out src_rc
+	{
+		cat "$ENVF"
+		printf '%s\n' "$line"
+	} >"$PINROOT/ci-tools.env"
+	set +e
+	cli_out="$("$BASH" "$PINROOT/scripts/lib/ci-tools.sh" github-env "$PINROOT/ci-tools.env" 2>/dev/null)"
+	cli_rc=$?
+	src_out="$(env -u JUST_DRY_RUN -u SKEIN_CI_EXTRA "$BASH" -c '. "$1" || exit 7; printf "%s|%s" "${JUST_DRY_RUN-unset}" "${SKEIN_CI_PI-unset}"' _ "$PINROOT/scripts/lib/ci-tools.sh" 2>/dev/null)"
+	src_rc=$?
+	set -e
+	if [[ "$want" == ok ]]; then
+		if [[ "$cli_rc" -eq 0 && "$cli_out" == "$(cat "$PINROOT/ci-tools.env")" && "$src_rc" -eq 0 && "$src_out" == "unset|$(env_get "$ENVF" SKEIN_CI_PI)" ]]; then
+			pass "pin loaders accept $label"
+		else
+			fail "pin loaders on $label: github-env rc $cli_rc, source rc $src_rc ($src_out)"
+		fi
+	elif [[ "$cli_rc" -ne 0 && -z "$cli_out" && "$src_rc" -ne 0 && "$src_out" != *"|"* ]]; then
+		pass "pin loaders refuse $label (github-env prints nothing, sourcing fails)"
+	else
+		fail "pin loaders on $label: github-env rc $cli_rc out [$cli_out], source rc $src_rc out [$src_out]"
+	fi
+}
+pin_load_case "an extra SKEIN_CI_ pin" ok "SKEIN_CI_EXTRA=1.2.3"
+pin_load_case "a JUST_DRY_RUN=true line" refused "JUST_DRY_RUN=true"
+pin_load_case "an export-prefixed pin" refused "export SKEIN_CI_EXTRA=1"
+pin_load_case "a quoted value" refused 'SKEIN_CI_EXTRA="1"'
+pin_load_case "a value with a command substitution" refused "SKEIN_CI_EXTRA=\$(touch $PINROOT/ran)"
+if [[ -e "$PINROOT/ran" ]]; then
+	fail "a command substitution in ci-tools.env ran while loading"
+else
+	pass "a command substitution in ci-tools.env never runs while loading"
+fi
+pin_load_case "a lowercase key" refused "SKEIN_CI_extra=1"
+pin_load_case "an empty value" refused "SKEIN_CI_EXTRA="
+pin_load_case "a comment line" refused "# note"
+pin_load_case "a blank line" refused ""
+
 # check_classes ENVFILE: every key is in the table exactly once and every
 # table row names a key in the file.
 check_classes() {

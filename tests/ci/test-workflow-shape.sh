@@ -278,6 +278,16 @@ for name, job in jobs.items():
         loaded = any("ci-tools.env" in str(p.get("run", "")) and "$GITHUB_ENV" in str(p.get("run", "")) for p in steps_of(job)[:i])
         need(loaded, f"{name}: step {i} reads a pin before ci-tools.env is appended to $GITHUB_ENV")
 
+# Every step that appends to $GITHUB_ENV writes only the validated pin lines
+# (scripts/lib/ci-tools.sh github-env): appending the raw file would let a
+# non-pin line such as JUST_DRY_RUN=true into every later step's environment.
+PIN_LOAD = 'scripts/lib/ci-tools.sh github-env ci-tools.env >> "$GITHUB_ENV"'
+for name, job in jobs.items():
+    for i, s in enumerate(steps_of(job)):
+        run = str(s.get("run", ""))
+        if "GITHUB_ENV" in run:
+            need(run.strip() == PIN_LOAD, f"{name}: step {i} appends to $GITHUB_ENV without the pin validator: {run!r}")
+
 print("\n".join(problems))
 sys.exit(1 if problems else 0)
 PY
@@ -379,6 +389,9 @@ negative "a pin read without \${SKEIN_CI_X:?} fails" "$SCRATCH/bare-pin.yml" "wi
 
 mutate no-load '!/ci-tools.env >> "\$GITHUB_ENV"/'
 negative "a pin read before ci-tools.env is loaded fails" "$SCRATCH/no-load.yml" "before ci-tools.env"
+
+mutate raw-load '{sub(/scripts\/lib\/ci-tools.sh github-env ci-tools.env/, "cat ci-tools.env")} 1'
+negative "appending the raw ci-tools.env to \$GITHUB_ENV fails" "$SCRATCH/raw-load.yml" "pin validator"
 
 mutate no-pi '!/pi-coding-agent/'
 negative "a group job without the Pi CLI step fails" "$SCRATCH/no-pi.yml" "pi cli"

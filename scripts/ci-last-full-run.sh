@@ -5,10 +5,12 @@
 # workflow_dispatch run under the age limit (default 6 days) succeeded with a
 # successful `group (<leg>)` job for every leg in the group map, and it is not
 # the current run (GITHUB_RUN_ID). Exit 1: no qualifying run. Exit 2: usage
-# error or the checkout HEAD is not <sha> (the leg list is read from the
-# group map committed at HEAD, `git show HEAD:scripts/lib/ci-groups.sh`, never
-# from the working tree). Exit 3: a gh or jq failure, or a leg list that cannot
-# be read or is empty. Stdout is empty on every non-zero exit.
+# error or the checkout HEAD is not <sha> (HEAD is resolved once to a commit id
+# and the leg list is read from the group map committed in that commit,
+# `git show <id>:scripts/lib/ci-groups.sh`, never from the working tree or a
+# second HEAD read). Exit 3: a gh or jq failure (blank `gh run list` output
+# included: an empty list is `[]`), or a leg list that cannot be read or is
+# empty. Stdout is empty on every non-zero exit.
 #
 # CI_GH_TIMEOUT_SECONDS (default 60) bounds each gh call; past it gh gets TERM,
 # then KILL after a short grace, and the lookup exits 3.
@@ -52,7 +54,7 @@ esac
 
 head_sha="${SKEIN_TEST_HEAD:-}"
 if [ -z "$head_sha" ]; then
-	head_sha="$(git rev-parse HEAD 2>/dev/null)" || {
+	head_sha="$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || {
 		echo "ci-last-full-run: cannot read HEAD" >&2
 		exit 2
 	}
@@ -68,12 +70,13 @@ if [ -n "${SKEIN_TEST_LEGS_FILE:-}" ]; then
 		exit 3
 	}
 else
-	# The map as committed at HEAD: the check above binds HEAD to <sha>, and an
-	# uncommitted edit to the map must not change which legs a run needs.
+	# The map as committed in the commit the check above resolved, not HEAD
+	# again: a checkout between two HEAD reads could swap in another map, and
+	# an uncommitted edit must not change which legs a run needs either.
 	mapf="$(mktemp "${TMPDIR:-/tmp}/ci-last-full-run-map.XXXXXX")" || exit 3
-	if ! git show HEAD:scripts/lib/ci-groups.sh >"$mapf" 2>/dev/null; then
+	if ! git show "$head_sha:scripts/lib/ci-groups.sh" >"$mapf" 2>/dev/null; then
 		rm -f "$mapf"
-		echo "ci-last-full-run: cannot read scripts/lib/ci-groups.sh at HEAD" >&2
+		echo "ci-last-full-run: cannot read scripts/lib/ci-groups.sh at $head_sha" >&2
 		exit 3
 	fi
 	# shellcheck source=/dev/null
@@ -140,12 +143,22 @@ runs="$(gh_bounded run list --workflow ci.yml --all --commit "$sha" --limit 50 -
 	echo "ci-last-full-run: gh run list failed" >&2
 	exit 3
 }
+# jq reads blank input as no input and exits 0, so blank output would pass as
+# "no runs" below; only `[]` means that.
+case "$runs" in
+*[![:space:]]*) ;;
+*)
+	echo "ci-last-full-run: gh run list printed nothing" >&2
+	exit 3
+	;;
+esac
 
 # Newest first. Strict `< max_age` and `>= 0`: a run exactly at the limit or
 # dated after the clock does not qualify.
 ids="$(printf '%s' "$runs" | jq -r --arg sha "$sha" --arg cur "${GITHUB_RUN_ID:-}" \
 	--argjson now "$now" --argjson max "$max_age" '
-	[.[]
+	if type != "array" then error("not a run list") else . end
+	| [.[]
 	 | select((.databaseId | tostring) != $cur)
 	 | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch")
 	 | select(.headSha == $sha)

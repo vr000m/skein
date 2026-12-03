@@ -1,51 +1,123 @@
 #!/usr/bin/env bash
 # ci-reachable.sh — the one implementation of "which recipes does `just ci`
 # run". Built on `just --dump --dump-format json` and jq (the way conduct's
-# repo_probes.py reads parameters, attributes and dependencies). Edges are the
-# declared dependencies plus `just NAME` calls in command position on
-# non-comment body lines: at the line start (after just's `@`/`-` prefixes) or
-# after `;`, `&`, `|`, `(`, a backtick or `{`, past any `if`/`!`/`then`/`do`/
-# `exec`/`env`-style keyword or `VAR=value` prefix. Quoted text is dropped
-# first (a double-quoted string only when it holds no `$(` or backtick), so an
-# `echo "... just NAME"` is never an edge; a call the matcher misses leaves the
-# callee unreachable, which the coverage check reports instead of passing.
+# repo_probes.py reads parameters, attributes and dependencies). Each recipe
+# body is read as shell: just's `@`/`-` line prefixes go, then a tokenizer
+# splits it into simple commands of words (quotes removed, `#` comments
+# dropped, `;`, `&`, `|`, newlines and parentheses ending a command, `$(...)`,
+# backticks and `<(...)` read as nested commands, redirection targets dropped).
+# A word holding a substitution or a `{{...}}` interpolation never equals a
+# literal. Leading `VAR=value` words and `if`/`!`/`then`/`do`/`exec`/`env`-style
+# keywords are skipped to reach the command word. Edges are the declared
+# dependencies plus `just NAME` commands; a test path is registered only as a
+# word of a command that runs something (not `echo`, `printf`, `:`, `true`,
+# `false`, `test` or `[`). Text inside quotes or comments is therefore never a
+# call or a registration; a call the tokenizer misses leaves the callee
+# unreachable, which the coverage check reports instead of passing.
 #
 # Source it for the functions, or run it:
 #   bash scripts/lib/ci-reachable.sh reachable | registered PATH | deps NAME | unsupported | model
 #
-# CI_JUSTFILE overrides the justfile (default: the repo root's). Exit codes of
-# the predicate and the CLI: 0 yes, 1 no, 2 usage or `just`/`jq` failure.
-# bash 3.2 and jq 1.7.1 compatible.
+# CI_JUSTFILE overrides the justfile (default: the repo root's); the tests
+# point it at scratch justfiles. Exit codes of the predicate and the CLI: 0 yes,
+# 1 no, 2 usage or `just`/`jq` failure. bash 3.2 and jq 1.7.1 compatible.
 
 # shellcheck disable=SC2016  # jq programs in single quotes: $ is jq syntax, not a shell expansion
 
 _CI_REACH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-# One object per recipe: declared deps (in order), `just NAME` calls to known
-# recipes, the non-blank non-comment body lines, and three properties
-# (required parameter, dependency with arguments, confirm). The rule built on
-# them (ci_unsupported_reachable) is deliberately stricter than conduct's
+# Shell reading of a recipe body. Frames (k): top, cs (`$(` or `<(`), bt
+# (backtick); each holds its quote state (q), the word being built (w), the
+# command's words (ws), a pending backslash (esc), a pending redirection target
+# (rd), the plain-parenthesis depth (dp) and whether the last character was an
+# unquoted `$` (dl). shell_commands turns a script text into its simple
+# commands; _cmd_head drops leading assignments and keywords.
+_CI_SHELL_JQ='
+def _fr($k): {k: $k, q: null, w: null, ws: [], esc: false, rd: false, dp: 0, dl: false};
+def _fw:
+  if .f[-1].w == null then .
+  elif .f[-1].rd then .f[-1].w = null | .f[-1].rd = false
+  else .f[-1].ws += [.f[-1].w] | .f[-1].w = null end;
+def _fc:
+  _fw | .f[-1].rd = false
+  | if (.f[-1].ws | length) > 0 then .out += [.f[-1].ws] | .f[-1].ws = [] else . end;
+def _app($c): .f[-1].w = ((.f[-1].w // "") + $c);
+def _open($k; $dollar):
+  .f[-1].w = ((.f[-1].w // "") | if $dollar then .[:-1] else . end) + "\u0001"
+  | .f += [_fr($k)];
+def _close: _fc | .f = .f[:-1];
+def _step($c):
+  .f[-1].dl as $dl
+  | .f[-1].dl = false
+  | if .cm then (if $c == "\n" then .cm = false | _fc else . end)
+    elif .f[-1].esc then .f[-1].esc = false | (if $c == "\n" then . else _app($c) end)
+    elif .f[-1].q == "s" then (if $c == "\u0027" then .f[-1].q = null else _app($c) end)
+    elif .f[-1].q == "d" then
+      if $c == "\"" then .f[-1].q = null
+      elif $c == "\\" then .f[-1].esc = true
+      elif $c == "(" and $dl then _open("cs"; true)
+      elif $c == "`" then _open("bt"; false)
+      else _app($c) | .f[-1].dl = ($c == "$") end
+    elif $c == "\n" then _fc
+    elif $c == " " or $c == "\t" then _fw
+    elif $c == "#" and .f[-1].w == null then .cm = true
+    elif $c == "\u0027" then .f[-1].q = "s" | .f[-1].w = (.f[-1].w // "")
+    elif $c == "\"" then .f[-1].q = "d" | .f[-1].w = (.f[-1].w // "")
+    elif $c == "\\" then .f[-1].esc = true
+    elif $c == "(" and $dl then _open("cs"; true)
+    elif $c == "(" and .f[-1].rd and .f[-1].w == null then _open("cs"; false)
+    elif $c == "(" then _fc | .f[-1].dp += 1
+    elif $c == ")" then
+      if .f[-1].k == "cs" and .f[-1].dp == 0 then _close
+      else _fc | .f[-1].dp = ([.f[-1].dp - 1, 0] | max) end
+    elif $c == "`" then (if .f[-1].k == "bt" then _close else _open("bt"; false) end)
+    elif $c == "&" and .f[-1].rd and .f[-1].w == null then .
+    elif $c == ";" or $c == "&" or $c == "|" then _fc
+    elif $c == "<" or $c == ">" then _fw | .f[-1].rd = true
+    else _app($c) | .f[-1].dl = ($c == "$") end;
+# Input: a script text. Output: its simple commands, each an array of words.
+def shell_commands:
+  reduce (explode[] | [.] | implode) as $c ({f: [_fr("top")], out: [], cm: false}; _step($c))
+  | until((.f | length) == 1; _close)
+  | _fc
+  | .out;
+def _cmd_head:
+  until(length == 0
+        or ((.[0] | test("^[A-Za-z_][A-Za-z0-9_]*=")
+             or (. as $w | ["if", "then", "else", "elif", "do", "while", "until", "time",
+                            "exec", "command", "env", "nohup", "!", "{", "}"] | any(.[]; . == $w)))
+            | not);
+        .[1:]);
+def _ci_runs: (.[0] as $h | ["echo", "printf", ":", "true", "false", "test", "["] | any(.[]; . == $h)) | not;
+'
+
+# One object per recipe: declared deps (in order), `just NAME` commands to
+# known recipes, the non-blank non-comment body lines, the body's commands
+# (cmds, each from its command word on), and three properties (required
+# parameter, dependency with arguments, confirm). The rule built on them
+# (ci_unsupported_reachable) is deliberately stricter than conduct's
 # repo_probes.justfile_has_recipe, which checks parameters on the root recipe
 # only and accepts argument-carrying dependencies: a group runs each recipe as
 # a bare `just NAME`, so every reachable recipe must run without arguments.
 # test-ci-groups.sh runs both on scratch justfiles to pin that relation.
-_CI_MODEL_JQ='
+_CI_MODEL_JQ="$_CI_SHELL_JQ"'
 .recipes as $r
 | $r
 | with_entries(
     .value as $v
     | ([$v.body[] | map(select(type == "string")) | join("")]
        | map(select(test("^[ \\t]*($|#)") | not))) as $code
+    | ([$v.body[] | map(if type == "string" then . else "\u0001" end) | join("") | sub("^[ \\t]*[@-]*"; "")]
+       | join("\n") + "\n"
+       | shell_commands
+       | map(_cmd_head | select(length > 0))) as $cmds
     | {key: .key, value: {
         deps: [$v.dependencies[] | .recipe],
         arg_deps: [$v.dependencies[] | select((.arguments | length) > 0) | .recipe],
-        calls: ([$code[]
-                 | gsub("\u0027[^\u0027]*\u0027"; "")
-                 | gsub("\"(?:[^\"\\\\$`]|\\\\.|\\$(?!\\())*\""; "")
-                 | scan("(?:^[ \\t]*[@-]*|[;&|(`{][ \\t]*)(?:(?:then|do|else|elif|if|while|until|time|exec|command|env|!)[ \\t]+|[A-Za-z_][A-Za-z0-9_]*=[^ \\t;&|]*[ \\t]+)*just[ \\t]+([A-Za-z0-9_-]+)")
-                 | .[0]]
+        calls: ([$cmds[] | select(.[0] == "just" and length > 1) | .[1]]
                 | map(select($r[.] != null)) | unique),
         code: $code,
+        cmds: $cmds,
         required: [$v.parameters[]
                    | select((.default == null) and ((.kind != "star") or ((.min // 0) > 0)))
                    | .name],
@@ -114,8 +186,8 @@ ci_unsupported_reachable() {
 }
 
 # ci_recipe_registered <repo-relative test path>: 0 when the path is a whole
-# token (delimited by whitespace or quotes) on a non-comment body line of a
-# recipe reachable from `ci:`; 1 when not; 2 on a usage error.
+# word (after quote removal) of a command that runs something (see the header)
+# in a recipe reachable from `ci:`; 1 when not; 2 on a usage error.
 ci_recipe_registered() {
 	local model verdict
 	case "${1:-}" in
@@ -125,11 +197,10 @@ ci_recipe_registered() {
 		;;
 	esac
 	model="$(ci_model)" || return 2
-	verdict="$(printf '%s\n' "$model" | jq -r --arg p "$1" "$_CI_REACH_JQ_DEFS"'
+	verdict="$(printf '%s\n' "$model" | jq -r --arg p "$1" "$_CI_SHELL_JQ$_CI_REACH_JQ_DEFS"'
 		. as $m
 		| if $m.ci == null then "nociproot" else
-		  ([reach($m; "ci")[] | $m[.].code[]
-		    | split("[ \\t\"\u0027]+"; null) | any(.[]; . == $p)] | any)
+		  ([reach($m; "ci")[] | $m[.].cmds[] | select(_ci_runs) | any(.[]; . == $p)] | any)
 		  | if . then "yes" else "no" end end')" || return 2
 	case "$verdict" in
 	yes) return 0 ;;

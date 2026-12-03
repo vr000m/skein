@@ -270,6 +270,23 @@ printf 'not json\n' >"$GHDIR/list.json"
 lfr -- "$SHA"
 check "an unparseable run list exits 3" 3
 
+# The run-list output space: only a JSON array is a list (`[]` is the valid
+# empty one, exit 1); blank output from a gh that exited 0, or any other JSON
+# value, is a lookup failure (exit 3), never "no qualifying run".
+list_case() {
+	local label="$1" want="$2" body="$3"
+	reset
+	printf '%s' "$body" >"$GHDIR/list.json"
+	lfr -- "$SHA"
+	check "run list $label exits $want" "$want"
+}
+list_case "[] (empty)" 1 '[]'
+list_case "empty output" 3 ''
+list_case "of only whitespace" 3 $' \n\t\n'
+list_case "of null" 3 'null'
+list_case "of an object" 3 '{"databaseId":1}'
+list_case "of a string" 3 '"x"'
+
 reset
 green_run 115
 printf 'not json\n' >"$GHDIR/view-115.json"
@@ -577,6 +594,53 @@ add_run 193 push completed success "$DAY" "$MAP_SHA"
 add_view 193 core=success parity=success
 map_lfr
 check "a map missing from HEAD (present only in the working tree) exits 3" 3
+
+# HEAD is resolved once: a checkout that moves HEAD right after that read (a
+# PATH git that detaches to another commit after its first rev-parse) must not
+# change the map the legs come from. The checked SHA's map needs core and
+# parity; the commit HEAD moves to needs only core, and the run has only core.
+RACEREPO="$SCRATCH/racerepo"
+mkdir -p "$RACEREPO/scripts/lib"
+cp "$SCRIPT" "$RACEREPO/scripts/"
+git -C "$RACEREPO" init -q
+git -C "$RACEREPO" config user.name t
+git -C "$RACEREPO" config user.email t@example.invalid
+git -C "$RACEREPO" config commit.gpgsign false
+printf 'ci_legs() {\n\tprintf "%%s\\n" core parity\n}\n' >"$RACEREPO/scripts/lib/ci-groups.sh"
+git -C "$RACEREPO" add -A
+git -C "$RACEREPO" commit -q -m two-legs
+RACE_SHA="$(git -C "$RACEREPO" rev-parse HEAD)"
+printf 'ci_legs() {\n\tprintf "%%s\\n" core\n}\n' >"$RACEREPO/scripts/lib/ci-groups.sh"
+git -C "$RACEREPO" commit -q -am one-leg
+RACE_SWAP="$(git -C "$RACEREPO" rev-parse HEAD)"
+git -C "$RACEREPO" checkout -q --detach "$RACE_SHA"
+RACEBIN="$SCRATCH/racebin"
+mkdir -p "$RACEBIN"
+cat >"$RACEBIN/git" <<EOF
+#!/bin/sh
+"$(command -v git)" "\$@"
+rc=\$?
+if [ "\$1" = rev-parse ] && [ ! -f "$SCRATCH/race.done" ]; then
+	: >"$SCRATCH/race.done"
+	"$(command -v git)" checkout -q --detach "$RACE_SWAP"
+fi
+exit \$rc
+EOF
+chmod +x "$RACEBIN/git"
+reset
+add_run 194 push completed success "$DAY" "$RACE_SHA"
+add_view 194 core=success
+set +e
+OUT="$(cd "$RACEREPO" && env -u SKEIN_TEST_HEAD -u SKEIN_TEST_LEGS_FILE "SKEIN_TEST_NOW=$NOW" PATH="$RACEBIN:$STUB:$PATH" \
+	"$BASH" scripts/ci-last-full-run.sh "$RACE_SHA" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+if [[ -f "$SCRATCH/race.done" && "$(git -C "$RACEREPO" rev-parse HEAD)" == "$RACE_SWAP" ]]; then
+	check "a HEAD moved after the SHA check does not swap in another commit's leg list" 1
+else
+	fail "the race fixture did not move HEAD after the first rev-parse"
+fi
 
 # --- real captured JSON ---------------------------------------------------
 
