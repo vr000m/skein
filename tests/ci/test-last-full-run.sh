@@ -507,6 +507,51 @@ cp "$REAL/view-$REAL_ID.json" "$GHDIR/view-$REAL_ID.json"
 lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 3600))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$REAL_LEGS" -- "$REAL_SHA"
 check "the real run's own job names are not group legs: it does not qualify" 1
 
+# Real runs captured from the restructured workflow on the feature branch
+# (workflow_dispatch full runs, a draft skip-only run, a red run with a re-run
+# attempt and a cancelled run). Each directory keeps the `legs.txt` of its own
+# run, so a later group change leaves these cases green.
+
+# real_case DIR [JQ_FILTER_FOR_LIST]: load the directory's run list (optionally
+# edited) and every captured job list into the stub, and run the lookup at
+# createdAt + 1 hour on the head SHA of the first listed run.
+real_case() {
+	local dir="$RUNS/$1" filter="${2:-.}" f at sha epoch
+	shift
+	if [[ "$#" -gt 0 ]]; then shift; fi
+	reset
+	jq "$filter" "$dir/list.json" >"$GHDIR/list.json"
+	for f in "$dir"/view-*.json; do cp "$f" "$GHDIR/$(basename "$f")"; done
+	at="$(jq -r '.[0].createdAt' "$dir/list.json")"
+	sha="$(jq -r '.[0].headSha' "$dir/list.json")"
+	epoch="$(jq -n --arg t "$at" '$t | fromdateiso8601')"
+	lfr "SKEIN_TEST_NOW=$((epoch + 3600))" "SKEIN_TEST_HEAD=$sha" "SKEIN_TEST_LEGS_FILE=$dir/legs.txt" "$@" -- "$sha"
+}
+
+real_case real-dispatch-full
+check "real dispatch runs: the newest all-green full run qualifies" 0 47144270209
+real_case real-dispatch-full . GITHUB_RUN_ID=47144270209
+check "real dispatch runs: with the newest as the current run, the first dispatch is found (the second-dispatch check)" 0 47142333261
+real_case real-dispatch-full . GITHUB_RUN_ID=47144270209
+if grep -q 'run view 47142333261' "$STUB_LOG" && ! grep -q 'run view 47144270209' "$STUB_LOG"; then
+	pass "the current run is dropped before its jobs are read"
+else
+	fail "unexpected gh run view calls: $(cat "$STUB_LOG")"
+fi
+
+real_case real-skip-only
+check "a real draft skip-only pull_request run does not qualify" 1
+real_case real-skip-only '.[0].event = "schedule"'
+check "a real skip-only job list (matrix job skipped, no legs) does not qualify even as a schedule run" 1
+
+real_case real-red-rerun
+check "a real red run (core failed after a re-run attempt) does not qualify" 1
+real_case real-red-rerun '.[0].event = "push" | .[0].conclusion = "success"'
+check "a real red run's job list disqualifies it even when the run list says success" 1
+
+real_case real-cancelled '.[0].event = "push" | .[0].conclusion = "success"'
+check "a real cancelled run's job list (every leg cancelled) disqualifies it" 1
+
 # --- /usr/bin/jq (the macOS jq-1.7.1-apple) ------------------------------
 
 # The runner ships jq 1.7.1. Where /usr/bin/jq is that version, run the date
