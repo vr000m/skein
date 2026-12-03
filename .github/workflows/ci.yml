@@ -52,8 +52,8 @@ jobs:
     if: ${{ needs.plan.outputs.should_run == 'true' }}
     name: group (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    # Slowest leg is parity-release (about 590 s of tests in tests/ci/fixtures/timings.txt) plus about 2 minutes of setup; 25 minutes leaves headroom.
-    timeout-minutes: 25
+    # Slowest leg is parity-release (the one member of its shard, 497 to 671 s measured on the branch runs including setup); 20 minutes is about 1.8 times the longest.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.legs) }}
