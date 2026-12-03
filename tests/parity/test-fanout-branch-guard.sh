@@ -107,10 +107,12 @@ run_mirror claude "$ROOT_DIR/plugins/skein/skills/fan-out/fan-out.sh"
 run_mirror codex "$ROOT_DIR/plugins/skein-codex/skills/fan-out/fan-out.sh"
 
 # Registration: this script must run under `just ci`.
-if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-fanout-branch-guard.sh'; then
-	pass "registered in justfile parity-tests"
+# shellcheck source=scripts/lib/ci-reachable.sh
+. "$ROOT_DIR/scripts/lib/ci-reachable.sh"
+if CI_JUSTFILE="$ROOT_DIR/justfile" ci_recipe_registered tests/parity/test-fanout-branch-guard.sh; then
+	pass "registered in a recipe reachable from ci"
 else
-	fail "tests/parity/test-fanout-branch-guard.sh is not registered in justfile parity-tests"
+	fail "tests/parity/test-fanout-branch-guard.sh is not registered in any recipe reachable from ci"
 fi
 
 echo "---"

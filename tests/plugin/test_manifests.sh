@@ -168,22 +168,47 @@ echo "ok: $CLAUDE_PLUGIN and $CODEX_PLUGIN both declare version=$claude_version"
 # ```bash fence under `## Commands`.
 #
 # RECIPE_REGISTRATION_ALLOWLIST exempts helper recipes that run test files but
-# are not themselves an entry point a human is expected to invoke (e.g. a
-# recipe that exists only to be called by another recipe). It is deliberately
-# empty today: every current test-running recipe is a real entry point.
-# Adding a name here is a claim that the recipe is not part of the contract —
-# state why in a comment next to it.
+# are not themselves an entry point a human is expected to invoke. Today that
+# is exactly the shard set: the direct dependencies of each sharded aggregate
+# (`ci_sharded_aggregates` in scripts/lib/ci-groups.sh, dependencies read
+# through scripts/lib/ci-reachable.sh), so rebalancing shards edits no docs.
+# The aggregate itself must still be listed (checked below), so an unlisted
+# non-shard test recipe and a missing `just parity-tests` line both fail.
+# Adding any other name here is a claim that the recipe is not part of the
+# contract: state why in a comment next to it.
+# SKEIN_AGENTS_MD and CI_JUSTFILE point the check at scratch copies (the
+# negative cases in tests/ci/test-ci-groups.sh); they default to the real files.
+AGENTS_MD="${SKEIN_AGENTS_MD:-AGENTS.md}"
+JUSTFILE_PATH="${CI_JUSTFILE:-justfile}"
+# shellcheck source=scripts/lib/ci-groups.sh
+. scripts/lib/ci-groups.sh
+# shellcheck source=scripts/lib/ci-reachable.sh
+. scripts/lib/ci-reachable.sh
 RECIPE_REGISTRATION_ALLOWLIST=()
+for aggregate in $(ci_sharded_aggregates); do
+	for shard in $(ci_direct_deps "$aggregate"); do
+		RECIPE_REGISTRATION_ALLOWLIST+=("$shard")
+	done
+done
+if [[ "${#RECIPE_REGISTRATION_ALLOWLIST[@]}" -eq 0 ]]; then
+	fail "justfile: no shard recipes found under the sharded aggregates"
+fi
 
 agents_commands_block="$(awk '
 	/^## Commands$/ { in_section = 1; next }
 	in_section && /^```/ { in_fence = !in_fence; if (!in_fence) exit; next }
 	in_fence { print }
-' AGENTS.md)"
+' "$AGENTS_MD")"
 
 if [[ -z "$agents_commands_block" ]]; then
 	fail "AGENTS.md: could not locate a non-empty bash fence under '## Commands'"
 fi
+
+for aggregate in $(ci_sharded_aggregates); do
+	if ! grep -qE "^just[[:space:]]+${aggregate}([[:space:]]|\$)" <<<"$agents_commands_block"; then
+		fail "AGENTS.md: no 'just $aggregate' line in the Commands block"
+	fi
+done
 
 # Emit the name of every recipe whose body references a tests/*.sh file.
 test_recipes="$(awk '
@@ -196,7 +221,7 @@ test_recipes="$(awk '
 	recipe != "" && /tests\/.*\.sh/ {
 		if (!(recipe in seen)) { seen[recipe] = 1; print recipe }
 	}
-' justfile)"
+' "$JUSTFILE_PATH")"
 
 if [[ -z "$test_recipes" ]]; then
 	fail "justfile: found no recipe running a tests/**/*.sh file — the parser is broken, not the justfile"
@@ -229,7 +254,7 @@ echo "ok: every test-running justfile recipe is registered in AGENTS.md"
 # status-row" registers the recipe but tells a reader nothing about what those
 # five suites cover, so the contract names them without explaining them. Each
 # must carry a short parenthetical gloss.
-agents_gauntlet_line="$(grep -E '^just gauntlet-tests' AGENTS.md || true)"
+agents_gauntlet_line="$(grep -E '^just gauntlet-tests' "$AGENTS_MD" || true)"
 if [[ -z "$agents_gauntlet_line" ]]; then
 	fail "AGENTS.md: no 'just gauntlet-tests' line in the Commands block"
 fi

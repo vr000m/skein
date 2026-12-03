@@ -1,0 +1,875 @@
+#!/usr/bin/env bash
+# test-ci-groups.sh — the CI group map, the coverage check, `just ci-group`,
+# the registration helper and the portability floors (bash 3.2, jq 1.7.1).
+#
+# Run it as `/bin/bash tests/ci/test-ci-groups.sh` (bash 3.2 on macOS); every
+# script under test is called as "$BASH" <script>, never directly or through a
+# `bash` found on PATH, so the interpreter that runs this suite runs them too.
+#
+# Exit codes: 0 all assertions pass, 1 any assertion fails.
+
+# shellcheck disable=SC2016  # single-quoted text that must stay literal (jq programs, planted constructs)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+FIX="$ROOT/tests/ci/fixtures"
+SCRATCH="$(mktemp -d)"
+cd "$ROOT"
+trap 'rm -rf "$SCRATCH"' EXIT
+
+pass_count=0
+fail_count=0
+
+pass() {
+	echo "PASS: $1"
+	pass_count=$((pass_count + 1))
+}
+
+fail() {
+	echo "FAIL: $1"
+	fail_count=$((fail_count + 1))
+}
+
+for tool in just jq; do
+	command -v "$tool" >/dev/null 2>&1 || {
+		echo "FAIL: $tool is required"
+		exit 1
+	}
+done
+
+# shellcheck source=scripts/lib/ci-groups.sh
+. "$ROOT/scripts/lib/ci-groups.sh"
+# shellcheck source=scripts/lib/ci-reachable.sh
+. "$ROOT/scripts/lib/ci-reachable.sh"
+
+# run_capture VAR_OUT VAR_RC cmd... : run without tripping set -e.
+run_capture() {
+	local _ov="$1" _rv="$2" _o _r
+	shift 2
+	set +e
+	_o="$("$@" 2>&1)"
+	_r=$?
+	set -e
+	printf -v "$_ov" '%s' "$_o"
+	printf -v "$_rv" '%s' "$_r"
+}
+
+# --- scratch trees -------------------------------------------------------
+
+# mk_tree DIR: a repo-shaped scratch root holding the real scripts under test.
+mk_tree() {
+	mkdir -p "$1/scripts/lib"
+	cp "$ROOT/scripts/check-ci-coverage.sh" "$1/scripts/"
+	cp "$ROOT/scripts/lib/ci-reachable.sh" "$ROOT/scripts/lib/ci-tools.sh" "$1/scripts/lib/"
+	cp "$ROOT/ci-tools.env" "$1/"
+}
+
+# write_groups FILE < spec lines "name|extra(0 or 1)|recipe recipe ..."
+# Writes a ci-groups.sh with the same function names as the real map.
+write_groups() {
+	local file="$1" name extra recipes legs="" recipe_cases="" extra_pat=""
+	while IFS='|' read -r name extra recipes; do
+		[[ -n "$name" ]] || continue
+		legs="$legs $name"
+		recipe_cases="$recipe_cases	$name) printf '%s\\n' $recipes ;;
+"
+		if [[ "$extra" == 1 ]]; then extra_pat="${extra_pat:+$extra_pat|}$name"; fi
+	done
+	{
+		printf '%s\n' "ci_legs() { printf '%s\\n'$legs; }"
+		cat <<'EOF'
+ci_group_exists() {
+	local leg
+	[ -n "${1:-}" ] || return 1
+	for leg in $(ci_legs); do
+		[ "$leg" = "$1" ] && return 0
+	done
+	return 1
+}
+EOF
+		echo "ci_group_recipes() {"
+		echo '	case "${1:-}" in'
+		printf '%s' "$recipe_cases"
+		echo '	*) return 1 ;;'
+		echo '	esac'
+		echo '}'
+		echo "ci_group_extra() {"
+		echo '	case "${1:-}" in'
+		if [[ -n "$extra_pat" ]]; then
+			echo "	$extra_pat) return 0 ;;"
+		fi
+		echo '	*) return 1 ;;'
+		echo '	esac'
+		echo '}'
+		cat <<'EOF'
+ci_group_always_on() { return 1; }
+ci_group_owning() {
+	local leg recipe
+	for leg in $(ci_legs); do
+		for recipe in $(ci_group_recipes "$leg"); do
+			if [ "$recipe" = "${1:-}" ]; then
+				printf '%s\n' "$leg"
+				return 0
+			fi
+		done
+	done
+	return 1
+}
+ci_sharded_aggregates() { :; }
+EOF
+	} >"$file"
+}
+
+# cov_case LABEL EXPECT(pass|fail) NEEDLE GROUPS_SPEC JUSTFILE_TEXT
+cov_case() {
+	local label="$1" expect="$2" needle="$3" spec="$4" jf="$5" d out rc
+	d="$(mktemp -d "$SCRATCH/cov.XXXXXX")"
+	mk_tree "$d"
+	printf '%s\n' "$spec" | write_groups "$d/scripts/lib/ci-groups.sh"
+	printf '%s\n' "$jf" >"$d/justfile"
+	run_capture out rc "$BASH" "$d/scripts/check-ci-coverage.sh"
+	if [[ "$expect" == pass ]]; then
+		if [[ "$rc" -eq 0 ]]; then pass "coverage: $label"; else fail "coverage: $label (rc=$rc: $out)"; fi
+	elif [[ "$rc" -ne 0 && "$out" == *"$needle"* ]]; then
+		pass "coverage: $label"
+	else
+		fail "coverage: $label (expected non-zero naming '$needle'; rc=$rc: $out)"
+	fi
+}
+
+# --- 1. the real repo ----------------------------------------------------
+
+out=""
+rc=0
+run_capture out rc "$BASH" "$ROOT/scripts/check-ci-coverage.sh"
+if [[ "$rc" -eq 0 ]]; then
+	pass "the real group map covers exactly the leaves reachable from ci"
+else
+	fail "the real group map and ci: disagree: $out"
+fi
+
+if diff <(ci_legs) "$FIX/groups/names.txt" >/dev/null; then
+	pass "group names match tests/ci/fixtures/groups/names.txt (a removed group fails)"
+else
+	fail "group names changed: update tests/ci/fixtures/groups/names.txt deliberately"
+fi
+
+if diff <(ci_direct_deps ci) "$FIX/groups/ci-deps.txt" >/dev/null; then
+	pass "ci: direct dependencies match tests/ci/fixtures/groups/ci-deps.txt"
+else
+	fail "ci: dependencies changed: update tests/ci/fixtures/groups/ci-deps.txt deliberately"
+fi
+
+owner="$(ci_group_owning ci-tests || true)"
+if [[ -n "$owner" && "$owner" != core ]]; then
+	pass "ci-tests is in group $owner, never in core"
+else
+	fail "ci-tests must belong to a group other than core (got '$owner')"
+fi
+if ci_group_recipes core | grep -qx 'ci-tests'; then
+	fail "core must not list ci-tests (the pre-push check must not recurse into the suite)"
+else
+	pass "core does not list ci-tests"
+fi
+
+if ci_group_always_on core && ! ci_group_always_on parity; then
+	pass "core is the always-on group"
+else
+	fail "only core is always on"
+fi
+
+# The leg list and owner lookup are pure bash: no just, no jq, nothing on PATH.
+empty_path="$(mktemp -d "$SCRATCH/nopath.XXXXXX")"
+legs_out="$(env -i PATH="$empty_path" "$BASH" -c ". '$ROOT/scripts/lib/ci-groups.sh'; ci_legs; ci_group_owning pytest-tests" 2>&1 || true)"
+if [[ "$(env -i PATH="$empty_path" "$BASH" -c 'command -v just || true')" == "" && "$legs_out" == *py313* && "$legs_out" == *pytest ]]; then
+	pass "ci_legs and ci_group_owning run with no just on PATH"
+else
+	fail "ci_legs / ci_group_owning need a tool from PATH: $legs_out"
+fi
+
+# py313 is an extra group: outside ci:, three pinned commands, interpreter assertion.
+if ci_group_extra py313 && ! ci_group_extra core; then
+	pass "py313 is the extra group"
+else
+	fail "py313 must be the only extra group"
+fi
+if ci_reachable_from_ci | grep -qx 'pytest-py313-tests'; then
+	fail "pytest-py313-tests must not be reachable from ci:"
+else
+	pass "pytest-py313-tests is outside the coverage rule (not reachable from ci:)"
+fi
+py313_cmds="$(ci_model | jq -r '.["pytest-py313-tests"].code[]' | grep -E '^(uv run --with pytest|just pytest-tests)' || true)"
+expected_py313="uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
+uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
+just pytest-tests"
+# shellcheck disable=SC2016  # the recipe text keeps `$SKEIN_CI_PY_EXTRA` literal
+if [[ "$py313_cmds" == "$expected_py313" ]] && ci_model | jq -e '.["pytest-py313-tests"].code[] | select(test("SKEIN_CI_PY_EXTRA"))' >/dev/null; then
+	pass "py313 holds exactly its three pinned commands and the interpreter assertion"
+else
+	fail "pytest-py313-tests commands changed: $py313_cmds"
+fi
+
+# --- 2. coverage check on scratch justfiles ------------------------------
+
+BASE_JF='ci: a agg
+a:
+    echo a
+agg: s1 s2
+s1:
+    echo s1
+s2:
+    echo s2
+zz:
+    echo zz'
+
+cov_case "baseline passes" pass "" 'g1|0|a s1
+g2|0|s2' "$BASE_JF"
+cov_case "a leaf in no group fails naming it" fail "s2" 'g1|0|a s1' "$BASE_JF"
+cov_case "a group recipe not reachable from ci fails" fail "zz" 'g1|0|a s1 zz
+g2|0|s2' "$BASE_JF"
+cov_case "a recipe in two groups is a duplicate" fail "s1 is covered more than once" 'g1|0|a s1
+g2|0|s2 s1' "$BASE_JF"
+cov_case "an aggregate plus its leaf fails" fail "s1 is covered more than once" 'g1|0|a agg s1
+g2|0|s2' "$BASE_JF"
+cov_case "an aggregate listed instead of its leaves passes" pass "" 'g1|0|a agg' "$BASE_JF"
+cov_case "an unknown recipe fails" fail "nope" 'g1|0|a s1 nope
+g2|0|s2' "$BASE_JF"
+cov_case "an empty group fails" fail "lists no recipe" 'g1|0|a s1 s2
+g3|0|' "$BASE_JF"
+cov_case "a group listing ci fails" fail "lists ci itself" 'g1|0|ci' "$BASE_JF"
+
+AGG_BODY_JF='ci: a agg
+a:
+    echo a
+agg: s1 s2
+    echo body that no leg would run
+s1:
+    echo s1
+s2:
+    echo s2'
+cov_case "an aggregate with a body that no group lists fails" fail "agg has dependencies and a non-empty body" 'g1|0|a s1 s2' "$AGG_BODY_JF"
+cov_case "an aggregate with a body passes when a group lists it" pass "" 'g1|0|a agg' "$AGG_BODY_JF"
+cov_case "ci with a body fails" fail "ci has dependencies and a non-empty body" 'g1|0|a' 'ci: a
+    echo body
+a:
+    echo a'
+
+DROPPED_JF='ci: a agg
+a:
+    echo a
+agg: s1
+s1:
+    echo s1
+s2:
+    echo s2'
+cov_case "a dropped shard (listed but no longer under the aggregate) fails" fail "s2" 'g1|0|a s1 s2' "$DROPPED_JF"
+
+CALL_JF='ci: a caller
+a:
+    echo a
+caller:
+    just callee
+callee:
+    echo callee'
+cov_case "a just NAME body call is covered by the caller's group" pass "" 'g1|0|a caller' "$CALL_JF"
+cov_case "a callee listed beside its caller is a duplicate" fail "callee is covered more than once" 'g1|0|a caller callee' "$CALL_JF"
+cov_case "a callee listed alone leaves the caller with a body no group lists" fail "caller has dependencies and a non-empty body" 'g1|0|a callee' "$CALL_JF"
+
+cov_case "a required parameter reachable from ci fails" fail "p: required parameter" 'g1|0|caller' 'ci: caller
+caller:
+    just p
+p x:
+    echo {{x}}'
+cov_case "an argument-carrying dependency fails" fail "dependency with arguments" 'g1|0|q' 'ci: (q "1")
+q x="d":
+    echo {{x}}'
+cov_case "a confirm recipe reachable from ci fails" fail "c: confirm attribute" 'g1|0|c' 'ci: c
+[confirm]
+c:
+    echo c'
+
+cov_case "an extra group listing an unreachable recipe passes" pass "" 'g1|0|a s1
+g2|0|s2
+gx|1|zz' "$BASE_JF"
+cov_case "an extra group listing a recipe ci reaches fails" fail "extra group gx lists s1" 'g1|0|a s1
+g2|0|s2
+gx|1|s1' "$BASE_JF"
+
+# --- 3. the registration helper ------------------------------------------
+
+REG_JF='ci: a call
+a: b
+b:
+    bash tests/x/one.sh
+    # bash tests/x/commented.sh
+    bash tests/x/prefix-two.sh "tests/x/quoted.sh"
+c:
+    bash tests/x/unreachable.sh
+call:
+    just via
+via:
+    bash tests/x/via.sh'
+reg_jf="$SCRATCH/reg.justfile"
+printf '%s\n' "$REG_JF" >"$reg_jf"
+reg_case() {
+	local label="$1" want="$2" path="$3" rc=0
+	CI_JUSTFILE="$reg_jf" ci_recipe_registered "$path" 2>/dev/null || rc=$?
+	if [[ "$rc" -eq "$want" ]]; then pass "registered: $label"; else fail "registered: $label (rc=$rc, want $want)"; fi
+}
+reg_case "a path in a recipe reached through a dependency chain" 0 tests/x/one.sh
+reg_case "a path in a recipe reached through a just NAME body call" 0 tests/x/via.sh
+reg_case "a quoted path is a whole token" 0 tests/x/quoted.sh
+reg_case "an unreachable recipe's path fails" 1 tests/x/unreachable.sh
+reg_case "a comment-only mention fails" 1 tests/x/commented.sh
+reg_case "a substring of a longer path fails" 1 tests/x/two.sh
+reg_case "a path with a longer prefix fails" 1 x/one.sh
+reg_case "an empty path is a usage error" 2 ""
+reg_case "a path with a space is a usage error" 2 "tests/x/a b.sh"
+
+out=""
+rc=0
+(cd "$ROOT" && python3 - <<'PY') || rc=$?
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "plugins/skein/skills/conduct")
+import repo_probes
+
+sys.exit(0 if repo_probes.justfile_has_recipe(Path("."), "ci") else 1)
+PY
+if [[ "$rc" -eq 0 ]]; then
+	pass "conduct's justfile_has_recipe still finds ci"
+else
+	fail "conduct's justfile_has_recipe no longer finds ci"
+fi
+
+# --- 4. ci-group ---------------------------------------------------------
+
+GROUP_DIR="$SCRATCH/group"
+mk_tree "$GROUP_DIR"
+{
+	grep '^export UV_PYTHON' "$ROOT/justfile"
+	echo
+	just --justfile "$ROOT/justfile" --show ci-group
+	echo
+	just --justfile "$ROOT/justfile" --show pytest-py313-tests
+	cat <<'EOF'
+
+r1:
+    echo r1 >> "$STUB_LOG"
+r2:
+    echo r2 >> "$STUB_LOG"
+r3:
+    echo r3 >> "$STUB_LOG"
+bad:
+    exit 7
+outer:
+    just inner
+inner:
+    echo "py=$UV_PYTHON" >> "$STUB_LOG"
+pytest-tests:
+    echo "pytest-tests py=$UV_PYTHON" >> "$STUB_LOG"
+EOF
+} >"$GROUP_DIR/justfile"
+write_groups "$GROUP_DIR/scripts/lib/ci-groups.sh" <<'EOF'
+g3|0|r1 r2 r3
+gfail|0|r1 bad r3
+gout|0|outer
+gx|1|outer
+py313|1|pytest-py313-tests
+EOF
+STUB_BIN="$SCRATCH/stub-bin"
+mkdir -p "$STUB_BIN"
+cat >"$STUB_BIN/uv" <<'EOF'
+#!/bin/sh
+echo "uv UV_PYTHON=${UV_PYTHON-unset} $*" >>"$STUB_LOG"
+if [ "$*" = "run python --version" ]; then
+	echo "Python ${STUB_PY:-${UV_PYTHON:-0}.1}"
+fi
+EOF
+chmod +x "$STUB_BIN/uv"
+
+# group_run LOG_FILE [env ...] -- just args...
+group_run() {
+	local log="$1"
+	shift
+	: >"$log"
+	(cd "$GROUP_DIR" && env -u UV_PYTHON -u STUB_PY PATH="$STUB_BIN:$PATH" STUB_LOG="$log" "$@")
+}
+
+out=""
+rc=0
+log="$SCRATCH/g3.log"
+run_capture out rc group_run "$log" just ci-group g3
+if [[ "$rc" -eq 0 && "$(sed 1d "$log")" == "r1
+r2
+r3" ]]; then
+	pass "ci-group runs each recipe once, in map order, and no other recipe"
+else
+	fail "ci-group g3: rc=$rc log=$(cat "$log") out=$out"
+fi
+if [[ "$(sed -n 1p "$log")" == "uv UV_PYTHON=3.12 run python --version" ]]; then
+	pass "ci-group prints 'uv run python --version' first, under the justfile default"
+else
+	fail "ci-group must print the interpreter first: $(sed -n 1p "$log")"
+fi
+
+run_capture out rc group_run "$log" just ci-group gfail
+if [[ "$rc" -ne 0 && "$(sed 1d "$log")" == "r1" ]]; then
+	pass "a failing middle recipe fails the group and stops it"
+else
+	fail "ci-group gfail: rc=$rc log=$(cat "$log")"
+fi
+
+run_capture out rc group_run "$log" just ci-group nope
+if [[ "$rc" -ne 0 && "$out" == *"unknown group 'nope'"* ]]; then
+	pass "ci-group fails on an unknown group"
+else
+	fail "ci-group nope: rc=$rc out=$out"
+fi
+run_capture out rc group_run "$log" just ci-group ''
+if [[ "$rc" -ne 0 && "$out" == *"group name is required"* ]]; then
+	pass "ci-group fails on an empty name"
+else
+	fail "ci-group '': rc=$rc out=$out"
+fi
+
+run_capture out rc group_run "$log" just ci-group gout
+if [[ "$rc" -eq 0 && "$(grep -c '^py=3.12$' "$log")" -eq 1 ]]; then
+	pass "a regular group runs under the justfile UV_PYTHON default two just levels deep"
+else
+	fail "regular group UV_PYTHON: rc=$rc log=$(cat "$log")"
+fi
+run_capture out rc group_run "$log" env UV_PYTHON=3.99 just ci-group gout
+if [[ "$rc" -eq 0 && "$(grep -c '^py=3.99$' "$log")" -eq 1 ]]; then
+	pass "a host UV_PYTHON wins over the default in nested just calls"
+else
+	fail "host UV_PYTHON precedence: rc=$rc log=$(cat "$log")"
+fi
+run_capture out rc group_run "$log" just ci-group gx
+if [[ "$rc" -eq 0 && "$(grep -c '^py=3.13$' "$log")" -eq 1 ]]; then
+	pass "an extra group reports SKEIN_CI_PY_EXTRA two just levels deep"
+else
+	fail "extra group UV_PYTHON: rc=$rc log=$(cat "$log")"
+fi
+
+run_capture out rc group_run "$log" just ci-group py313
+if [[ "$rc" -eq 0 && "$(grep -c 'pytest-tests py=3.13' "$log")" -eq 1 && "$(grep -c 'python -m pytest tests/gauntlet' "$log")" -eq 2 ]]; then
+	pass "pytest-py313-tests runs its three commands on 3.13, nested pytest-tests included"
+else
+	fail "py313 group: rc=$rc log=$(cat "$log") out=$out"
+fi
+for wrong in 3.12.9 3.130.0; do
+	run_capture out rc group_run "$log" env STUB_PY="$wrong" just pytest-py313-tests
+	if [[ "$rc" -ne 0 && "$out" == *"expected 3.13.x"* && "$(grep -c 'pytest' "$log")" -eq 0 ]]; then
+		pass "pytest-py313-tests fails before pytest on interpreter $wrong"
+	else
+		fail "pytest-py313-tests accepted interpreter $wrong: rc=$rc log=$(cat "$log")"
+	fi
+done
+run_capture out rc group_run "$log" env STUB_PY=3.13.1 just pytest-py313-tests
+if [[ "$rc" -eq 0 ]]; then
+	pass "pytest-py313-tests accepts Python 3.13.1"
+else
+	fail "pytest-py313-tests rejected 3.13.1: $out"
+fi
+
+# --- 5. ci-tests lists every suite ---------------------------------------
+
+# unlisted_suites DIR JUSTFILE: suites under DIR/tests/ci that the justfile's
+# ci-tests recipe does not name as a whole token.
+unlisted_suites() {
+	local dir="$1" jf="$2" suite rel body
+	body="$(CI_JUSTFILE="$jf" ci_model | jq -r '.["ci-tests"].code[]')"
+	for suite in "$dir"/tests/ci/test-*.sh; do
+		[[ -e "$suite" ]] || continue
+		rel="tests/ci/$(basename "$suite")"
+		if ! grep -qxF "/bin/bash $rel" <<<"$body"; then
+			echo "$rel"
+		fi
+	done
+}
+unlisted="$(unlisted_suites "$ROOT" "$ROOT/justfile")"
+if [[ -z "$unlisted" ]]; then
+	pass "ci-tests lists every tests/ci/test-*.sh suite as '/bin/bash tests/ci/<suite>'"
+else
+	fail "ci-tests does not list: $unlisted"
+fi
+unl_dir="$SCRATCH/unl"
+mkdir -p "$unl_dir/tests/ci"
+touch "$unl_dir/tests/ci/test-new-suite.sh"
+unlisted="$(unlisted_suites "$unl_dir" "$ROOT/justfile")"
+if [[ "$unlisted" == "tests/ci/test-new-suite.sh" ]]; then
+	pass "an unlisted tests/ci suite is reported"
+else
+	fail "an unlisted tests/ci suite went unnoticed: '$unlisted'"
+fi
+if CI_JUSTFILE="$ROOT/justfile" ci_recipe_registered tests/ci/test-ci-groups.sh; then
+	pass "tests/ci/test-ci-groups.sh is registered through ci-tests"
+else
+	fail "tests/ci/test-ci-groups.sh must be reachable from ci:"
+fi
+
+# --- 6. shards ------------------------------------------------------------
+
+# shard_union_ok FIXTURE UNION: every fixture line present, no command twice.
+shard_union_ok() {
+	local fixture="$1" union="$2" missing dup
+	missing="$(grep -vxFf "$union" "$fixture" || true)"
+	dup="$(sort "$union" | uniq -d)"
+	if [[ -n "$missing" ]]; then
+		echo "missing: $missing"
+		return 1
+	fi
+	if [[ -n "$dup" ]]; then
+		echo "duplicated: $dup"
+		return 1
+	fi
+	return 0
+}
+for aggregate in $(ci_sharded_aggregates); do
+	fixture="$FIX/pre-split-$aggregate.txt"
+	union="$SCRATCH/union-$aggregate.txt"
+	: >"$union"
+	for shard in $(ci_direct_deps "$aggregate"); do
+		ci_model | jq -r --arg s "$shard" '.[$s].code[]' >>"$union"
+	done
+	verdict=""
+	rc=0
+	run_capture verdict rc shard_union_ok "$fixture" "$union"
+	if [[ "$rc" -eq 0 ]]; then
+		pass "$aggregate: the shard union holds every pre-split command, none twice"
+	else
+		fail "$aggregate: $verdict"
+	fi
+	sed '1d' "$union" >"$SCRATCH/union-dropped.txt"
+	run_capture verdict rc shard_union_ok "$fixture" "$SCRATCH/union-dropped.txt"
+	if [[ "$rc" -ne 0 && "$verdict" == missing:* ]]; then
+		pass "$aggregate: a dropped command fails the union check"
+	else
+		fail "$aggregate: a dropped command went unnoticed"
+	fi
+	{
+		cat "$union"
+		sed -n 1p "$union"
+	} >"$SCRATCH/union-dup.txt"
+	run_capture verdict rc shard_union_ok "$fixture" "$SCRATCH/union-dup.txt"
+	if [[ "$rc" -ne 0 && "$verdict" == duplicated:* ]]; then
+		pass "$aggregate: a duplicated command fails the union check"
+	else
+		fail "$aggregate: a duplicated command went unnoticed"
+	fi
+done
+first_shard="$(ci_direct_deps parity-tests | sed -n 1p)"
+if [[ "$(ci_model | jq -r --arg s "$first_shard" '.[$s].code[0]')" == "./scripts/check-prompt-parity.sh" ]]; then
+	pass "check-prompt-parity.sh is the first command of the first parity shard"
+else
+	fail "check-prompt-parity.sh must stay the first command of $first_shard"
+fi
+
+# --- 7. AGENTS.md registration (scratch AGENTS.md and justfile) ----------
+
+manifest_case() {
+	local label="$1" want="$2" agents="$3" jf="$4" needle="${5:-}" out rc
+	run_capture out rc env SKEIN_AGENTS_MD="$agents" CI_JUSTFILE="$jf" "$BASH" "$ROOT/tests/plugin/test_manifests.sh"
+	if [[ "$want" == pass ]]; then
+		if [[ "$rc" -eq 0 ]]; then pass "AGENTS.md registration: $label"; else fail "AGENTS.md registration: $label ($out)"; fi
+	elif [[ "$rc" -ne 0 && "$out" == *"$needle"* ]]; then
+		pass "AGENTS.md registration: $label"
+	else
+		fail "AGENTS.md registration: $label (rc=$rc: $out)"
+	fi
+}
+manifest_case "the real files pass" pass "$ROOT/AGENTS.md" "$ROOT/justfile"
+
+grep -v '^just parity-tests ' "$ROOT/AGENTS.md" >"$SCRATCH/AGENTS-no-parity.md"
+manifest_case "a missing 'just parity-tests' line fails" fail "$SCRATCH/AGENTS-no-parity.md" "$ROOT/justfile" "no 'just parity-tests' line"
+
+cp "$ROOT/justfile" "$SCRATCH/justfile-unlisted"
+printf '\nunlisted-tests:\n    bash tests/x/unlisted.sh\n' >>"$SCRATCH/justfile-unlisted"
+manifest_case "an unlisted non-shard test recipe fails" fail "$ROOT/AGENTS.md" "$SCRATCH/justfile-unlisted" "unlisted-tests"
+
+awk '{ sub(/^parity-tests: parity-tests-scripts parity-tests-release parity-tests-pytest$/, "parity-tests: parity-tests-scripts parity-tests-release") } { print }' "$ROOT/justfile" >"$SCRATCH/justfile-orphan-shard"
+manifest_case "a shard that is no longer a direct dependency of an aggregate fails" fail "$ROOT/AGENTS.md" "$SCRATCH/justfile-orphan-shard" "parity-tests-pytest"
+
+# --- 7b. tool-failure paths and the ci-reachable.sh subcommands ------------
+
+REACH="$ROOT/scripts/lib/ci-reachable.sh"
+
+# A justfile `just --dump` rejects (unknown dependency) is a tool failure: exit 2.
+d="$(mktemp -d "$SCRATCH/dump.XXXXXX")"
+mk_tree "$d"
+cp "$ROOT/scripts/lib/ci-groups.sh" "$d/scripts/lib/"
+printf 'ci: nosuchdep\n' >"$d/justfile"
+run_capture out rc "$BASH" "$d/scripts/check-ci-coverage.sh"
+if [[ "$rc" -eq 2 && "$out" == *"just --dump failed"* ]]; then
+	pass "check-ci-coverage exits 2 when just --dump fails"
+else
+	fail "check-ci-coverage on an undumpable justfile: rc=$rc out=$out"
+fi
+
+# A justfile with no ci recipe fails and names it; it must never pass.
+printf 'a:\n    echo a\n' >"$d/justfile"
+run_capture out rc "$BASH" "$d/scripts/check-ci-coverage.sh"
+if [[ "$rc" -ne 0 && "$out" == *"no ci recipe"* ]]; then
+	pass "check-ci-coverage fails naming the missing ci recipe"
+else
+	fail "check-ci-coverage on a justfile without ci: rc=$rc out=$out"
+fi
+run_capture out rc env CI_JUSTFILE="$d/justfile" "$BASH" "$REACH" reachable
+if [[ "$rc" -ne 0 && "$out" == *"no \`ci\` recipe"* ]]; then
+	pass "ci-reachable.sh reachable fails on a justfile without ci"
+else
+	fail "ci-reachable.sh reachable without ci: rc=$rc out=$out"
+fi
+run_capture out rc env CI_JUSTFILE="$d/justfile" "$BASH" "$REACH" registered tests/x/a.sh
+if [[ "$rc" -eq 2 && "$out" == *"no ci recipe"* ]]; then
+	pass "ci-reachable.sh registered exits 2 on a justfile without ci"
+else
+	fail "ci-reachable.sh registered without ci: rc=$rc out=$out"
+fi
+printf 'ci: nosuchdep\n' >"$d/justfile"
+run_capture out rc env CI_JUSTFILE="$d/justfile" "$BASH" "$REACH" model
+if [[ "$rc" -eq 2 ]]; then
+	pass "ci-reachable.sh model exits 2 when just --dump fails"
+else
+	fail "ci-reachable.sh model on an undumpable justfile: rc=$rc out=$out"
+fi
+
+# ci_direct_deps and ci_unsupported_reachable, as functions and as subcommands.
+SUB_JF="$SCRATCH/sub.justfile"
+cat >"$SUB_JF" <<'EOF'
+ci: b a (q "1")
+a:
+    echo a
+b: a
+    echo b
+q x="d":
+    echo {{x}}
+[confirm]
+c:
+    echo c
+EOF
+if [[ "$(CI_JUSTFILE="$SUB_JF" ci_direct_deps ci)" == "b
+a
+q" ]]; then
+	pass "ci_direct_deps lists declared dependencies in order"
+else
+	fail "ci_direct_deps ci: $(CI_JUSTFILE="$SUB_JF" ci_direct_deps ci)"
+fi
+if [[ -z "$(CI_JUSTFILE="$SUB_JF" ci_direct_deps a)" && -z "$(CI_JUSTFILE="$SUB_JF" ci_direct_deps nosuch)" ]]; then
+	pass "ci_direct_deps is empty for a leaf and for an unknown recipe"
+else
+	fail "ci_direct_deps must print nothing for a leaf or an unknown recipe"
+fi
+rc=0
+ci_direct_deps '' >/dev/null 2>&1 || rc=$?
+if [[ "$rc" -eq 2 ]]; then pass "ci_direct_deps with no name is a usage error"; else fail "ci_direct_deps '' rc=$rc, want 2"; fi
+run_capture out rc env CI_JUSTFILE="$SUB_JF" "$BASH" "$REACH" deps ci
+if [[ "$rc" -eq 0 && "$out" == "b
+a
+q" ]]; then
+	pass "ci-reachable.sh deps prints a recipe's direct dependencies"
+else
+	fail "ci-reachable.sh deps ci: rc=$rc out=$out"
+fi
+run_capture out rc env CI_JUSTFILE="$SUB_JF" "$BASH" "$REACH" deps
+if [[ "$rc" -eq 2 ]]; then pass "ci-reachable.sh deps with no name exits 2"; else fail "ci-reachable.sh deps: rc=$rc"; fi
+run_capture out rc env CI_JUSTFILE="$SUB_JF" "$BASH" "$REACH" bogus
+if [[ "$rc" -eq 2 && "$out" == *usage:* ]]; then pass "ci-reachable.sh rejects an unknown subcommand with usage"; else fail "ci-reachable.sh bogus: rc=$rc out=$out"; fi
+
+run_capture out rc env CI_JUSTFILE="$SUB_JF" "$BASH" "$REACH" unsupported
+if [[ "$rc" -eq 0 && "$out" == *"ci: dependency with arguments on q"* && "$out" != *"c: confirm"* ]]; then
+	pass "ci_unsupported_reachable reports an argument-carrying dependency and skips unreachable c"
+else
+	fail "unsupported (reachable only): rc=$rc out=$out"
+fi
+printf 'ci: a c caller\na:\n    echo a\n[confirm]\nc:\n    echo c\ncaller:\n    just p\np x:\n    echo {{x}}\n' >"$SUB_JF"
+unsup="$(CI_JUSTFILE="$SUB_JF" ci_unsupported_reachable)"
+if [[ "$unsup" == *"c: confirm attribute"* && "$unsup" == *"p: required parameter x"* && "$unsup" != *"a:"* ]]; then
+	pass "ci_unsupported_reachable reports confirm and required parameters, not a clean recipe"
+else
+	fail "ci_unsupported_reachable: $unsup"
+fi
+printf 'ci: a\na:\n    echo a\n' >"$SUB_JF"
+if [[ -z "$(CI_JUSTFILE="$SUB_JF" ci_unsupported_reachable)" ]]; then
+	pass "ci_unsupported_reachable is silent for a clean ci"
+else
+	fail "ci_unsupported_reachable must print nothing for a clean ci"
+fi
+
+# The runner's jq is 1.7.1 upstream; the host /usr/bin/jq (1.7.1-apple) proves
+# only the filters it runs, so run every ci-reachable filter through it.
+if [[ -x /usr/bin/jq ]]; then
+	apple_bin="$(mktemp -d "$SCRATCH/applejq.XXXXXX")"
+	ln -s "$(command -v just)" "$apple_bin/just"
+	ln -s /usr/bin/jq "$apple_bin/jq"
+	apple_run() {
+		env -i PATH="$apple_bin:/usr/bin:/bin" HOME="$HOME" "$BASH" -c ". '$REACH'; $1"
+	}
+	echo "jq under test: $(PATH="$apple_bin:/usr/bin:/bin" jq --version)"
+	apple_reach="$(apple_run ci_reachable_from_ci 2>&1 || true)"
+	if [[ "$apple_reach" == "$(ci_reachable_from_ci)" && "$apple_reach" == *pytest-tests* ]]; then
+		pass "ci_reachable_from_ci gives the same answer under /usr/bin/jq"
+	else
+		fail "ci_reachable_from_ci under /usr/bin/jq differs: $apple_reach"
+	fi
+	if [[ "$(apple_run 'ci_direct_deps ci' 2>&1)" == "$(ci_direct_deps ci)" ]]; then
+		pass "ci_direct_deps gives the same answer under /usr/bin/jq"
+	else
+		fail "ci_direct_deps under /usr/bin/jq differs"
+	fi
+	if apple_run 'ci_unsupported_reachable' >/dev/null 2>&1 && apple_run 'ci_recipe_registered tests/ci/test-ci-groups.sh' >/dev/null 2>&1; then
+		pass "ci_unsupported_reachable and ci_recipe_registered run under /usr/bin/jq"
+	else
+		fail "ci_unsupported_reachable / ci_recipe_registered fail under /usr/bin/jq"
+	fi
+	run_capture out rc env PATH="$apple_bin:/usr/bin:/bin" "$BASH" "$ROOT/scripts/check-ci-coverage.sh"
+	if [[ "$rc" -eq 0 ]]; then
+		pass "check-ci-coverage passes under /usr/bin/jq"
+	else
+		fail "check-ci-coverage under /usr/bin/jq: rc=$rc out=$out"
+	fi
+else
+	echo "SKIP: /usr/bin/jq is not present on this host"
+fi
+
+# --- 8. recipes that source the ci libs are bash shebang recipes ----------
+
+bad_shebang="$(ci_model | jq -r 'to_entries[] | select(.value.code | any(test("scripts/lib/ci-"))) | select(.value.shebang | not) | .key')"
+if [[ -z "$bad_shebang" ]]; then
+	pass "every recipe that sources scripts/lib/ci-*.sh is a shebang recipe"
+else
+	fail "linewise recipes (sh -cu) must not source the bash libs: $bad_shebang"
+fi
+
+# --- 9. portability: bash 3.2 and jq 1.7.1 --------------------------------
+
+# Patterns are assembled from pieces so this file does not match itself.
+# Builtin names are split so the pattern text does not match itself.
+JQ_NEW="ab""s|to""array|tr""im|ltr""im|rtr""im|tobool""ean|have_dec""num|have_literal_""numbers"
+BASH_DENY=(
+	"(declare|typeset|local)[[:space:]]+-[a-zA-Z]*A"
+	"(declare|typeset|local)[[:space:]]+-[a-zA-Z]*n[[:space:]]"
+	"(^|[^A-Za-z0-9_-])map""file([^A-Za-z0-9_]|\$)"
+	"(^|[^A-Za-z0-9_-])read""array([^A-Za-z0-9_]|\$)"
+	"\\\$\\{[A-Za-z_][A-Za-z0-9_]*(,,|\\^\\^|,|\\^)[^}]*\\}"
+	"(^|[[:space:]\"{(\$])[A-Za-z_][A-Za-z0-9_]*\\[-[0-9]+\\]"
+	"[|]&"
+	"&>"">"
+	"(^|[^A-Za-z0-9_-])co""proc([^A-Za-z0-9_]|\$)"
+)
+JQ_DENY=(
+	"(^|[^A-Za-z0-9_.\$@])($JQ_NEW)([^A-Za-z0-9_]|\$)[^#]*\\|"
+	"[|(']+[[:space:]]*($JQ_NEW)[[:space:]]*([|)';]|\$)"
+	"(^|[^A-Za-z0-9_])(ad""d|ski""p|trim""str)\\("
+	"lim""it\\([[:space:]]*-"
+)
+
+# scan_text FILE -> prints offending lines; non-zero when any matched.
+scan_text() {
+	local file="$1" pattern hit=0
+	for pattern in "${BASH_DENY[@]}" "${JQ_DENY[@]}"; do
+		if grep -nE -- "$pattern" "$file"; then hit=1; fi
+	done
+	[[ "$hit" -eq 1 ]]
+}
+
+port_files=()
+while IFS= read -r f; do
+	port_files+=("$f")
+done < <(cd "$ROOT" && {
+	find scripts -name 'ci-*.sh'
+	echo scripts/check-ci-coverage.sh
+	find tests/ci -maxdepth 1 -name '*.sh'
+} | sort -u)
+if [[ "${#port_files[@]}" -gt 0 ]]; then
+	pass "the portability file list is non-empty (${#port_files[@]} files)"
+else
+	fail "the portability file list is empty"
+fi
+for required in scripts/lib/ci-groups.sh scripts/lib/ci-reachable.sh scripts/lib/ci-tools.sh scripts/check-ci-coverage.sh tests/ci/test-ci-groups.sh; do
+	found=0
+	for f in "${port_files[@]}"; do
+		[[ "$f" == "$required" ]] && found=1
+	done
+	if [[ "$found" -eq 1 ]]; then pass "portability list holds $required"; else fail "portability list misses $required"; fi
+done
+
+# One planted fixture per denylist class: the scan must reject each.
+planted_case() {
+	local label="$1" text="$2" f
+	f="$(mktemp "$SCRATCH/planted.XXXXXX")"
+	printf '%s\n' "$text" >"$f"
+	if scan_text "$f" >/dev/null; then pass "planted $label is rejected"; else fail "planted $label slipped through the scan"; fi
+}
+planted_case "associative array" "declare"" -A table"
+planted_case "array-slurp builtin" "map""file -t lines < input"
+planted_case "array-read builtin" "read""array -t lines < input"
+planted_case "lowercase expansion" 'v=${name'",,}"
+planted_case "uppercase expansion" 'v=${name'"^^}"
+planted_case "negative array subscript" 'last=${items[-'"1]}"
+planted_case "namref" "local"" -n ref=name"
+planted_case "pipe-ampersand" "cmd |""& tee log"
+planted_case "append-both redirect" "cmd &"">> log"
+planted_case "co-process keyword" "co""proc worker { :; }"
+planted_case "jq abs" "jq 'ab""s'"
+planted_case "jq 1.8 zero-arity builtin 1" "jq '.x | to""array'"
+planted_case "jq 1.8 zero-arity builtin 2" "jq '.x | tr""im'"
+planted_case "jq 1.8 zero-arity builtin 3" "jq '.x | ltr""im'"
+planted_case "jq 1.8 zero-arity builtin 4" "jq '.x | rtr""im'"
+planted_case "jq 1.8 zero-arity builtin 5" "jq '.x | tobool""ean'"
+planted_case "jq trimstr" "jq '.x | trim""str(\"a\")'"
+planted_case "jq add/1" "jq 'ad""d(.[].n)'"
+planted_case "jq skip/2" "jq '[ski""p(1; .[])]'"
+planted_case "jq have_decnum" "jq 'have_dec""num'"
+planted_case "jq have_literal_numbers" "jq 'have_literal_""numbers'"
+planted_case "jq limit with a negative count" "jq '[lim""it(-1; .[])]'"
+
+for f in "${port_files[@]}"; do
+	if hits="$(scan_text "$ROOT/$f")"; then
+		fail "$f uses a construct outside bash 3.2 / jq 1.7.1: $hits"
+	else
+		pass "$f: no bash 3.2 or jq 1.7.1 violations"
+	fi
+	if /bin/bash -n "$ROOT/$f" 2>/dev/null; then
+		pass "$f parses under /bin/bash -n"
+	else
+		fail "$f does not parse under /bin/bash -n"
+	fi
+done
+
+# The same denylists over the recipe bodies the plan names; a recipe that is
+# not there yet is skipped with a printed line (Phase 6 asserts all five exist).
+for recipe in ci-group ci-tests ci-normal push pytest-py313-tests; do
+	body="$SCRATCH/body-$recipe.txt"
+	if ci_model | jq -r --arg r "$recipe" '.[$r].code[]?' >"$body" && [[ -s "$body" ]]; then
+		if hits="$(scan_text "$body")"; then
+			fail "recipe $recipe uses a construct outside bash 3.2 / jq 1.7.1: $hits"
+		else
+			pass "recipe $recipe: no bash 3.2 or jq 1.7.1 violations"
+		fi
+	else
+		echo "SKIP: recipe $recipe is not in the justfile yet"
+	fi
+done
+
+# Suites call the scripts under test as "$BASH" <script>, never directly or
+# through whatever `bash` PATH finds.
+call_pat="(^|[^\"A-Za-z0-9_\$])(/bin/)?bash[[:space:]]+[^[:space:]]*scripts/(ci-|check-ci-|lib/ci-)"
+direct_pat="^[[:space:]]*(\"?\\\$(ROOT|root|ROOT_DIR)\"?/|\\./)?scripts/(ci-|check-ci-)[a-z-]*\\.sh"
+suite_hits=""
+for f in "$ROOT"/tests/ci/*.sh; do
+	h="$(grep -nE -- "$call_pat|$direct_pat" "$f" | grep -v '^[0-9]*:[[:space:]]*#' || true)"
+	if [[ -n "$h" ]]; then suite_hits="$suite_hits$f: $h
+"; fi
+done
+if [[ -z "$suite_hits" ]]; then
+	pass "tests/ci suites call scripts through \"\$BASH\" only"
+else
+	fail "tests/ci suites must call scripts as \"\$BASH\" <script>: $suite_hits"
+fi
+
+echo "---"
+echo "Passed: $pass_count  Failed: $fail_count"
+[[ "$fail_count" -eq 0 ]]

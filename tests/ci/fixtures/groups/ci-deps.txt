@@ -1,0 +1,15 @@
+lint
+check-sync
+check-decisions
+check-trunk-snippet-parity
+release-baseline-check
+check-ci-coverage
+parity-tests
+gauntlet-tests
+lens-tests
+reconciliation-tests
+plugin-tests
+pytest-tests
+pi-tests
+site-tests
+ci-tests

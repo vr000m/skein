@@ -71,11 +71,15 @@ require_file "$DEV_PLANS_README" || exit 1
 assert_grep "$JUSTFILE" '^gauntlet-tests:' \
 	"justfile has a \`gauntlet-tests\` recipe"
 
-assert_grep "$JUSTFILE" 'tests/gauntlet/test-goal-field-schema\.sh' \
-	"justfile's \`gauntlet-tests\` recipe runs test-goal-field-schema.sh"
-
-assert_grep "$JUSTFILE" 'tests/gauntlet/test-goal-injection\.sh' \
-	"justfile's \`gauntlet-tests\` recipe runs test-goal-injection.sh"
+# shellcheck source=scripts/lib/ci-reachable.sh
+. "$ROOT_DIR/scripts/lib/ci-reachable.sh"
+for suite in test-goal-field-schema test-goal-injection; do
+	if CI_JUSTFILE="$JUSTFILE" ci_recipe_registered "tests/gauntlet/$suite.sh"; then
+		pass "$suite.sh is registered in a recipe reachable from ci"
+	else
+		fail "$suite.sh is not registered in any recipe reachable from ci"
+	fi
+done
 
 # --- Criterion 2: AGENTS.md documents the optional **Goal:** slot ------
 

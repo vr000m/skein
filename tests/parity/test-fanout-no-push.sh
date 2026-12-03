@@ -366,10 +366,12 @@ for mirror in claude:plugins/skein/skills/fan-out codex:plugins/skein-codex/skil
 done
 
 # Registration: this script must run under `just ci`.
-if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-fanout-no-push.sh'; then
-	pass "registered in justfile parity-tests"
+# shellcheck source=scripts/lib/ci-reachable.sh
+. "$ROOT_DIR/scripts/lib/ci-reachable.sh"
+if CI_JUSTFILE="$ROOT_DIR/justfile" ci_recipe_registered tests/parity/test-fanout-no-push.sh; then
+	pass "registered in a recipe reachable from ci"
 else
-	fail "tests/parity/test-fanout-no-push.sh is not registered in justfile parity-tests"
+	fail "tests/parity/test-fanout-no-push.sh is not registered in any recipe reachable from ci"
 fi
 
 # The option-2 executable tests live in each mirror's fan-out tests/; just ci must
