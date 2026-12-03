@@ -839,20 +839,33 @@ for f in "${port_files[@]}"; do
 	fi
 done
 
-# The same denylists over the recipe bodies the plan names; a recipe that is
-# not there yet is skipped with a printed line (Phase 6 asserts all five exist).
+# The same denylists over the recipe bodies the plan names; all five must
+# exist and each must have been scanned (a missing recipe fails, never skips).
+scanned_recipes=""
 for recipe in ci-group ci-tests ci-normal push pytest-py313-tests; do
 	body="$SCRATCH/body-$recipe.txt"
+	if ci_model | jq -e --arg r "$recipe" 'has($r)' >/dev/null 2>&1; then
+		pass "recipe $recipe exists in the justfile"
+	else
+		fail "recipe $recipe is not in the justfile"
+		continue
+	fi
 	if ci_model | jq -r --arg r "$recipe" '.[$r].code[]?' >"$body" && [[ -s "$body" ]]; then
+		scanned_recipes="$scanned_recipes $recipe"
 		if hits="$(scan_text "$body")"; then
 			fail "recipe $recipe uses a construct outside bash 3.2 / jq 1.7.1: $hits"
 		else
 			pass "recipe $recipe: no bash 3.2 or jq 1.7.1 violations"
 		fi
 	else
-		echo "SKIP: recipe $recipe is not in the justfile yet"
+		fail "recipe $recipe has no body to scan"
 	fi
 done
+if [[ "$scanned_recipes" == " ci-group ci-tests ci-normal push pytest-py313-tests" ]]; then
+	pass "the denylist scan covered all five recipes"
+else
+	fail "the denylist scan covered only:$scanned_recipes"
+fi
 
 # Suites call the scripts under test as "$BASH" <script>, never directly or
 # through whatever `bash` PATH finds.

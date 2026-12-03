@@ -33,7 +33,7 @@ Convention: group by originating feature. When an item lands, move it to the rel
 ## AI-writing signs (from `docs/dev_plans/20261104-feature-ai-writing-signs-refresh.md`)
 
 - **Deterministic scanner** — a `scripts/ai-signs-scan.sh` plus a JSON lexicon that prints per-paragraph hit counts as input to `content-review`. Deferred so the taxonomy settles first and to avoid a second surface to keep in mirror parity.
-- **Wire `tests/pi` into `just ci`** — the Pi pytest suite is not referenced by any `justfile` recipe or CI workflow, so regressions there are invisible to `just ci`.
+- **Wire `tests/pi` into `just ci`** — done: `pi-tests` is in `ci:` and runs in the `gauntlet-a` CI group.
 - **Refresh the dated vocabulary** — the reference lists approximate period buckets with a last-reviewed date; revisit when the source page's vocabulary section changes.
 
 ## in-your-own-words (from `docs/dev_plans/20261114-feature-in-your-own-words.md`)

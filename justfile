@@ -326,8 +326,9 @@ ci-fast: (ci-group "core")
 
 # Print the groups a change set selects (scripts/ci-select.sh), e.g.
 # `just ci-select --base origin/main`.
+[positional-arguments]
 ci-select *ARGS:
-    ./scripts/ci-select.sh {{ARGS}}
+    ./scripts/ci-select.sh "$@"
 
 # Developer convenience: run the groups ci-select.sh picks for the working
 # tree against origin/main (fallback main), minus CI-only `extra` groups. An
@@ -421,9 +422,10 @@ pytest-py313-tests:
     just pytest-tests
 
 # Full gate. This is the recipe conduct's end-of-plan CI-parity gate discovers
-# (`just ci` has priority in ci_parity.py) and the one .github/workflows/ci.yml
-# runs on every pull request. The list is hand-written; check-ci-coverage proves
-# it equal to the CI group map in both directions.
+# (`just ci` has priority in ci_parity.py). ci.yml does not run it: it runs the
+# path-selected groups as matrix legs (every group on a dispatch or scheduled
+# run). The list is hand-written; check-ci-coverage proves it equal to the CI
+# group map in both directions.
 ci: lint check-sync check-decisions check-trunk-snippet-parity release-baseline-check check-ci-coverage parity-tests gauntlet-tests lens-tests reconciliation-tests plugin-tests pytest-tests pi-tests site-tests ci-tests
 
 # Golden comparisons, negative cases and exit-code contract for the release

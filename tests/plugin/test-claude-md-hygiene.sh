@@ -105,6 +105,77 @@ else
 	done
 fi
 
+# --- 3. AGENTS.md / README.md: CI restructure contract (Phase 6) ------------
+# Each rule is a statement the CI restructure made load-bearing; deleting the
+# sentence must fail the assertion, so patterns name the specific claim.
+CI_RULES=(
+	"documents just ci-fast|just ci-fast"
+	"documents just ci-normal|just ci-normal"
+	"documents just ci-group|just ci-group"
+	"documents just ci-tests|just ci-tests"
+	"documents just push|just push"
+	"documents ci-tools.env|ci-tools\\.env"
+	"states just push does not satisfy the push-cadence gate|\`just push\` runs \`ci-fast\` before \`git push\` and does not satisfy the push-cadence gate\\."
+	"states py313 runs only in CI|py313.*(only in CI|CI-only|CI only)|(only in CI|CI-only|CI only).*py313"
+	"states action refs float on major tags outside the pin policy|float.*major tag|major tag.*float"
+	"states the 60-day schedule-disable limit|60[- ]day"
+	"documents the ci-last-full-run.sh command|ci-last-full-run\\.sh"
+	"documents ci-last-full-run.sh --max-age-days|--max-age-days"
+	"documents ci-last-full-run.sh exit codes 0/1/2/3|Exit .?0.?[:,]?.*Exit .?1.?[:,]?.*Exit .?2.?[:,]?.*Exit .?3|exit codes? .?0.?[,/ ]+.?1.?[,/ ]+.?2.?[,/ ]+(and )?.?3|0/1/2/3"
+	"states ci-last-full-run.sh stdout carries the run id alone|run id alone|run id only"
+	"names the reader of a red weekly scheduled run|weekly.*(release|cuts)|(release|cuts).*weekly"
+	"has the interim release step confirming a full run on the release SHA|interim.*(release|full run)|ci-last-full-run\\.sh <sha>|ci-last-full-run\\.sh .?<?sha"
+	"release step lists workflows with gh workflow list --all --json path,state|gh workflow list --all --json path,state"
+	"release step re-enables a disabled workflow|gh workflow enable ci\\.yml"
+	"states green ci-complete proves tests ran only with the group legs present|green .?ci-complete.? proves tests ran only when the .*legs are present"
+	"names the SKEIN_TEST_NOW seam|SKEIN_TEST_NOW"
+	"names the SKEIN_TEST_HEAD seam|SKEIN_TEST_HEAD"
+	"names the SKEIN_TEST_LEGS_FILE seam|SKEIN_TEST_LEGS_FILE"
+)
+if [[ -f "$AGENTS_MD" ]]; then
+	for entry in "${CI_RULES[@]}"; do
+		assert_rule "$AGENTS_MD" "${AGENTS_MD}: ${entry%%|*}" "${entry#*|}"
+	done
+fi
+
+# The sentence must be on one line, verbatim, backticks included.
+# shellcheck disable=SC2016
+PUSH_SENTENCE='`just push` runs `ci-fast` before `git push` and does not satisfy the push-cadence gate.'
+if grep -qF -- "$PUSH_SENTENCE" "$AGENTS_MD"; then
+	pass "${AGENTS_MD}: carries the exact just push sentence"
+else
+	fail "${AGENTS_MD}: missing the exact sentence: $PUSH_SENTENCE"
+fi
+
+# No host install of a pinned lint tool is a requirement: lint runs through
+# `uv tool run` at the ci-tools.env pins. A command that installs the tool
+# (brew/apt/pip/cargo/npm/uv tool install) in the same backtick span or
+# sentence is a host requirement; "are not installed on the host" is not.
+HOST_INSTALL='(brew|apt-get|apt|pipx?|pip3|cargo|npm|uv tool) install[^.`]*(shellcheck|shfmt|ruff)'
+for f in "$AGENTS_MD" README.md; do
+	if [[ ! -f "$f" ]]; then
+		fail "repo file missing: $f"
+	elif grep -n -i -E -- "$HOST_INSTALL" "$f" >/dev/null; then
+		fail "$f requires a host install of shellcheck, shfmt or ruff: $(grep -n -i -E -- "$HOST_INSTALL" "$f" | head -1)"
+	else
+		pass "$f names no host shellcheck, shfmt or ruff install"
+	fi
+done
+
+# The checker itself: a planted host-install line must trip the pattern.
+PLANT="Requires: \`brew install just jq shellcheck shfmt\`."
+if printf '%s\n' "$PLANT" | grep -q -i -E -- "$HOST_INSTALL"; then
+	pass "the host-install pattern catches a planted brew install line"
+else
+	fail "the host-install pattern missed a planted brew install line"
+fi
+# shellcheck disable=SC2016
+if printf '%s\n' 'Requires: `brew install just jq uv`. ruff, shellcheck and shfmt are not installed on the host.' | grep -q -i -E -- "$HOST_INSTALL"; then
+	fail "the host-install pattern flags the not-installed-on-the-host sentence"
+else
+	pass "the host-install pattern accepts the not-installed-on-the-host sentence"
+fi
+
 # --- Summary -----------------------------------------------------------------
 echo
 echo "test-claude-md-hygiene.sh: $PASS_COUNT passed, $FAIL_COUNT failed"

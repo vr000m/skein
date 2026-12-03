@@ -225,6 +225,13 @@ dc = find(done, uses("actions/checkout@"))
 need(di is not None, "ci-complete has no ci-plan.sh verdict step")
 need(dc is not None and di is not None and dc < di, "ci-complete: no checkout before the verdict step")
 
+# Every checkout in every job drops the persisted token: no later step needs
+# git credentials, and a leaked .git/config token would outlive the checkout.
+for name, job in jobs.items():
+    for i, s in enumerate(steps_of(job)):
+        if str(s.get("uses", "")).startswith("actions/checkout@"):
+            need((s.get("with") or {}).get("persist-credentials") is False, f"{name}: checkout step {i} lacks persist-credentials: false")
+
 # GH_TOKEN: bound in exactly one step, the plan job's ci-plan.sh step.
 bound = []
 
@@ -339,6 +346,12 @@ negative "fail-fast true fails" "$SCRATCH/failfast.yml" "fail-fast"
 
 mutate no-fetch '/fetch-depth: 0/ && n++ == 0 {next} 1'
 negative "a plan checkout without fetch-depth: 0 fails" "$SCRATCH/no-fetch.yml" "fetch-depth"
+
+mutate no-persist '/persist-credentials: false/ && n++ == 0 {next} 1'
+negative "a checkout without persist-credentials: false fails" "$SCRATCH/no-persist.yml" "persist-credentials"
+
+mutate persist-true '{sub(/persist-credentials: false/, "persist-credentials: true")} 1'
+negative "persist-credentials: true on a checkout fails" "$SCRATCH/persist-true.yml" "persist-credentials"
 
 mutate no-vprint '!/uv --version/'
 negative "a group job without the version-print step fails" "$SCRATCH/no-vprint.yml" "version print"

@@ -3,7 +3,10 @@ name: ci
 run-name: ci ${{ github.event.pull_request.head.sha || github.sha }} (${{ github.event_name }})
 
 # Local `just ci` is the gate; push when a round is done, not per commit.
-# Draft PRs skip the jobs; mark the PR ready (or run this workflow by hand) to test on GitHub.
+# `plan` selects the groups for the change (every group on workflow_dispatch and
+# the weekly schedule), `group` runs one `just ci-group <name>` leg per group and
+# `ci-complete` is the single required status. Draft PRs skip the jobs; mark the
+# PR ready (or run this workflow by hand) to test on GitHub.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -37,6 +40,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Plan
         id: plan
         env:
@@ -59,6 +63,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Load tool pins
         run: cat ci-tools.env >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v6
@@ -96,5 +101,7 @@ jobs:
       GROUP_RESULT: ${{ needs.group.result }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verdict
         run: scripts/ci-plan.sh verdict
