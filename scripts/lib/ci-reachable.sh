@@ -73,7 +73,7 @@ ci_reachable_from_ci() {
 	local model
 	model="$(ci_model)" || return 2
 	printf '%s\n' "$model" | jq -r "$_CI_REACH_JQ_DEFS"'
-		if .ci == null then error("justfile has no `ci` recipe") else reach(.; "ci")[] end'
+		if .ci == null then error("justfile has no `ci` recipe") else reach(.; "ci")[] end' || return 2
 }
 
 # Declared direct dependencies of one recipe, one per line, in order.

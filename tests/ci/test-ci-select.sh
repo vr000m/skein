@@ -315,6 +315,15 @@ else
 fi
 : "$MB_BASE"
 
+# Local mode run from a subdirectory: an untracked file outside the current
+# directory still counts, so a site-only tracked edit plus an untracked doc
+# above it selects every group.
+reset_repo "$R"
+printf 'edit\n' >>"$R/site/a.txt"
+printf 'new\n' >"$R/untracked-doc.md"
+run_split "$BASH" -c 'cd "$1/site" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE"
+check "local mode from a subdirectory sees an untracked file outside it" all
+
 # --- just ci-normal ------------------------------------------------------
 
 # A scratch repo holding the real ci-normal recipe text, the real group map

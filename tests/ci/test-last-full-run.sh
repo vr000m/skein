@@ -271,6 +271,12 @@ lfr -- "$SHA"
 check "an unparseable run list exits 3" 3
 
 reset
+green_run 115
+printf 'not json\n' >"$GHDIR/view-115.json"
+lfr -- "$SHA"
+check "an unparseable job list exits 3, not 1" 3
+
+reset
 add_run 120 push completed failure "$((DAY / 2))"
 add_view 120 core=failure parity=success py313=success
 green_run 121 push "$((2 * DAY))"

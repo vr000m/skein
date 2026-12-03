@@ -617,8 +617,8 @@ else
 	fail "check-ci-coverage on a justfile without ci: rc=$rc out=$out"
 fi
 run_capture out rc env CI_JUSTFILE="$d/justfile" "$BASH" "$REACH" reachable
-if [[ "$rc" -ne 0 && "$out" == *"no \`ci\` recipe"* ]]; then
-	pass "ci-reachable.sh reachable fails on a justfile without ci"
+if [[ "$rc" -eq 2 && "$out" == *"no \`ci\` recipe"* ]]; then
+	pass "ci-reachable.sh reachable exits 2 on a justfile without ci"
 else
 	fail "ci-reachable.sh reachable without ci: rc=$rc out=$out"
 fi

@@ -70,7 +70,7 @@ if [ -n "$head" ]; then
 else
 	mb="$(git merge-base "$base" HEAD 2>/dev/null)" || select_all "no merge-base between '$base' and HEAD"
 	git diff --name-status -z "$mb" >"$tmp/status" 2>/dev/null || select_all "git diff against the working tree failed"
-	git ls-files --others --exclude-standard -z >"$tmp/untracked" 2>/dev/null || select_all "git ls-files failed"
+	git ls-files --full-name --others --exclude-standard -z -- ':/' >"$tmp/untracked" 2>/dev/null || select_all "git ls-files failed"
 fi
 
 # name-status -z records: STATUS NUL PATH NUL, or STATUS NUL OLD NUL NEW NUL

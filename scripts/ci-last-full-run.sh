@@ -109,11 +109,20 @@ for id in $ids; do
 	}
 	ok=1
 	for leg in $legs; do
-		if ! printf '%s' "$jobs" | jq -e --arg n "group ($leg)" \
-			'[.jobs[] | select(.name == $n)] | length > 0 and all(.conclusion == "success")' >/dev/null 2>&1; then
+		leg_rc=0
+		printf '%s' "$jobs" | jq -e --arg n "group ($leg)" \
+			'[.jobs[] | select(.name == $n)] | length > 0 and all(.conclusion == "success")' >/dev/null 2>&1 || leg_rc=$?
+		case "$leg_rc" in
+		0) ;;
+		1)
 			ok=0
 			break
-		fi
+			;;
+		*)
+			echo "ci-last-full-run: cannot parse the job list of run $id" >&2
+			exit 3
+			;;
+		esac
 	done
 	if [ "$ok" -eq 1 ]; then
 		printf '%s\n' "$id"

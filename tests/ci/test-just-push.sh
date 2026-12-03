@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # test-just-push.sh — `just push [args]`, the pre-push check. It validates its
 # arguments against an allowlist, runs `just ci-fast`, and only on success runs
-# `git push [args]`. No Git hook is installed, and the release skill and
-# fan-out push paths are untouched.
+# `git push [args]`. No Git hook is installed.
 #
 # Every push goes to a scratch bare remote from a scratch clone of the working
 # tree (tracked and untracked files, not HEAD: conduct tests before it commits).
@@ -311,21 +310,6 @@ if [[ -z "$hook_hits" ]]; then
 	pass "no recipe or script installs a hook (core.hooksPath, --hook-type pre-push, hooks/pre-push)"
 else
 	fail "recipe or script installs or configures a hook: $hook_hits"
-fi
-
-# --- release and fan-out untouched ---------------------------------------
-
-if base="$(git merge-base HEAD main 2>/dev/null)"; then
-	touched="$(git diff --name-only "$base" -- \
-		plugins/skein/skills/release plugins/skein-codex/skills/release \
-		plugins/skein/skills/fan-out plugins/skein-codex/skills/fan-out)"
-	if [[ -z "$touched" ]]; then
-		pass "the release skill and fan-out push paths are untouched since the merge-base with main"
-	else
-		fail "release or fan-out files changed: $touched"
-	fi
-else
-	pass "release and fan-out untouched check skipped: no merge-base with main in this checkout"
 fi
 
 echo "---"

@@ -103,11 +103,12 @@ run_selected() {
 }
 
 select_range() {
-	local sel
-	sel="$("$_here/ci-select.sh" --base "$1" --head "$2" 2>"${TMPDIR:-/tmp}/ci-plan-select.$$")"
+	local sel errf
+	errf="$(mktemp "${TMPDIR:-/tmp}/ci-plan-select.XXXXXX")" || run_all "cannot create a scratch file"
+	sel="$("$_here/ci-select.sh" --base "$1" --head "$2" 2>"$errf")"
 	local rc=$?
-	cat "${TMPDIR:-/tmp}/ci-plan-select.$$"
-	rm -f "${TMPDIR:-/tmp}/ci-plan-select.$$"
+	cat "$errf"
+	rm -f "$errf"
 	[ "$rc" -eq 0 ] || run_all "ci-select.sh exited $rc"
 	run_selected "$sel"
 }
