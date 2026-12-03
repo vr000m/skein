@@ -278,6 +278,77 @@ check_rejected_forced "GIT_CONFIG_PARAMETERS is rejected before ci-fast" "GIT_CO
 	"export GIT_CONFIG_PARAMETERS=\"'remote.origin.mirror=true'\""
 unset GIT_CONFIG_PARAMETERS
 
+# GIT_CONFIG redirects `git config` reads but not `git push`: a forced refspec
+# in the repository config must still be seen with GIT_CONFIG at an empty file.
+: >"$SCRATCH/empty.gitconfig"
+check_rejected_forced "a '+' remote.<name>.push hidden behind GIT_CONFIG is still rejected" "'+' (forced) refspec" \
+	'"$REAL_GIT" -C "$WORK" config remote.origin.push "+refs/heads/*:refs/heads/*"; export GIT_CONFIG="$SCRATCH/empty.gitconfig"'
+unset GIT_CONFIG
+check_rejected_forced "remote.<name>.mirror=true hidden behind GIT_CONFIG is still rejected" "remote.<name>.mirror" \
+	'"$REAL_GIT" -C "$WORK" config remote.origin.mirror true; export GIT_CONFIG="$SCRATCH/empty.gitconfig"'
+unset GIT_CONFIG
+check_rejected_forced "a mirror remote whose name holds a space is rejected" "remote.<name>.mirror" \
+	'"$REAL_GIT" -C "$WORK" config "remote.a b.url" "$REMOTE"; "$REAL_GIT" -C "$WORK" config "remote.a b.mirror" true'
+
+# The push config table: remote name (plain, holding a space) x push value
+# (forced, delete, plain) x how the push picks the remote (an explicit
+# argument, remote.pushDefault, branch.<name>.pushRemote). A name holding a
+# space cannot be an argument (whitespace is rejected), so it is reached only
+# through the two config selections. Forced and delete values are rejected
+# before ci-fast in every cell; a plain value pushes.
+config_cell() {
+	local rname="$1" value="$2" sel="$3" want="$4" label
+	label="remote '$rname', push '$value', selected by $sel"
+	new_case
+	stub_ci_fast || return 0
+	if [[ "$rname" != origin ]]; then "$REAL_GIT" -C "$WORK" config "remote.$rname.url" "$REMOTE"; fi
+	"$REAL_GIT" -C "$WORK" config "remote.$rname.push" "$value"
+	case "$sel" in
+	argument) run_push "$rname" feat ;;
+	pushDefault)
+		"$REAL_GIT" -C "$WORK" config remote.pushDefault "$rname"
+		run_push
+		;;
+	pushRemote)
+		"$REAL_GIT" -C "$WORK" config branch.feat.pushRemote "$rname"
+		run_push
+		;;
+	esac
+	if [[ "$want" == accept ]]; then
+		local want_log="git push"
+		[[ "$sel" != argument ]] || want_log="git push $rname feat"
+		if [[ "$RC" -eq 0 && "$(log)" == "$(printf 'ci-fast\n%s' "$want_log")" ]] &&
+			"$REAL_GIT" -C "$REMOTE" rev-parse --verify -q refs/heads/feat >/dev/null; then
+			pass "$label: pushed"
+		else
+			fail "$label: want a push; rc $RC, log [$(log | tr '\n' '|')], stderr [$ERR]"
+		fi
+	elif [[ "$RC" -ne 0 && "$REMOTE_UNCHANGED" -eq 1 && -z "$(log)" ]] && grep -qF -- "$want" <<<"$ERR"; then
+		pass "$label: rejected before ci-fast"
+	else
+		fail "$label: want rejection naming [$want]; rc $RC, remote unchanged $REMOTE_UNCHANGED, log [$(log | tr '\n' '|')], stderr [$ERR]"
+	fi
+}
+for rname in origin "a b"; do
+	for sel in argument pushDefault pushRemote; do
+		[[ "$rname" == origin || "$sel" != argument ]] || continue
+		config_cell "$rname" "+refs/heads/*:refs/heads/*" "$sel" "'+' (forced) refspec"
+		config_cell "$rname" ":old" "$sel" "delete refspec"
+		config_cell "$rname" "refs/heads/feat:refs/heads/feat" "$sel" accept
+	done
+done
+
+# JUST_* variables reach the nested `just ci-fast` (from the environment or
+# from .env through dotenv-load) and can make it exit 0 without a check.
+check_rejected_forced "JUST_NO_DEPS in the environment is rejected before ci-fast" "JUST_NO_DEPS" \
+	'export JUST_NO_DEPS=true'
+unset JUST_NO_DEPS
+check_rejected_forced "JUST_ALLOW_MISSING in the environment is rejected before ci-fast" "JUST_ALLOW_MISSING" \
+	'export JUST_ALLOW_MISSING=true'
+unset JUST_ALLOW_MISSING
+check_rejected_forced "JUST_NO_DEPS from .env is rejected before ci-fast" "JUST_NO_DEPS" \
+	'printf "JUST_NO_DEPS=true\n" >"$WORK/.env"'
+
 # A non-forcing push refspec and an explicit mirror=false stay accepted.
 new_case
 stub_ci_fast && {
@@ -347,6 +418,20 @@ if grep -qF 'zz_lint_error.py' "$SCRATCH/out" "$SCRATCH/err" && grep -qE 'F401' 
 	pass "the real ci-fast failure is the planted lint error (ruff F401 on zz_lint_error.py)"
 else
 	fail "the real ci-fast failed without naming the planted lint error: [$(cat "$SCRATCH/out" "$SCRATCH/err" | tail -20)]"
+fi
+
+# The real ci-fast is `ci-fast: (ci-group "core")`, a dependency only: under
+# an inherited JUST_NO_DEPS it would exit 0 without running a check and the
+# lint error below would be pushed.
+new_case
+printf 'import os\n' >"$WORK/zz_lint_error.py"
+"$REAL_GIT" -C "$WORK" add -- zz_lint_error.py
+"$REAL_GIT" -C "$WORK" commit -q -m "lint error"
+JUST_NO_DEPS=true run_push origin feat
+if [[ "$RC" -ne 0 && "$REMOTE_UNCHANGED" -eq 1 && -z "$(log)" ]] && grep -qF JUST_NO_DEPS <<<"$ERR"; then
+	pass "the real ci-fast under an inherited JUST_NO_DEPS: rejected, no git push, remote unchanged"
+else
+	fail "real ci-fast with JUST_NO_DEPS: rc $RC, remote unchanged $REMOTE_UNCHANGED, log [$(log | tr '\n' '|')], stderr [$ERR]"
 fi
 
 # --- no hook installed ---------------------------------------------------
