@@ -111,6 +111,7 @@ just reconciliation-tests        # reconciliation parity + fixture + renderer + 
 just pi-tests                    # Pi mirror suites (tests/pi)
 just comment-count               # added comment lines on this branch vs main (heuristic record, not a gate)
 just bundle-appliers             # regenerate bundled auto-fix pipeline inside each skill
+just push [REMOTE] [REFSPEC]     # run ci-fast, then git push with the same arguments; rejects forced updates and deletes (see AGENTS.md)
 ```
 
 ## Layout
