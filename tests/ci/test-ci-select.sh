@@ -192,6 +192,28 @@ while IFS='|' read -r name expect ops; do
 	check "committed $name" "$expect"
 done <"$FIX/cases.txt"
 
+# diff.relative=true makes a diff run from site/ list only site/ changes, with
+# the site/ prefix cut off: a change outside site/ would vanish (an empty diff,
+# the always-on groups only) and a site/ change would read as an unclaimed path.
+# Both diff modes must see repository-relative paths.
+git -C "$R" config diff.relative true
+for mode in committed working-tree; do
+	for row in "top.txt|all" "site/a.txt|site"; do
+		path="${row%%|*}"
+		want="${row#*|}"
+		reset_repo "$R"
+		printf 'edit\n' >>"$R/$path"
+		args=(--base "$BASE")
+		if [[ "$mode" == committed ]]; then
+			git -C "$R" commit -q -am relative
+			args+=(--head HEAD)
+		fi
+		run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R/site" "$BASH" "$SELECT" "${args[@]}"
+		check "diff.relative=true, run from site/, $mode change to $path" "$want"
+	done
+done
+git -C "$R" config --unset diff.relative
+
 # Paths git cannot show raw: a space, and a newline inside one path name.
 reset_repo "$R"
 mkdir -p "$R/site"

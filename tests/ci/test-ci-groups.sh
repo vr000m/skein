@@ -304,7 +304,7 @@ CALL|t03|-just t03
 CALL|t04|    just t04 "$x"
 CALL|t05|true && just t05
 CALL|t06|true; just t06
-CALL|t07|true || just t07
+TEXT|t07|true || just t07
 CALL|t08|true | just t08
 CALL|t09|if ! just t09; then :; fi
 CALL|t10|out="$(just t10)"
@@ -332,7 +332,19 @@ CALL|t17|diff <(just t17) /dev/null
 CALL|t18|{ just t18; }
 CALL|t19|(just t19)
 CALL|t20|cmd 2>&1 | just t20
-CALL|t21|echo ok; just t21 # trailing comment'
+CALL|t21|echo ok; just t21 # trailing comment
+TEXT|x15|false && just x15
+TEXT|x16|a ||
+TEXT|y16|  just x16
+TEXT|x17|a || { just a17; just x17; }
+TEXT|x18|a || (just a18; just x18)
+TEXT|x19|a || b || just x19
+CALL|t22|a || b && just t22
+CALL|t23|a || b; just t23
+CALL|t24|a || { b; }; just t24
+CALL|t25|a || (b); just t25
+CALL|t26|{ a || b; just t26; }
+CALL|t27|x="$(a | { b || true; } | c)"; just t27'
 forms_jf="$SCRATCH/forms.justfile"
 {
 	echo 'ci: caller'
@@ -417,6 +429,7 @@ REG|tests/r/a07.sh|true && bash tests/r/a07.sh
 REG|tests/r/a08.sh|if ! bash tests/r/a08.sh; then exit 1; fi
 REG|tests/r/a09.sh|echo start; bash tests/r/a09.sh
 REG|tests/r/a10.sh|out="$(bash tests/r/a10.sh)"
+REG|tests/r/a11.sh|a || b; bash tests/r/a11.sh
 TEXT|tests/r/b01.sh|echo tests/r/b01.sh
 TEXT|tests/r/b02.sh|printf "%s\n" tests/r/b02.sh
 TEXT|tests/r/b03.sh|echo ok # bash tests/r/b03.sh
@@ -426,7 +439,9 @@ TEXT|tests/r/b06.sh|bash tests/r/a01.sh > tests/r/b06.sh
 TEXT|tests/r/b07.sh|test -f tests/r/b07.sh
 TEXT|tests/r/b08.sh|[ -f tests/r/b08.sh ]
 TEXT|tests/r/b09.sh|bash "tests/r/b09.sh x"
-TEXT|tests/r/b10.sh|echo "$(date) tests/r/b10.sh"'
+TEXT|tests/r/b10.sh|echo "$(date) tests/r/b10.sh"
+TEXT|tests/r/b11.sh|true || bash tests/r/b11.sh
+TEXT|tests/r/b12.sh|false && bash tests/r/b12.sh'
 regf_jf="$SCRATCH/reg-forms.justfile"
 {
 	echo 'ci: regs'
@@ -879,6 +894,27 @@ if [[ "$rc" -eq 2 ]]; then
 else
 	fail "ci-reachable.sh model on an undumpable justfile: rc=$rc out=$out"
 fi
+# A jq failure after a good dump is a tool failure too (exit 2), whatever status
+# jq returns. The fake jq exits 3 when its arguments contain FAKEJQ_FAIL and
+# runs the real jq otherwise, so each subcommand's own jq step can fail alone.
+fakejq_dir="$SCRATCH/fakejq"
+mkdir -p "$fakejq_dir"
+cat >"$fakejq_dir/jq" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *"\$FAKEJQ_FAIL"*) exit 3 ;; esac
+exec $(command -v jq) "\$@"
+EOF
+chmod +x "$fakejq_dir/jq"
+printf 'ci: a\na: b\nb:\n    echo b\n' >"$d/justfile"
+for row in "model|with_entries|" "deps|deps[]?|a" "unsupported|confirm attribute|" "reachable|no \`ci\` recipe|"; do
+	IFS='|' read -r sub needle arg <<<"$row"
+	run_capture out rc env PATH="$fakejq_dir:$PATH" FAKEJQ_FAIL="$needle" CI_JUSTFILE="$d/justfile" "$BASH" "$REACH" "$sub" ${arg:+"$arg"}
+	if [[ "$rc" -eq 2 ]]; then
+		pass "ci-reachable.sh $sub exits 2 when its jq step exits 3"
+	else
+		fail "ci-reachable.sh $sub with a failing jq: rc=$rc out=$out"
+	fi
+done
 
 # ci_direct_deps and ci_unsupported_reachable, as functions and as subcommands.
 SUB_JF="$SCRATCH/sub.justfile"

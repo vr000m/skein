@@ -22,8 +22,8 @@
 # GITHUB_EVENT_NAME and, on pull_request, the payload at GITHUB_EVENT_PATH.
 # Green only when the plan succeeded and either the group result is success
 # (should_run not false) or should_run=false with the group legs skipped on a
-# pull_request whose payload has `.pull_request.draft == true` (an unreadable
-# or malformed payload is red) or on a schedule event. The verdict never calls
+# pull_request whose payload is one JSON object with `.pull_request.draft` the
+# boolean true (an unreadable, malformed or multi-value payload is red) or on a schedule event. The verdict never calls
 # gh, so it cannot re-check the schedule lookup; a skipped schedule run is never
 # a full run for ci-last-full-run.sh either way.
 # Needs bash, git, jq (and gh for the lookup) only. bash 3.2 compatible.
@@ -49,7 +49,9 @@ verdict() {
 		case "${GITHUB_EVENT_NAME:-}" in
 		pull_request)
 			if [ -z "${GITHUB_EVENT_PATH:-}" ] || [ ! -f "$GITHUB_EVENT_PATH" ] ||
-				! jq -e '.pull_request.draft == true' "$GITHUB_EVENT_PATH" >/dev/null 2>&1; then
+				! jq -e -n '[inputs] | length == 1 and (.[0] | type == "object")
+					and (.[0].pull_request | type == "object") and .[0].pull_request.draft == true' \
+					"$GITHUB_EVENT_PATH" >/dev/null 2>&1; then
 				echo "ci-complete: should_run=false on a pull_request whose event payload (GITHUB_EVENT_PATH '${GITHUB_EVENT_PATH:-unset}') does not say draft; a ready pull request must run the tests" >&2
 				return 1
 			fi
@@ -126,11 +128,11 @@ run_all() {
 # Pass the selection through only when it is a non-empty list of known groups.
 run_selected() {
 	local sel="$1" leg known=""
-	[ -n "$sel" ] || run_all "ci-select.sh printed no groups"
 	for leg in $sel; do
 		ci_group_exists "$leg" || run_all "ci-select.sh printed unknown group '$leg'"
 		known="$known $leg"
 	done
+	[ -n "$known" ] || run_all "ci-select.sh printed no groups"
 	# shellcheck disable=SC2086
 	emit_outputs true "$(legs_json $known)"
 }
@@ -168,10 +170,12 @@ ev() {
 
 case "$event" in
 pull_request)
-	if [ -z "$evfile" ] || ! jq -e . "$evfile" >/dev/null 2>&1; then
+	# The same payload test as the verdict's: one JSON object, and only the
+	# boolean true is a draft, so the plan never skips what the verdict rejects.
+	if [ -z "$evfile" ] || ! jq -e -n '[inputs] | length == 1 and (.[0] | type == "object")' "$evfile" >/dev/null 2>&1; then
 		run_all "event file missing or malformed"
 	fi
-	draft="$(ev '.pull_request.draft // false | tostring')" || run_all "cannot read the draft flag"
+	draft="$(ev '.pull_request.draft == true | tostring')" || run_all "cannot read the draft flag"
 	if [ "$draft" = true ]; then
 		echo "ci-plan: draft pull request; skipping the test groups"
 		emit_outputs false "$(all_legs_json)"

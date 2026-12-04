@@ -73,8 +73,9 @@ git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1 || select_all "base r
 
 # Copy detection against every file, changed or not: a copy of an unchanged
 # docs/ file into site/ is otherwise a plain site/ addition, and its source
-# path never reaches the rules below.
-diff_opts="--name-status -z -M -C --find-copies-harder"
+# path never reaches the rules below. --no-relative: with diff.relative set, a
+# run from a subdirectory would list only that subdirectory's changes.
+diff_opts="--no-relative --name-status -z -M -C --find-copies-harder"
 if [ -n "$head" ]; then
 	git rev-parse --verify -q "$head^{commit}" >/dev/null 2>&1 || select_all "head ref '$(quote "$head")' does not resolve"
 	# shellcheck disable=SC2086  # diff_opts is a fixed word list

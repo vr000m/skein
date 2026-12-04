@@ -220,9 +220,11 @@ need((done.get("env") or {}) == {
     "SHOULD_RUN": "${{ needs.plan.outputs.should_run }}",
     "GROUP_RESULT": "${{ needs.group.result }}",
 }, f"ci-complete env is {done.get('env')!r}")
-di = find(done, runs("ci-plan.sh verdict"))
+# The whole run block is the verdict command: a substring match would accept
+# it commented out, behind `|| true`, or followed by a line that masks it.
+di = find(done, lambda s: str(s.get("run", "")).strip() == "scripts/ci-plan.sh verdict")
 dc = find(done, uses("actions/checkout@"))
-need(di is not None, "ci-complete has no ci-plan.sh verdict step")
+need(di is not None, "ci-complete has no `scripts/ci-plan.sh verdict` step")
 need(dc is not None and di is not None and dc < di, "ci-complete: no checkout before the verdict step")
 
 # Failure must reach ci-complete: no job or step may swallow it, and the step
@@ -413,6 +415,16 @@ negative "continue-on-error on the Verdict step fails" "$SCRATCH/verdict-coe.yml
 
 mutate verdict-if '{print} /^      - name: Verdict$/{print "        if: false"}'
 negative "an if: false on the Verdict step fails" "$SCRATCH/verdict-if.yml" "verdict step has an if"
+
+# A verdict step whose run block no longer is just the verdict command: the
+# command commented out with an echo left, made unable to fail, or followed by
+# a line that decides the exit status instead.
+mutate verdict-commented '{if ($0 ~ /^        run: scripts\/ci-plan.sh verdict$/) {print "        run: |"; print "          # scripts/ci-plan.sh verdict"; print "          echo verdict skipped"} else print}'
+negative "a commented-out verdict command with an echo fails" "$SCRATCH/verdict-commented.yml" "verdict\` step"
+mutate verdict-or-true '{sub(/run: scripts\/ci-plan.sh verdict$/, "run: scripts/ci-plan.sh verdict || true")} 1'
+negative "a verdict command behind || true fails" "$SCRATCH/verdict-or-true.yml" "verdict\` step"
+mutate verdict-trailer '{if ($0 ~ /^        run: scripts\/ci-plan.sh verdict$/) {print "        run: |"; print "          scripts/ci-plan.sh verdict"; print "          exit 0"} else print}'
+negative "a verdict command followed by another line fails" "$SCRATCH/verdict-trailer.yml" "verdict\` step"
 
 mutate group-step-if '{print} /^      - name: Run group$/{print "        if: false"}'
 negative "an if: false on the Run group step fails" "$SCRATCH/group-step-if.yml" "ci-group step has an if"

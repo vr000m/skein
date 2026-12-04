@@ -217,8 +217,16 @@ check "an in-progress run does not qualify" 1
 reset
 add_run 105 schedule completed success "$DAY"
 cat >"$GHDIR/view-105.json" <<'EOF'
-{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"group (${{ matrix.group }})","status":"completed","conclusion":"skipped"},{"name":"ci-complete","status":"completed","conclusion":"success"}]}
+{"status":"completed","conclusion":"success","jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"group (${{ matrix.group }})","status":"completed","conclusion":"skipped"},{"name":"ci-complete","status":"completed","conclusion":"success"}]}
 EOF
+# The run-level fields say a green latest attempt, so only the leg check can
+# reject this run; without them the latest-attempt check would, and the case
+# would pass with the leg check gone.
+if jq -e '.status == "completed" and .conclusion == "success"' "$GHDIR/view-105.json" >/dev/null; then
+	pass "the skip-only view passes the latest-attempt check, so the leg check decides"
+else
+	fail "the skip-only view lacks a green latest attempt"
+fi
 lfr -- "$SHA"
 check "a skip-only success run (no legs ran) never qualifies" 1
 
@@ -598,6 +606,33 @@ RC=$?
 set -e
 ERR="$(cat "$SCRATCH/err")"
 check "a gh that exits 0 on the watchdog's TERM still counts as timed out (exit 3)" 3
+
+# The output and the timeout marker live in one private mktemp -d directory:
+# when the watchdog's TERM arrives (the marker already written), TMPDIR holds
+# directories only, no marker file beside the output, and nothing afterwards.
+PEEK="$SCRATCH/peek"
+PRIV_TMP="$SCRATCH/privtmp"
+mkdir -p "$PEEK" "$PRIV_TMP"
+cat >"$PEEK/gh" <<'PEEKEOF'
+#!/bin/sh
+trap 'for e in "$TMPDIR"/* "$TMPDIR"/.*; do [ -e "$e" ] || continue; case "${e##*/}" in . | ..) continue ;; esac; if [ -d "$e" ]; then echo "dir ${e##*/}"; else echo "file ${e##*/}"; fi; done >"$PEEK_LOG"; exit 0' TERM
+sleep 30 &
+wait
+PEEKEOF
+chmod +x "$PEEK/gh"
+reset
+set +e
+OUT="$(env "SKEIN_TEST_NOW=$NOW" "SKEIN_TEST_HEAD=$SHA" "SKEIN_TEST_LEGS_FILE=$LEGS_FILE" CI_GH_TIMEOUT_SECONDS=1 \
+	TMPDIR="$PRIV_TMP" PEEK_LOG="$SCRATCH/peek.log" PATH="$PEEK:$PATH" "$BASH" "$SCRIPT" "$SHA" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+left="$(find "$PRIV_TMP" -mindepth 1 | head -5)"
+if [[ "$RC" -eq 3 && -s "$SCRATCH/peek.log" ]] && ! grep -q '^file ' "$SCRATCH/peek.log" && [[ -z "$left" ]]; then
+	pass "the gh output and timeout marker sit in one private directory, removed afterwards"
+else
+	fail "gh_bounded temp layout: rc=$RC at-TERM=[$(tr '\n' ' ' <"$SCRATCH/peek.log" 2>/dev/null)] left=[$left]"
+fi
 
 # A gh that answers at once leaves no watchdog sleep behind (the trap is in
 # before the sleep starts). The race it closes is narrow, so this guards the

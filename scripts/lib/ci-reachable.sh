@@ -11,8 +11,9 @@
 # keywords are skipped to reach the command word. Edges are the declared
 # dependencies plus `just NAME` commands; a test path is registered only as a
 # word of a command that runs something (not `echo`, `printf`, `:`, `true`,
-# `false`, `test` or `[`). Text inside quotes or comments is therefore never a
-# call or a registration; a call the tokenizer misses leaves the callee
+# `false`, `test` or `[`). Text inside quotes or comments, and a command that
+# only runs when another fails (`a || just b`), is therefore never a call or a
+# registration; a call the tokenizer misses leaves the callee
 # unreachable, which the coverage check reports instead of passing.
 #
 # Source it for the functions, or run it:
@@ -31,16 +32,34 @@ _CI_REACH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # command's words (ws), a pending backslash (esc), a pending redirection target
 # (rd), the plain-parenthesis depth (dp) and whether the last character was an
 # unquoted `$` (dl). shell_commands turns a script text into its simple
-# commands; _cmd_head drops leading assignments and keywords.
+# commands; _cmd_head drops leading assignments and keywords. The alternative of
+# a `||` (and what follows `false &&`) runs only when the left side fails, so it
+# is dropped, through the end of a `{ }` or `( )` list it opens (bd: brace
+# depth, pc: previous operator character, last: the previous command, drop: the
+# depths to return to). Other conditional reachability (`if false`, a branch of
+# `case`) is still credited.
 _CI_SHELL_JQ='
-def _fr($k): {k: $k, q: null, w: null, ws: [], esc: false, rd: false, dp: 0, dl: false};
+def _fr($k): {k: $k, q: null, w: null, ws: [], esc: false, rd: false, dp: 0, dl: false,
+             bd: 0, pc: null, last: null, drop: null};
 def _fw:
   if .f[-1].w == null then .
   elif .f[-1].rd then .f[-1].w = null | .f[-1].rd = false
   else .f[-1].ws += [.f[-1].w] | .f[-1].w = null end;
+def _lead($s): . as $a | ([range(0; length) | select($a[.] != $s)][0] // length);
+def _undrop:
+  if .f[-1].drop != null and (.f[-1].drop.first | not)
+     and .f[-1].bd <= .f[-1].drop.b and .f[-1].dp <= .f[-1].drop.p
+  then .f[-1].drop = null else . end;
 def _fc:
   _fw | .f[-1].rd = false
-  | if (.f[-1].ws | length) > 0 then .out += [.f[-1].ws] | .f[-1].ws = [] else . end;
+  | if (.f[-1].ws | length) > 0 then
+      .f[-1].ws as $ws
+      | .f[-1].bd = ([.f[-1].bd + ($ws | _lead("{")) - (if $ws[0] == "}" then 1 else 0 end), 0] | max)
+      | .f[-1].ws = []
+      | .f[-1].last = $ws
+      | if .f[-1].drop == null then .out += [$ws] else .f[-1].drop.first = false | _undrop end
+    else . end;
+def _dropnext: if .f[-1].drop == null then .f[-1].drop = {b: .f[-1].bd, p: .f[-1].dp, first: true} else . end;
 def _app($c): .f[-1].w = ((.f[-1].w // "") + $c);
 def _open($k; $dollar):
   .f[-1].w = ((.f[-1].w // "") | if $dollar then .[:-1] else . end) + "\u0001"
@@ -48,7 +67,9 @@ def _open($k; $dollar):
 def _close: _fc | .f = .f[:-1];
 def _step($c):
   .f[-1].dl as $dl
+  | .f[-1].pc as $pc
   | .f[-1].dl = false
+  | .f[-1].pc = null
   | if .cm then (if $c == "\n" then .cm = false | _fc else . end)
     elif .f[-1].esc then .f[-1].esc = false | (if $c == "\n" then . else _app($c) end)
     elif .f[-1].q == "s" then (if $c == "\u0027" then .f[-1].q = null else _app($c) end)
@@ -69,10 +90,12 @@ def _step($c):
     elif $c == "(" then _fc | .f[-1].dp += 1
     elif $c == ")" then
       if .f[-1].k == "cs" and .f[-1].dp == 0 then _close
-      else _fc | .f[-1].dp = ([.f[-1].dp - 1, 0] | max) end
+      else _fc | .f[-1].dp = ([.f[-1].dp - 1, 0] | max) | _undrop end
     elif $c == "`" then (if .f[-1].k == "bt" then _close else _open("bt"; false) end)
     elif $c == "&" and .f[-1].rd and .f[-1].w == null then .
-    elif $c == ";" or $c == "&" or $c == "|" then _fc
+    elif $c == "|" and $pc == "|" then _fc | _dropnext
+    elif $c == "&" and $pc == "&" then _fc | (if .f[-1].last == ["false"] then _dropnext else . end)
+    elif $c == ";" or $c == "&" or $c == "|" then _fc | .f[-1].pc = $c
     elif $c == "<" or $c == ">" then _fw | .f[-1].rd = true
     else _app($c) | .f[-1].dl = ($c == "$") end;
 # Input: a script text. Output: its simple commands, each an array of words.
@@ -170,7 +193,7 @@ ci_model() {
 		echo "ci-reachable: just --dump failed for $jf: $out" >&2
 		return 2
 	fi
-	printf '%s\n' "$out" | jq -c "$_CI_MODEL_JQ"
+	printf '%s\n' "$out" | jq -c "$_CI_MODEL_JQ" || return 2
 }
 
 # Recipes reachable from `ci:` (itself included), one per line.
@@ -186,7 +209,7 @@ ci_direct_deps() {
 	local model
 	[ -n "${1:-}" ] || return 2
 	model="$(ci_model)" || return 2
-	printf '%s\n' "$model" | jq -r --arg n "$1" '.[$n].deps[]?'
+	printf '%s\n' "$model" | jq -r --arg n "$1" '.[$n].deps[]?' || return 2
 }
 
 # One "recipe: reason" line per recipe reachable from `ci:` that has a
@@ -201,7 +224,7 @@ ci_unsupported_reachable() {
 		| $m[$n] as $v
 		| (if ($v.required | length) > 0 then "\($n): required parameter \($v.required | join(", "))" else empty end),
 		  (if ($v.arg_deps | length) > 0 then "\($n): dependency with arguments on \($v.arg_deps | join(", "))" else empty end),
-		  (if $v.confirm then "\($n): confirm attribute" else empty end)'
+		  (if $v.confirm then "\($n): confirm attribute" else empty end)' || return 2
 }
 
 # ci_recipe_registered <repo-relative test path>: 0 when the path is a whole

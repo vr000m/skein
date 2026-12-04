@@ -113,8 +113,11 @@ esac
 # exit and a gh that ignored TERM would hold the bound open. Pure bash: macOS
 # has no timeout(1).
 gh_bounded() {
-	local limit="${CI_GH_TIMEOUT_SECONDS:-60}" outf pid wd rc
-	outf="$(mktemp "${TMPDIR:-/tmp}/ci-last-full-run-gh.XXXXXX")" || return 1
+	local limit="${CI_GH_TIMEOUT_SECONDS:-60}" dir outf pid wd rc
+	# One private directory holds the output and the timeout marker, so the
+	# marker is never a guessable name beside a file in a shared temp dir.
+	dir="$(mktemp -d "${TMPDIR:-/tmp}/ci-last-full-run-gh.XXXXXX")" || return 1
+	outf="$dir/out"
 	gh "$@" >"$outf" &
 	pid=$!
 	(
@@ -127,7 +130,7 @@ gh_bounded() {
 		wait "$sp"
 		# Recorded before the TERM: a gh that traps it and exits 0 must still
 		# count as timed out.
-		: >"$outf.expired"
+		: >"$dir/expired"
 		kill -TERM "$pid" 2>/dev/null || exit 0
 		sleep 2 &
 		sp=$!
@@ -139,7 +142,7 @@ gh_bounded() {
 	rc=$?
 	kill "$wd" 2>/dev/null
 	{ wait "$wd"; } 2>/dev/null
-	if [ -e "$outf.expired" ]; then
+	if [ -e "$dir/expired" ]; then
 		rc=124
 	fi
 	if [ "$rc" -eq 0 ]; then
@@ -147,7 +150,7 @@ gh_bounded() {
 	else
 		echo "ci-last-full-run: gh $1 $2 failed or exceeded ${limit}s" >&2
 	fi
-	rm -f "$outf" "$outf.expired"
+	rm -rf "$dir"
 	return "$rc"
 }
 

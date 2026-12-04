@@ -457,6 +457,17 @@ cp "$EVENTS/malformed.json" "$SCRATCH/malformed.json"
 run_plan pull_request "$SCRATCH/malformed.json"
 expect_plan "pull_request with a malformed event file selects every group" true "$ALL_JSON"
 expect_reason "malformed event file"
+# A two-value stream (ready then draft) is malformed too, and a draft flag that
+# is not the boolean true is not a draft: the plan never skips a payload the
+# verdict would reject.
+cat "$EVENTS/pull_request.json" "$SCRATCH/pr-draft.json" >"$SCRATCH/pr-stream.json"
+run_plan pull_request "$SCRATCH/pr-stream.json"
+expect_plan "pull_request with a two-value event stream selects every group" true "$ALL_JSON"
+for dv in '"true"' 1 '"yes"'; do
+	jq -c --argjson v "$dv" '.pull_request.draft = $v' "$SCRATCH/pr-draft.json" >"$SCRATCH/pr-draftval.json"
+	run_plan pull_request "$SCRATCH/pr-draftval.json"
+	expect_plan "pull_request with draft=$dv is not skipped" true "$ALL_JSON"
+done
 
 run_plan pull_request "$SCRATCH/does-not-exist.json"
 expect_plan "pull_request with a missing event file selects every group" true "$ALL_JSON"
@@ -490,6 +501,14 @@ expect_reason "unknown group name"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$REPO_BAK"
 run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$MS"
 expect_plan "an empty ci-select.sh stdout selects every group (the matrix is never empty)" true "$ALL_JSON"
+
+# Output with no group name in it (blanks, tabs, newlines only) is the same
+# failure: the planner never emits an empty matrix.
+for ws in '   ' '\t' '\n\n' ' \n\t \n'; do
+	printf '#!/usr/bin/env bash\nprintf "%s"\n' "$ws" >"$REPO_BAK"
+	run_plan pull_request "$SCRATCH/pr-site.json" GITHUB_SHA="$MS"
+	expect_plan "a whitespace-only ci-select.sh stdout ('$ws') selects every group" true "$ALL_JSON"
+done
 
 cp "$SCRATCH/ci-select.real" "$REPO_BAK"
 
@@ -656,7 +675,21 @@ fi
 # are all red; schedule and push ignore the payload.
 printf '{"pull_request":{"number":1}}\n' >"$SCRATCH/ev-nodraft.json"
 printf '{"pull_request":{"draft":"true"}}\n' >"$SCRATCH/ev-draftstr.json"
+# Multi-value streams (jq -e alone reports only the last value), a non-object
+# top level or pull_request, and an empty file are malformed, not draft.
+cat "$EVENTS/pull_request.json" "$DRAFT_EVENT" >"$SCRATCH/ev-stream.json"
+cat "$DRAFT_EVENT" "$DRAFT_EVENT" >"$SCRATCH/ev-twodrafts.json"
+printf '[{"pull_request":{"draft":true}}]\n' >"$SCRATCH/ev-array.json"
+printf '{"pull_request":[{"draft":true}]}\n' >"$SCRATCH/ev-prarray.json"
+printf '{"pull_request":{"draft":1}}\n' >"$SCRATCH/ev-draftnum.json"
+: >"$SCRATCH/ev-empty.json"
 PAYLOADS="draft|$DRAFT_EVENT
+stream|$SCRATCH/ev-stream.json
+twodrafts|$SCRATCH/ev-twodrafts.json
+array|$SCRATCH/ev-array.json
+prarray|$SCRATCH/ev-prarray.json
+number|$SCRATCH/ev-draftnum.json
+empty|$SCRATCH/ev-empty.json
 ready|$EVENTS/pull_request.json
 nofield|$SCRATCH/ev-nodraft.json
 string|$SCRATCH/ev-draftstr.json
