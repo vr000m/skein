@@ -1,13 +1,25 @@
 name: ci
 
+run-name: ci ${{ github.event.pull_request.head.sha || github.sha }} (${{ github.event_name }})
+
 # Local `just ci` is the gate; push when a round is done, not per commit.
-# Draft PRs skip the jobs; mark the PR ready (or run this workflow by hand) to test on GitHub.
+# `plan` selects the groups for the change (every group on workflow_dispatch and
+# the weekly schedule, which skips when a full run already covers the SHA),
+# `group` runs one `just ci-group <name>` leg per group and
+# `ci-complete` is the single required status. Draft PRs skip the jobs; mark the
+# PR ready (or run this workflow by hand) to test on GitHub.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  schedule:
+    - cron: "17 5 * * 1"
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
 
 # Only a newer push to the same PR cancels a run. Every other run (push to main,
 # workflow_dispatch) gets its own group keyed by run_id: GitHub keeps one pending
@@ -18,55 +30,80 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ci:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+  plan:
     # Pinned on purpose, not ubuntu-latest: image drift (26.04 swapped in Rust coreutils) broke CI with no code change. 26.04 was verified green on 2026-12-01; move the pin deliberately.
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      should_run: ${{ steps.plan.outputs.should_run }}
+      legs: ${{ steps.plan.outputs.legs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-plan.sh
+
+  group:
+    needs: plan
+    if: ${{ needs.plan.outputs.should_run == 'true' }}
+    name: group (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    # Slowest leg is parity-release (the one member of its shard, 497 to 671 s measured on the branch runs including setup); 20 minutes is about 1.8 times the longest.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.legs) }}
     env:
       PYTEST_ADDOPTS: -p no:cacheprovider
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+      # Validated, not cat: a non-SKEIN_CI_ line (JUST_DRY_RUN=true) would reach every step's environment.
+      - name: Load tool pins
+        run: scripts/lib/ci-tools.sh github-env ci-tools.env >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.12"
+          version: "0.13.11"
       - uses: extractions/setup-just@v3
-      - name: Install lint toolchain
-        run: |
-          uv tool install ruff==0.16.6
-          sudo apt-get update -q
-          sudo apt-get install -y -q shellcheck jq
-          curl -sSL -o /usr/local/bin/shfmt \
-            https://github.com/mvdan/sh/releases/download/v3.12.0/shfmt_v3.12.0_linux_amd64
-          sudo chmod +x /usr/local/bin/shfmt
+        with:
+          just-version: "1.59.0"
       # tests/pi runs the real Pi CLI (readiness suite fails, never skips, without it).
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - name: Install Pi CLI
         run: |
-          npm install -g @earendil-works/pi-coding-agent@1.5.0
+          npm install -g "@earendil-works/pi-coding-agent@${SKEIN_CI_PI:?}"
           pi --version
-      - name: just ci
-        run: just ci
+      - name: Print tool versions
+        run: |
+          uv --version
+          just --version
+          node --version
+      - name: Run group
+        env:
+          SKEIN_GROUP: ${{ matrix.group }}
+        run: just ci-group "$SKEIN_GROUP"
 
-  pytest-py313:
-    name: pytest (python 3.13)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+  ci-complete:
+    if: ${{ always() }}
+    needs: [plan, group]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     env:
-      PYTEST_ADDOPTS: -p no:cacheprovider
+      PLAN_RESULT: ${{ needs.plan.result }}
+      SHOULD_RUN: ${{ needs.plan.outputs.should_run }}
+      GROUP_RESULT: ${{ needs.group.result }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
-        with:
-          python-version: "3.13"
-      - uses: extractions/setup-just@v3
-      - name: pytest suites on Python 3.13
-        run: |
-          uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
-          uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
-          just pytest-tests
+          persist-credentials: false
+      - name: Verdict
+        run: scripts/ci-plan.sh verdict

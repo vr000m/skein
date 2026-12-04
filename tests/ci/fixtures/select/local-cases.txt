@@ -1,0 +1,13 @@
+# Local-mode table (no --head: merge-base to working tree plus untracked files).
+# name|expected|ops; ops as in cases.txt plus U:path (untracked file), S:path (stage a modification)
+clean-tree|core|
+uncommitted-site|site|M:site/a.txt
+uncommitted-doc|all|M:README.md
+staged-doc|all|M:README.md;S:README.md
+untracked-doc|all|U:notes-new.md
+untracked-site|site|U:site/untracked.txt
+untracked-site-and-doc|all|U:site/untracked.txt;U:README-new.md
+uncommitted-delete-site|site|D:site/b.txt
+uncommitted-delete-doc|all|D:docs/d.md
+uncommitted-rename-site|site|R:site/a.txt>site/c.txt
+staged-copy-from-unchanged-doc-into-site|all|C:docs/d.md>site/d-copy.md;S:site/d-copy.md

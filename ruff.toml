@@ -1,8 +1,9 @@
 # Ruff configuration for the whole repo. The rule set is ruff's default for
-# the pinned version (0.16.6, see .pre-commit-config.yaml and
-# .github/workflows/ci.yml); this file only fixes the interpreter target and
-# keeps the formatter out of docs/, where reflowing a fenced Python block in a
-# dev plan would silently invalidate the plan's review marker.
+# the pinned version (SKEIN_CI_RUFF in ci-tools.env, mirrored in
+# .pre-commit-config.yaml); this file only fixes the interpreter target (the
+# SKEIN_CI_PY pin; tests/ci/test-tool-pins.sh compares them) and keeps the
+# formatter out of docs/, where reflowing a fenced Python block in a dev plan
+# would silently invalidate the plan's review marker.
 target-version = "py312"
 line-length = 88
 extend-exclude = ["docs"]

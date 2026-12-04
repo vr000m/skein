@@ -181,10 +181,12 @@ rm -f "$renumbered"
 # No CHANGELOG pin: a version-bounded region goes blind after the next release,
 # and an [Unreleased]-bounded one fails once the release moves the entry.
 
-if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-conduct-skip-prose.sh'; then
-	pass "registered in justfile parity-tests"
+# shellcheck source=scripts/lib/ci-reachable.sh
+. "$ROOT_DIR/scripts/lib/ci-reachable.sh"
+if CI_JUSTFILE="$ROOT_DIR/justfile" ci_recipe_registered tests/parity/test-conduct-skip-prose.sh; then
+	pass "registered in a recipe reachable from ci"
 else
-	fail "tests/parity/test-conduct-skip-prose.sh is not registered in justfile parity-tests"
+	fail "tests/parity/test-conduct-skip-prose.sh is not registered in any recipe reachable from ci"
 fi
 
 echo "---"

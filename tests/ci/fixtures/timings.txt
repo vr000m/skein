@@ -1,0 +1,126 @@
+# Ubuntu 24.04 GitHub runner durations in seconds, from the step log of green ci run 46745739829
+# (push, head 94f64504, 2026-12-01): the gap between consecutive just echo lines. Durations only:
+# group names and shard layout live in scripts/lib/ci-groups.sh and the justfile.
+# release-baseline-check echoes no command; its time is inside check-trunk-snippet-parity.
+# Run wall-clock for `just ci` was 21m30s; the separate pytest (python 3.13) job took about 1m50s.
+# kind<TAB>key<TAB>seconds
+recipe	lint-python	0.1
+recipe	lint-scripts	38.3
+recipe	check-sync	0.1
+recipe	check-decisions	0.0
+recipe	check-trunk-snippet-parity	1.7
+recipe	parity-tests	669.6
+recipe	gauntlet-tests	346.7
+recipe	lens-tests	13.1
+recipe	reconciliation-tests	11.2
+recipe	plugin-tests	35.5
+recipe	pytest-tests	132.3
+recipe	pi-tests	40.9
+recipe	site-tests	0.2
+command	ruff format --check .	0.0
+command	ruff check .	0.0
+command	shellcheck scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh	37.9
+command	shfmt -d scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh	0.1
+command	./scripts/lint-temp-paths.sh	0.4
+command	./scripts/check-sync.sh	0.1
+command	scripts/check-decisions.sh	0.0
+command	./scripts/check-trunk-snippet-parity.sh	1.7
+command	./scripts/check-prompt-parity.sh	0.4
+command	bash tests/parity/test-applier-bundle-parity.sh	4.5
+command	bash tests/parity/test-allowlist-byte-identity.sh	0.0
+command	bash tests/parity/test-auto-fix-orchestration-contract.sh	0.0
+command	bash tests/parity/test-handoff-ignores-auto-fix.sh	0.0
+command	bash tests/parity/test-no-manual-apply-fallback.sh	0.0
+command	bash tests/parity/test-anchor-path-with-spaces.sh	0.2
+command	bash tests/parity/test-conduct-marker-parity.sh	0.0
+command	bash tests/parity/test-conduct-repo-probes-parity.sh	0.0
+command	bash tests/parity/test-prose-rule-claude.sh	0.1
+command	bash tests/parity/test-prose-rule-codex.sh	0.2
+command	bash tests/parity/test-show-me-triggers-claude.sh	0.0
+command	bash tests/parity/test-show-me-triggers-codex.sh	0.0
+command	bash tests/parity/test-in-your-own-words-docs.sh	0.0
+command	bash tests/parity/test-in-your-own-words-contract-claude.sh	0.1
+command	bash tests/parity/test-in-your-own-words-contract-codex.sh	0.5
+command	bash tests/parity/test-in-your-own-words-mirror-parity.sh	0.1
+command	bash tests/parity/test-ai-writing-signs-contract.sh	0.1
+command	bash tests/parity/test-marker-parity.sh	0.2
+command	bash tests/parity/test-spawn-tiers.sh	0.5
+command	bash tests/parity/test-fanout-no-push.sh	2.1
+command	bash tests/parity/test-fanout-branch-guard.sh	0.6
+command	bash tests/parity/test-fanout-record-parity.sh	14.8
+command	bash tests/parity/test-conduct-skip-prose.sh	0.1
+command	bash tests/parity/test-no-ungated-push.sh	13.0
+command	bash tests/parity/test-managed-skills-parity.sh	0.0
+command	bash tests/parity/test-prompt-parity-extended.sh	21.6
+command	bash tests/parity/test-state-dir-registration.sh	0.0
+command	bash tests/parity/test-release-lagging-mirror.sh	5.4
+command	bash tests/release/test-lib.sh	0.1
+command	bash tests/release/test-golden-schema.sh	0.1
+command	bash tests/release/test-scripts.sh	587.9
+command	bash tests/release/test-a2-a25-contract.sh	1.4
+command	bash tests/release/test-presence-differential.sh	0.4
+command	bash tests/release/test-editorial-preflight.sh	0.3
+command	uv run --with pytest python -m pytest tests/parity/test_skill_md_presence.py -q	0.3
+command	uv run --with pytest python -m pytest tests/parity/test_release_skill_contract.py -q	14.1
+command	uv run --with pytest python -m pytest plugins/skein-codex/skills/release/tests/test_executable_policy.py -q	0.2
+command	uv run --with pytest python -m pytest tests/parity/test_delete_skills.py -q	0.2
+command	bash tests/auto-fix/test-review-plan-marker-write.sh	0.1
+command	uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q	0.2
+command	uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q	4.4
+command	bash tests/gauntlet/test-goal-field-schema.sh	0.0
+command	bash tests/gauntlet/test-goal-injection.sh	0.0
+command	bash tests/gauntlet/test-comment-policy-briefs.sh	0.1
+command	bash tests/gauntlet/test-goal-docs.sh	0.0
+command	bash tests/gauntlet/test-gauntlet-skill-shape.sh	3.2
+command	bash tests/gauntlet/test-design-deltas.sh	213.8
+command	bash tests/gauntlet/test-design-delta-sink-codex.sh	22.8
+command	bash tests/gauntlet/test-design-delta-sink-claude.sh	13.0
+command	bash tests/gauntlet/test-design-delta-sink-state-contract.sh	2.6
+command	bash tests/gauntlet/test-pr-base-merge-base.sh	5.7
+command	bash tests/gauntlet/test-convergence-ledger.sh	7.4
+command	bash tests/gauntlet/test-run-gate.sh	0.7
+command	bash tests/gauntlet/test-reuse-wiring.sh	0.1
+command	bash tests/gauntlet/test-review-gates-marker.sh	0.0
+command	bash tests/gauntlet/test-conduct-hook.sh	0.1
+command	bash tests/gauntlet/test-fanout-hook.sh	0.0
+command	bash tests/gauntlet/test-codex-capability-gap-unresolved.sh	0.0
+command	bash tests/gauntlet/test-gate-timeout.sh	65.8
+command	bash tests/gauntlet/test-lens-budget.sh	0.1
+command	bash tests/gauntlet/test-regression-stop.sh	1.8
+command	bash tests/gauntlet/test-finding-key.sh	0.9
+command	bash tests/gauntlet/test-claimed-findings.sh	0.2
+command	bash tests/gauntlet/test-status-row.sh	0.2
+command	bash tests/gauntlet/test-render-report.sh	3.4
+command	bash tests/gauntlet/test-report-shape-claude.sh	0.1
+command	bash tests/gauntlet/test-report-shape-codex.sh	0.1
+command	bash tests/lenses/test-persist-lens-result.sh	3.2
+command	bash tests/lenses/test-lens-collect.sh	5.9
+command	bash tests/lenses/test-derived-lenses-state.sh	0.4
+command	bash tests/lenses/test-lens-skill-shape.sh	3.7
+command	./scripts/check-prompt-parity.sh	0.3
+command	./scripts/check-trunk-snippet-parity.sh	0.0
+command	bash tests/reconciliation/test-renderer.sh	4.8
+command	bash tests/reconciliation/run-fixtures.sh	0.7
+command	bash tests/reconciliation/test-determinism.sh	2.6
+command	bash tests/reconciliation/test-reconciler-unit.sh	0.4
+command	bash tests/reconciliation/test-review-plan-state.sh	1.1
+command	bash tests/reconciliation/test-deep-review-state.sh	1.2
+command	./scripts/check-report-templates.sh	0.0
+command	bash tests/reconciliation/test-check-report-templates.sh	0.1
+command	bash tests/plugin/test-claude-md-hygiene.sh	0.0
+command	bash tests/plugin/test_manifests.sh	0.1
+command	bash tests/plugin/test-lint-temp-paths.sh	0.1
+command	bash tests/plugin/test-fanout-slug-guard.sh	2.2
+command	bash tests/plugin/test-fanout-slug-guard-codex.sh	2.0
+command	bash tests/plugin/test-count-added-comments.sh	0.5
+command	bash tests/plugin/test-check-decisions.sh	4.2
+command	bash tests/plugin/test-decisions-active.sh	22.9
+command	bash tests/plugin/test-promotion-marker.sh	3.5
+command	uv run --with pytest pytest plugins/skein/skills/conduct -q	9.2
+command	uv run --with pytest pytest plugins/skein/skills/plan-view -q	0.3
+command	uv run --with pytest pytest plugins/skein/skills/fan-out -q	55.5
+command	uv run --with pytest pytest plugins/skein-codex/skills/conduct -q	10.7
+command	uv run --with pytest pytest plugins/skein-codex/skills/plan-view -q	0.3
+command	uv run --with pytest pytest plugins/skein-codex/skills/fan-out -q	56.2
+command	uv run --with pytest python -m pytest tests/pi -q	40.9
+command	uv run --with pytest python -m pytest tests/site -q	0.2

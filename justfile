@@ -1,5 +1,11 @@
 set dotenv-load := true
 
+# Default interpreter for every uv-launched Python. The env() form lets an
+# inherited UV_PYTHON win in nested `just` calls (a plain literal would
+# override it, so the `py313` CI-only group could never reach 3.13). The
+# literal is the SKEIN_CI_PY pin in ci-tools.env; tests/ci compares them.
+export UV_PYTHON := env("UV_PYTHON", "3.12")
+
 # Skein ships as two Claude Code marketplace plugins (skein/, skein-codex/)
 # under plugins/. Installation is via `/plugin install skein` (Claude Code)
 # and `codex plugin add skein@<marketplace>` (Codex), not through repo
@@ -27,7 +33,15 @@ bundle-appliers:
 # `release-baseline-check` is deliberately NOT invoked here: it is a coverage
 # gate, not a parity guard, and it is already a direct dependency of `ci:` —
 # registering it on both paths ran the (slow) pytest collection twice per run.
-parity-tests:
+parity-tests: parity-tests-scripts parity-tests-release parity-tests-pytest
+
+# Parity shards. Each is a plain linewise command list: `check-prompt-parity.sh`
+# stays the first command of the first shard (test-prompt-parity-extended.sh
+# copies the justfile into a fake root and expects its failure text first).
+# Shard contents are balanced on the Ubuntu timings in
+# tests/ci/fixtures/timings.txt: tests/release/test-scripts.sh alone is about
+# ten minutes, so it is the only slow member of the release shard.
+parity-tests-scripts:
     ./scripts/check-prompt-parity.sh
     bash tests/parity/test-applier-bundle-parity.sh
     bash tests/parity/test-allowlist-byte-identity.sh
@@ -57,12 +71,16 @@ parity-tests:
     bash tests/parity/test-prompt-parity-extended.sh
     bash tests/parity/test-state-dir-registration.sh
     bash tests/parity/test-release-lagging-mirror.sh
+
+parity-tests-release:
     bash tests/release/test-lib.sh
     bash tests/release/test-golden-schema.sh
     bash tests/release/test-scripts.sh
     bash tests/release/test-a2-a25-contract.sh
     bash tests/release/test-presence-differential.sh
     bash tests/release/test-editorial-preflight.sh
+
+parity-tests-pytest:
     uv run --with pytest python -m pytest tests/parity/test_skill_md_presence.py -q
     uv run --with pytest python -m pytest tests/parity/test_release_skill_contract.py -q
     uv run --with pytest python -m pytest plugins/skein-codex/skills/release/tests/test_executable_policy.py -q
@@ -71,7 +89,11 @@ parity-tests:
 
 # Run the review-gauntlet test suite (schema + injection coverage, plus the
 # skill-shape, convergence, reuse-wiring, marker, and hook tests).
-gauntlet-tests:
+gauntlet-tests: gauntlet-tests-a gauntlet-tests-b
+
+# Gauntlet shards (balanced on tests/ci/fixtures/timings.txt: test-design-deltas.sh
+# is the slow member of the first shard, test-gate-timeout.sh of the second).
+gauntlet-tests-a:
     uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
     uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
     bash tests/gauntlet/test-goal-field-schema.sh
@@ -80,6 +102,8 @@ gauntlet-tests:
     bash tests/gauntlet/test-goal-docs.sh
     bash tests/gauntlet/test-gauntlet-skill-shape.sh
     bash tests/gauntlet/test-design-deltas.sh
+
+gauntlet-tests-b:
     bash tests/gauntlet/test-design-delta-sink-codex.sh
     bash tests/gauntlet/test-design-delta-sink-claude.sh
     bash tests/gauntlet/test-design-delta-sink-state-contract.sh
@@ -149,8 +173,12 @@ reconciliation-tests:
 # base-branch guards, so they sit under both shellcheck and shfmt like every
 # other bundled script.
 lint-scripts:
-    shellcheck scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh
-    shfmt -d scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . scripts/lib/ci-tools.sh
+    files=(scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh)
+    ci_shellcheck "${files[@]}"
+    ci_shfmt -d "${files[@]}"
     ./scripts/lint-temp-paths.sh
 
 # Plugin-level guards and skill-script guard suites: CLAUDE.md hygiene rules,
@@ -184,8 +212,11 @@ plugin-tests:
 # Python lint: ruff format --check + ruff check over the whole repo (docs/ is
 # excluded in ruff.toml so the formatter never touches a dev plan).
 lint-python:
-    ruff format --check .
-    ruff check .
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . scripts/lib/ci-tools.sh
+    ci_ruff format --check .
+    ci_ruff check .
 
 # Added comment lines on the current branch against main (heuristic; see
 # scripts/count-added-comments.sh). Compare by hand with the recorded baseline
@@ -247,10 +278,138 @@ site-deploy: site-tests
     fi
     npx --yes wrangler@4.159.0 deploy
 
+# Prove the CI group map and the hand-written `ci:` list cover the same leaf
+# recipes in both directions (scripts/check-ci-coverage.sh).
+check-ci-coverage:
+    ./scripts/check-ci-coverage.sh
+
+# Tests of the CI tooling itself (tests/ci). One explicit line per suite so the
+# registration helper sees each path as a token; a suite missing from this
+# recipe fails tests/ci/test-ci-groups.sh. Each runs under /bin/bash: bash 3.2
+# on a macOS host, so a local run there exercises the bash 3.2 floor; CI's
+# ubuntu-24.04 /bin/bash is bash 5, where only test-ci-groups.sh's denylist
+# scan guards the floor.
+ci-tests:
+    /bin/bash tests/ci/test-ci-groups.sh
+    /bin/bash tests/ci/test-tool-pins.sh
+    /bin/bash tests/ci/test-ci-select.sh
+    /bin/bash tests/ci/test-workflow-shape.sh
+    /bin/bash tests/ci/test-ci-plan.sh
+    /bin/bash tests/ci/test-last-full-run.sh
+    /bin/bash tests/ci/test-just-push.sh
+
+# Run the recipes of one CI group from scripts/lib/ci-groups.sh, in map order.
+# A regular group inherits the justfile UV_PYTHON default; an `extra` group
+# (CI-only, e.g. py313) runs under SKEIN_CI_PY_EXTRA instead. Prints the
+# interpreter first so a leg's Python is visible in its log.
+ci-group $NAME:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . scripts/lib/ci-tools.sh
+    . scripts/lib/ci-groups.sh
+    ci_refuse_just_env ci-group || exit 2
+    if [ -z "$NAME" ]; then
+        echo "ci-group: a group name is required" >&2
+        exit 2
+    fi
+    if ! ci_group_exists "$NAME"; then
+        echo "ci-group: unknown group '$NAME'" >&2
+        exit 2
+    fi
+    # A known leg with no recipe entry would otherwise loop zero times and pass.
+    recipes="$(ci_group_recipes "$NAME")" || recipes=""
+    if [ -z "$(printf '%s' "$recipes" | tr -d '[:space:]')" ]; then
+        echo "ci-group: group '$NAME' has no recipes in scripts/lib/ci-groups.sh" >&2
+        exit 2
+    fi
+    if ci_group_extra "$NAME"; then
+        export UV_PYTHON="$SKEIN_CI_PY_EXTRA"
+    fi
+    uv run python --version
+    for recipe in $recipes; do
+        just "$recipe"
+    done
+
+# The `core` group only (lint, sync and decision checks, coverage proof).
+ci-fast: (ci-group "core")
+
+# Print the groups a change set selects (scripts/ci-select.sh), e.g.
+# `just ci-select --base origin/main`.
+[positional-arguments]
+ci-select *ARGS:
+    ./scripts/ci-select.sh "$@"
+
+# Developer convenience: run the groups ci-select.sh picks for the working
+# tree against origin/main (fallback main), minus CI-only `extra` groups. An
+# unresolvable base makes ci-select.sh select every group. Conduct runs `just
+# ci`, not this; a release checks for a green full CI run on the release SHA.
+ci-normal:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . scripts/lib/ci-tools.sh
+    . scripts/lib/ci-groups.sh
+    ci_refuse_just_env ci-normal || exit 2
+    base=origin/main
+    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
+        base=main
+    fi
+    echo "ci-normal: base $base" >&2
+    status=0
+    selected="$(./scripts/ci-select.sh --base "$base")" || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "ci-normal: ci-select.sh failed (exit $status)" >&2
+        exit 1
+    fi
+    if [ -z "$selected" ]; then
+        echo "ci-normal: ci-select.sh printed no groups" >&2
+        exit 1
+    fi
+    for name in $selected; do
+        if ci_group_extra "$name"; then
+            echo "ci-normal: skipping CI-only group $name" >&2
+            continue
+        fi
+        just ci-group "$name"
+    done
+
+# Pre-push check, not a hook and not the push-cadence gate: runs ci-fast, then
+# `git push` with the same arguments only if it passed. scripts/just-push.sh
+# holds the argument allowlist and the effect, config and environment checks;
+# positional-arguments keeps each argument intact for them. bash reads BASH_ENV
+# (and ENV, SHELLOPTS, BASHOPTS) before the script's first line, so they are
+# removed here, where this sh line does not read them; /usr/bin/env by path, as
+# an exported function named env would shadow a bare `env`.
+[positional-arguments]
+push *ARGS:
+    @/usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS bash scripts/just-push.sh "$@"
+
+# CI-only `py313` group: the two gauntlet pytest files plus `pytest-tests` on
+# the extra Python. Not reachable from `ci:`; run it through `just ci-group
+# py313`, which exports UV_PYTHON=$SKEIN_CI_PY_EXTRA. Fails before pytest starts
+# when the interpreter's major.minor is not SKEIN_CI_PY_EXTRA. The two pytest
+# lines are copies of gauntlet-tests-a's; tests/ci/test-ci-groups.sh fails when
+# they differ.
+pytest-py313-tests:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . scripts/lib/ci-tools.sh
+    ci_refuse_just_env pytest-py313-tests || exit 2
+    version="$(uv run python --version)"
+    version="${version#Python }"
+    if [ "$(printf '%s\n' "$version" | cut -d. -f1,2)" != "$SKEIN_CI_PY_EXTRA" ]; then
+        echo "pytest-py313-tests: interpreter is $version, expected $SKEIN_CI_PY_EXTRA.x" >&2
+        exit 1
+    fi
+    uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
+    uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
+    just pytest-tests
+
 # Full gate. This is the recipe conduct's end-of-plan CI-parity gate discovers
-# (`just ci` has priority in ci_parity.py) and the one .github/workflows/ci.yml
-# runs on every pull request.
-ci: lint check-sync check-decisions check-trunk-snippet-parity release-baseline-check parity-tests gauntlet-tests lens-tests reconciliation-tests plugin-tests pytest-tests pi-tests site-tests
+# (`just ci` has priority in ci_parity.py). ci.yml does not run it: it runs the
+# path-selected groups as matrix legs (every group on a dispatch or scheduled
+# run). The list is hand-written; check-ci-coverage proves it equal to the CI
+# group map in both directions.
+ci: lint check-sync check-decisions check-trunk-snippet-parity release-baseline-check check-ci-coverage parity-tests gauntlet-tests lens-tests reconciliation-tests plugin-tests pytest-tests pi-tests site-tests ci-tests
 
 # Golden comparisons, negative cases and exit-code contract for the release
 # skill's extracted lib/ scripts (Phase 2 of the release-skill restructure).

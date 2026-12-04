@@ -71,13 +71,8 @@ def test_codex_executable_adapter_is_a_single_positioned_divergence() -> None:
 
 
 def test_codex_executable_adapter_tests_are_in_full_ci() -> None:
-    justfile = (ROOT / "justfile").read_text()
-    parity = justfile.split("\nparity-tests:\n", 1)[1].split("\n#", 1)[0]
-    assert (
-        "plugins/skein-codex/skills/release/tests/test_executable_policy.py" in parity
-    )
-    assert "parity-tests" in next(
-        line for line in justfile.splitlines() if line.startswith("ci:")
+    assert _registered_in_ci(
+        "plugins/skein-codex/skills/release/tests/test_executable_policy.py"
     )
 
 
@@ -4857,52 +4852,28 @@ def test_release_reference_sections_have_exactly_one_pointer() -> None:
     )
 
 
-def _justfile_recipes() -> dict[str, tuple[list[str], str]]:
-    """Recipe name -> (dependency names, body text)."""
-    recipes: dict[str, tuple[list[str], str]] = {}
-    current: str | None = None
-    header = re.compile(r"^([A-Za-z0-9_-]+)(?:\s+[^:=\n]*)?:(?!=)\s*(.*)$")
-    for line in (ROOT / "justfile").read_text().splitlines():
-        match = header.match(line) if line and not line[0].isspace() else None
-        if match and not line.startswith("#"):
-            current = match.group(1)
-            recipes[current] = (match.group(2).split(), "")
-        elif current and (line[:1].isspace() or not line):
-            deps, body = recipes[current]
-            recipes[current] = (deps, body + line + "\n")
-        elif line and not line.startswith("#"):
-            current = None
-    return recipes
-
-
-def _reachable_from_ci() -> set[str]:
-    recipes = _justfile_recipes()
-    assert "ci" in recipes, "justfile has no `ci` recipe"
-    seen: set[str] = set()
-    stack = ["ci"]
-    while stack:
-        name = stack.pop()
-        if name in seen or name not in recipes:
-            continue
-        seen.add(name)
-        deps, body = recipes[name]
-        stack.extend(deps)
-        for match in re.finditer(r"\bjust\s+([A-Za-z0-9_-]+)", body):
-            stack.append(match.group(1))
-    return seen
+def _registered_in_ci(rel: str) -> bool:
+    """True when `rel` is a token on a body line of a recipe reachable from `ci:`."""
+    result = subprocess.run(
+        ["bash", "scripts/lib/ci-reachable.sh", "registered", rel],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    detail = f"exited {result.returncode}: {result.stderr}"
+    assert result.returncode in (0, 1), f"ci-reachable.sh registered {rel} {detail}"
+    return result.returncode == 0
 
 
 def test_release_bash_suites_are_all_registered_in_ci() -> None:
     suites = sorted((ROOT / "tests/release").glob("test-*.sh"))
     assert suites, "tests/release has no test-*.sh suites"
-    recipes = _justfile_recipes()
-    reachable = _reachable_from_ci()
-    unregistered: list[str] = []
-    for suite in suites:
-        rel = suite.relative_to(ROOT).as_posix()
-        owners = [n for n, (_, body) in recipes.items() if rel in body]
-        if not any(owner in reachable for owner in owners):
-            unregistered.append(rel)
+    unregistered = [
+        rel
+        for rel in (suite.relative_to(ROOT).as_posix() for suite in suites)
+        if not _registered_in_ci(rel)
+    ]
     assert not unregistered, (
         "tests/release suites not run by any recipe reachable from `ci:`: "
         f"{unregistered}"

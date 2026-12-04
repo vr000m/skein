@@ -1,0 +1,5 @@
+{
+  "ref": "refs/heads/main",
+  "workflow": ".github/workflows/ci.yml",
+  "repository": {"full_name": "example/skein", "default_branch": "main"}
+}

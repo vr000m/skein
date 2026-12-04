@@ -27,6 +27,10 @@ set -euo pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 # shellcheck source=tests/parity/push-lib.sh
 . "$ROOT_DIR/tests/parity/push-lib.sh"
+# `just push` runs `git push` after ci-fast, so a skill prompt that tells an
+# agent to run it routes around the decision record. Kept out of the frozen
+# shared PUSH_RE; zero tolerance in every file type under plugins/.
+JUST_PUSH_RE='(^|[^A-Za-z0-9_-])just[[:blank:]]+push([^A-Za-z0-9_-]|$)'
 pass_count=0
 fail_count=0
 SCRATCH="$(mktemp -d)"
@@ -126,6 +130,12 @@ scan_tree() {
 		echo "VIOLATION $file: [non-markdown] $count argv-form push occurrence(s) in a non-Markdown file (zero tolerance)"
 		found=1
 	done < <(cd "$joined" && grep -rIoE --exclude='*.md' "$ARGV_PUSH_RE" plugins | cut -d: -f1 | sort | uniq -c | awk '{print $1, $2}')
+
+	while read -r count file; do
+		[[ -n "$file" ]] || continue
+		echo "VIOLATION $file: [just-push] $count 'just push' occurrence(s) under plugins/ (zero tolerance)"
+		found=1
+	done < <(cd "$joined" && grep -rIoE "$JUST_PUSH_RE" plugins | cut -d: -f1 | sort | uniq -c | awk '{print $1, $2}')
 
 	for entry in "${ALLOWLIST[@]}"; do
 		file="${entry#*|}"
@@ -404,6 +414,31 @@ printf 'spawn("git", ["push", "origin"]);\n' >"$d/$f"
 expect_fail "argv-form push in a plugins/skein-pi/lib file" "$d" "$f" non-markdown
 
 d="$(fresh)"
+f=plugins/skein/skills/review-gauntlet/SKILL.md
+echo 'Then run just push origin main.' >>"$d/$f"
+expect_fail "just push in an unlisted skill file" "$d" "$f" just-push
+
+d="$(fresh)"
+f=plugins/skein/skills/conduct/lib/helper.sh
+mkdir -p "$(dirname "$d/$f")"
+printf '#!/usr/bin/env bash\njust push\n' >"$d/$f"
+expect_fail "just push in a .sh file" "$d" "$f" just-push
+
+d="$(fresh)"
+printf '%s\n' 'Run just pushd or just push-notes, never a pushed tag.' >>"$d/plugins/skein/skills/review-gauntlet/SKILL.md"
+if scan_tree "$d" >/dev/null; then
+	pass "positive control: just pushd and just push-notes are not 'just push'"
+else
+	fail "positive control: 'just pushd' and 'just push-notes' must not count as 'just push'"
+fi
+
+if [[ -z "$(grep -rIE "$JUST_PUSH_RE" "$ROOT_DIR/plugins" || true)" ]]; then
+	pass "the real plugins/ tree has zero 'just push' occurrences"
+else
+	fail "the real plugins/ tree must hold zero 'just push' occurrences"
+fi
+
+d="$(fresh)"
 f=plugins/skein/skills/release/SKILL.md
 echo 'Then run git -c advice.x=false push origin main.' >>"$d/$f"
 expect_fail "git -c option form push in $f" "$d" "$f" pinned-count
@@ -506,10 +541,12 @@ else
 fi
 
 # 5. Registration.
-if sed -n '/^parity-tests:/,/^$/p' "$ROOT_DIR/justfile" | grep -qF 'tests/parity/test-no-ungated-push.sh'; then
-	pass "registered in justfile parity-tests"
+# shellcheck source=scripts/lib/ci-reachable.sh
+. "$ROOT_DIR/scripts/lib/ci-reachable.sh"
+if CI_JUSTFILE="$ROOT_DIR/justfile" ci_recipe_registered tests/parity/test-no-ungated-push.sh; then
+	pass "registered in a recipe reachable from ci"
 else
-	fail "tests/parity/test-no-ungated-push.sh is not registered in justfile parity-tests"
+	fail "tests/parity/test-no-ungated-push.sh is not registered in any recipe reachable from ci"
 fi
 
 echo "---"
