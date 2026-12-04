@@ -1,6 +1,6 @@
 # Task: Release editorial preflight warnings
 
-**Status**: In Review
+**Status**: Shipped (PR #62, v0.11.1)
 **Component**: meta
 **Assigned to**: Codex
 **Priority**: Medium

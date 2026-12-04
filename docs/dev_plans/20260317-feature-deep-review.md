@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | In Progress |
+| **Status** | Shipped (PR #8, skills.md) |
 | **Component** | review-skills |
 | **Priority** | High |
 | **Branch** | `feature/deep-review` |

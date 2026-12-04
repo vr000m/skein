@@ -69,7 +69,7 @@ check "CHANGELOG has the in-your-own-words entry above [0.11.1]" "$rc"
 
 # Dev-plan index row.
 has_line "plan index row (2026-11-14, feature, planning-skills)" "$INDEX" \
-	'^\| 2026-11-14 \| feature \| in-your-own-words \| planning-skills \| — \| feature/in-your-own-words \| \[plan\]\(20261114-feature-in-your-own-words\.md\) \|'
+	'^\| 2026-11-14 \| feature \| in-your-own-words \| planning-skills \| (—|\[#63\]\(https://github\.com/vr000m/skein/pull/63\)) \| feature/in-your-own-words \| \[plan\]\(20261114-feature-in-your-own-words\.md\) \|'
 
 # Architecture doc: counts and catalogue row.
 has_fixed "architecture: first count string" "$ARCH" \
