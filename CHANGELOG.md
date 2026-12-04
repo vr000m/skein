@@ -4,6 +4,8 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-04
+
 ### Added
 - `just push` runs `ci-fast` before `git push` (it does not satisfy the push-cadence gate), rejects forced updates, deletes, mirror and `+`/`:` push config and `GIT_CONFIG_*`/`JUST_*`/bash-startup environment, and guards against maintainer accidents, not a hostile config (limits are in AGENTS.md); `scripts/ci-last-full-run.sh <sha>` finds a green full CI run on a SHA for the release step; `tests/ci` suites pin the group map, tool pins, workflow shape and selection logic.
 - `tests/parity/test-no-ungated-push.sh` pins the `git push` occurrences per file under `plugins/` and fails, naming the file and rule, when a skill prompt gains an ungated push. `test-fanout-no-push.sh`, `test-fanout-branch-guard.sh`, `test-fanout-record-parity.sh`, `test-conduct-repo-probes-parity.sh` and `test-conduct-skip-prose.sh` pin the fan-out and conduct wording and behaviour, and keep the shared record and probe code byte-identical across the Claude and Codex mirrors. All six run under `just parity-tests`. `AGENTS.md` gains a "Commit & push cadence" section.
@@ -38,8 +40,6 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `fan-out` cleanup acts only on the repository it is run from: it refuses a state file whose `repo_root` is not that repository's main checkout, so a state file naming another repository cannot redirect worktree or branch deletion there. `repo_root` is now the main checkout's path.
 - `conduct`: the automatic `just test` default is treated as absent when `JUST_DRY_RUN`, `JUST_NO_DEPS` or `JUST_ALLOW_MISSING` is set to anything but `false`, because `just` would then exit zero without running the suite; the phase hands back unless `--no-tests` is set, and then commits with `Tests: skipped (no test command)`. Plain `just` is never used as a test default, since it runs the default recipe.
 - `conduct`: the Make probe accepts a `Makefile` whose required include is missing when Make's database has an explicit rule with a recipe for that file, because plain `make test` remakes the include first. A missing required include with no such rule still fails the probe; a missing optional include (`-include`) is allowed.
-
-### Fixed
 - Ubuntu 26.04 support (#59): the Codex executable policy trusts `/usr/lib/cargo/bin/coreutils` (where Rust coreutils' `ls`, `ln`, `stat` resolve), pinned by a test that rejects its siblings; `tests/gauntlet/test-gate-timeout.sh` no longer fails on a dangling `/usr/bin` symlink.
 
 ## [0.13.0] - 2026-11-27
@@ -377,7 +377,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/vr000m/skein/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/vr000m/skein/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/vr000m/skein/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/vr000m/skein/compare/v0.11.0...v0.11.1
