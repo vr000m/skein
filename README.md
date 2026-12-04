@@ -114,6 +114,8 @@ just bundle-appliers             # regenerate bundled auto-fix pipeline inside e
 just push [REMOTE] [REFSPEC]     # run ci-fast, then git push with the same arguments; rejects forced updates and deletes (see AGENTS.md)
 ```
 
+The full recipe list, including the CI recipes and tiers, is in AGENTS.md.
+
 ## Layout
 
 ```
