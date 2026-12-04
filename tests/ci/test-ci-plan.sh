@@ -191,7 +191,7 @@ mk_full_run() {
 	jq -n --argjson id "$id" --argjson now "$(date +%s)" --argjson age "$age" --arg sha "$HEAD_SHA" --arg ev "$event" \
 		'[{databaseId:$id,status:"completed",conclusion:"success",createdAt:(($now-$age)|todate),headSha:$sha,event:$ev}]' >"$GHDIR/list.json"
 	{
-		echo '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"}'
+		echo '{"status":"completed","conclusion":"success","jobs":[{"name":"plan","status":"completed","conclusion":"success"}'
 		for leg in $(ci_legs); do
 			printf ',{"name":"group (%s)","status":"completed","conclusion":"success"}\n' "$leg"
 		done
@@ -350,10 +350,10 @@ expect_plan "push with an unknown before sha selects every group" true "$ALL_JSO
 mk_event push.json "$SCRATCH/push-cmd.json" "" "" "$M0" "$CMD_SHA"
 run_plan push "$SCRATCH/push-cmd.json"
 expect_plan "push whose changed path names a workflow command selects every group" true "$ALL_JSON"
-if printf '%s\n' "$OUT" | grep -q '^::error::'; then
-	fail "a changed path name forged a workflow command line in the plan log: $OUT"
+if printf '%s\n' "$OUT" | grep -qF '::'; then
+	fail "a changed path name put workflow command text ('::') in the plan log: $OUT"
 else
-	pass "a changed path name cannot forge a workflow command line in the plan log"
+	pass "a changed path name cannot forge a workflow command anywhere in the plan log"
 fi
 
 # --- schedule ------------------------------------------------------------
@@ -426,6 +426,30 @@ expect_reason "unknown event"
 
 run_plan "" "$SCRATCH/dispatch.json"
 expect_plan "an unset event name selects every group" true "$ALL_JSON"
+
+# --- job outputs that cannot be written -----------------------------------
+
+# Every emit path (run every group, a selection, a draft skip, a covered
+# schedule skip) fails the job when GITHUB_OUTPUT cannot be written: the matrix
+# would otherwise start from a green plan without its inputs.
+mkdir -p "$SCRATCH/gho-dir"
+gho_bad=""
+for row in "merge_group dispatch.json" "workflow_dispatch dispatch.json" "push push-site.json" \
+	"pull_request pr-draft.json" "schedule schedule.json"; do
+	# shellcheck disable=SC2086  # split the row into its words
+	set -- $row
+	reset_gh
+	[[ "$1" != schedule ]] || mk_full_run 5010 86400 push
+	run_plan "$1" "$SCRATCH/$2" GITHUB_OUTPUT="$SCRATCH/gho-dir"
+	if [[ "$RC" -eq 0 || "$OUT" != *"cannot write the job outputs"* ]]; then
+		gho_bad="$gho_bad [$1: rc $RC: $OUT]"
+	fi
+done
+if [[ -z "$gho_bad" ]]; then
+	pass "an unwritable GITHUB_OUTPUT fails the plan on every emit path"
+else
+	fail "unwritable GITHUB_OUTPUT:$gho_bad"
+fi
 
 # --- event file problems --------------------------------------------------
 

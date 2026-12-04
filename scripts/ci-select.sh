@@ -58,10 +58,12 @@ select_all() {
 }
 
 # quote TEXT: TEXT with each control character (newline and CR included) as
-# `?`. A path or ref echoed into the Actions log then cannot start a line of
-# its own, which a workflow command such as `::error::` needs.
+# `?`, so a path or ref echoed into the Actions log cannot start a line of its
+# own, and with `::` as `:?`, `##[` as `#?[` and `%` as `?`: the runner also
+# finds a workflow command (`::error::`, legacy `##[...]`) inside a line, and
+# `%0A`/`%0D`/`%25` are its escapes for command data.
 quote() {
-	printf '%s' "$1" | tr '\001-\037\177' '?'
+	printf '%s' "$1" | tr '\001-\037\177%' '?' | LC_ALL=C sed -e 's/::/:?/g' -e 's/##\[/#?[/g'
 }
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/ci-select.XXXXXX")" || select_all "cannot create a scratch directory"

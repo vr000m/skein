@@ -307,6 +307,7 @@ ci-group $NAME:
     set -euo pipefail
     . scripts/lib/ci-tools.sh
     . scripts/lib/ci-groups.sh
+    ci_refuse_just_env ci-group || exit 2
     if [ -z "$NAME" ]; then
         echo "ci-group: a group name is required" >&2
         exit 2
@@ -334,12 +335,14 @@ ci-select *ARGS:
 
 # Developer convenience: run the groups ci-select.sh picks for the working
 # tree against origin/main (fallback main), minus CI-only `extra` groups. An
-# unresolvable base makes ci-select.sh select every group. Conduct and the
-# release flow run `just ci`, not this.
+# unresolvable base makes ci-select.sh select every group. Conduct runs `just
+# ci`, not this; a release checks for a green full CI run on the release SHA.
 ci-normal:
     #!/usr/bin/env bash
     set -euo pipefail
+    . scripts/lib/ci-tools.sh
     . scripts/lib/ci-groups.sh
+    ci_refuse_just_env ci-normal || exit 2
     base=origin/main
     if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
         base=main
@@ -377,11 +380,14 @@ push *ARGS:
 # CI-only `py313` group: the two gauntlet pytest files plus `pytest-tests` on
 # the extra Python. Not reachable from `ci:`; run it through `just ci-group
 # py313`, which exports UV_PYTHON=$SKEIN_CI_PY_EXTRA. Fails before pytest starts
-# when the interpreter's major.minor is not SKEIN_CI_PY_EXTRA.
+# when the interpreter's major.minor is not SKEIN_CI_PY_EXTRA. The two pytest
+# lines are copies of gauntlet-tests-a's; tests/ci/test-ci-groups.sh fails when
+# they differ.
 pytest-py313-tests:
     #!/usr/bin/env bash
     set -euo pipefail
     . scripts/lib/ci-tools.sh
+    ci_refuse_just_env pytest-py313-tests || exit 2
     version="$(uv run python --version)"
     version="${version#Python }"
     if [ "$(printf '%s\n' "$version" | cut -d. -f1,2)" != "$SKEIN_CI_PY_EXTRA" ]; then

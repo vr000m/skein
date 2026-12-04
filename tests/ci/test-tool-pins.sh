@@ -166,6 +166,18 @@ pin_load_case "a lowercase key" refused "SKEIN_CI_extra=1"
 pin_load_case "an empty value" refused "SKEIN_CI_EXTRA="
 pin_load_case "a comment line" refused "# note"
 pin_load_case "a blank line" refused ""
+# A repeated key: the loaders would export the last copy while env_get (and so
+# the pre-commit parity check below) reads the first, so lint and pre-commit
+# could run different versions. Refused whatever the second value.
+pin_load_case "a repeated key with a different value" refused "SKEIN_CI_RUFF=9.9.9"
+pin_load_case "a repeated key with the same value" refused "SKEIN_CI_PI=$(env_get "$ENVF" SKEIN_CI_PI)"
+n_keys="$(sed -n 's/^\(SKEIN_CI_[A-Z0-9_]*\)=.*/\1/p' "$ENVF" | wc -l | tr -d ' ')"
+n_unique="$(sed -n 's/^\(SKEIN_CI_[A-Z0-9_]*\)=.*/\1/p' "$ENVF" | sort -u | wc -l | tr -d ' ')"
+if [[ "$n_keys" -eq "$n_unique" ]]; then
+	pass "the real ci-tools.env names each key once"
+else
+	fail "ci-tools.env repeats a key ($n_keys keys, $n_unique distinct)"
+fi
 
 # check_classes ENVFILE: every key is in the table exactly once and every
 # table row names a key in the file.
@@ -513,6 +525,22 @@ if [ "$uvline" = "export UV_PYTHON := env(\"UV_PYTHON\", \"$py_pin\")" ]; then
 	pass "the justfile UV_PYTHON line is the env() form and its literal equals SKEIN_CI_PY"
 else
 	fail "justfile UV_PYTHON line is '$uvline'"
+fi
+
+# ruff_target_ok RUFF_TOML PY: ruff.toml's target-version is py<PY without the dot>.
+ruff_target_ok() {
+	[ "$(sed -n 's/^target-version = "\(.*\)"$/\1/p' "$1")" = "py$(printf '%s' "$2" | tr -d .)" ]
+}
+if ruff_target_ok "$ROOT/ruff.toml" "$py_pin"; then
+	pass "ruff.toml target-version follows SKEIN_CI_PY ($py_pin)"
+else
+	fail "ruff.toml target-version is not py${py_pin//./} (SKEIN_CI_PY)"
+fi
+sed 's/^target-version = .*/target-version = "py311"/' "$ROOT/ruff.toml" >"$SCRATCH/ruff-drift.toml"
+if ruff_target_ok "$SCRATCH/ruff-drift.toml" "$py_pin"; then
+	fail "a ruff.toml target-version that differs from SKEIN_CI_PY was accepted"
+else
+	pass "a ruff.toml target-version that differs from SKEIN_CI_PY fails"
 fi
 
 mkdir -p "$SCRATCH/prec"

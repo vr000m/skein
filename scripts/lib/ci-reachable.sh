@@ -89,6 +89,23 @@ def _cmd_head:
             | not);
         .[1:]);
 def _ci_runs: (.[0] as $h | ["echo", "printf", ":", "true", "false", "test", "["] | any(.[]; . == $h)) | not;
+# Input: body lines. Output: the same lines minus here-document bodies (each
+# `<<WORD` or `<<-WORD`, WORD bare, escaped or quoted, on a line, in order,
+# through its closing line; leading tabs dropped for `<<-`). A `<<` that is not one (in
+# quotes, an arithmetic shift) still opens one here: that drops lines, so a
+# call can only go missing (reported), never appear.
+def _strip_heredocs:
+  reduce .[] as $l ({out: [], pend: []};
+    if (.pend | length) > 0 then
+      (if .pend[0].tabs then ($l | sub("^\t+"; "")) else $l end) as $t
+      | if $t == .pend[0].d then .pend |= .[1:] else . end
+    else
+      .out += [$l]
+      | .pend = [$l | match("(?<!<)<<(-?)[ \t]*(?:\u0027([^\u0027]+)\u0027|\"([^\"]+)\"|\\\\?([A-Za-z0-9_.-]+))"; "g")
+                 | {tabs: (.captures[0].string == "-"),
+                    d: ([.captures[1:][] | .string | select(. != null)][0])}]
+    end)
+  | .out;
 '
 
 # One object per recipe: declared deps (in order), `just NAME` commands to
@@ -107,7 +124,9 @@ _CI_MODEL_JQ="$_CI_SHELL_JQ"'
     .value as $v
     | ([$v.body[] | map(select(type == "string")) | join("")]
        | map(select(test("^[ \\t]*($|#)") | not))) as $code
-    | ([$v.body[] | map(if type == "string" then . else "\u0001" end) | join("") | sub("^[ \\t]*[@-]*"; "")]
+    | ([$v.body[] | map(if type == "string" then . else "\u0001" end) | join("")]
+       | _strip_heredocs
+       | map(sub("^[ \\t]*[@-]*"; ""))
        | join("\n") + "\n"
        | shell_commands
        | map(_cmd_head | select(length > 0))) as $cmds

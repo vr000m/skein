@@ -199,14 +199,21 @@ else
 	pass "pytest-py313-tests is outside the coverage rule (not reachable from ci:)"
 fi
 py313_cmds="$(ci_model | jq -r '.["pytest-py313-tests"].code[]' | grep -E '^(uv run --with pytest|just pytest-tests)' || true)"
-expected_py313="uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
-uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
+# The pytest lines are derived from gauntlet-tests-a, not a third copy: a new
+# gauntlet pytest file there that the 3.13 leg lacks fails this check.
+gauntlet_a_pytest="$(ci_model | jq -r '.["gauntlet-tests-a"].code[]' | grep -E '^uv run --with pytest' || true)"
+expected_py313="$gauntlet_a_pytest
 just pytest-tests"
 # shellcheck disable=SC2016  # the recipe text keeps `$SKEIN_CI_PY_EXTRA` literal
 if [[ "$py313_cmds" == "$expected_py313" ]] && ci_model | jq -e '.["pytest-py313-tests"].code[] | select(test("SKEIN_CI_PY_EXTRA"))' >/dev/null; then
-	pass "py313 holds exactly its three pinned commands and the interpreter assertion"
+	pass "py313 holds gauntlet-tests-a's pytest lines, just pytest-tests and the interpreter assertion"
 else
-	fail "pytest-py313-tests commands changed: $py313_cmds"
+	fail "pytest-py313-tests commands differ from gauntlet-tests-a's pytest lines plus just pytest-tests: $py313_cmds"
+fi
+if [[ "$(printf '%s\n' "$gauntlet_a_pytest" | grep -c .)" -ge 2 ]]; then
+	pass "gauntlet-tests-a holds the pytest lines the py313 check derives from"
+else
+	fail "gauntlet-tests-a has fewer than two pytest lines: $gauntlet_a_pytest"
 fi
 
 # --- 2. coverage check on scratch justfiles ------------------------------
@@ -440,6 +447,57 @@ else
 	fail "registration forms:$regf_bad"
 fi
 
+# Here-document bodies are text, not commands: `just NAME` and a test path in
+# a body (every delimiter form) are neither a call nor a registration, and the
+# commands after the closing line still count. A here-string is not one.
+hd_jf="$SCRATCH/heredoc.justfile"
+{
+	echo 'ci: hd'
+	echo 'hd:'
+	echo '    #!/usr/bin/env bash'
+	echo '    cat <<EOF'
+	echo '    just ghost1'
+	echo '    bash tests/h/plain.sh'
+	echo '    EOF'
+	printf '    cat <<-%s\n' "'END'"
+	printf '    \tjust ghost2\n'
+	printf '    \tbash tests/h/dash.sh\n'
+	printf '    \tEND\n'
+	echo '    cat <<"Q" <<R > out.txt'
+	echo '    bash tests/h/dq.sh'
+	echo '    Q'
+	echo '    just ghost3'
+	echo '    R'
+	echo '    cat <<\B'
+	echo '    just ghost5'
+	echo '    B'
+	echo '    just real'
+	echo '    bash tests/h/after.sh'
+	echo '    cat <<<"x"; just ghost4'
+	for n in real ghost1 ghost2 ghost3 ghost4 ghost5; do printf '%s:\n    echo %s\n' "$n" "$n"; done
+} >"$hd_jf"
+hd_reach="$(CI_JUSTFILE="$hd_jf" ci_reachable_from_ci 2>&1 || true)"
+hd_bad=""
+for n in ghost1 ghost2 ghost3 ghost5; do
+	if grep -qx "$n" <<<"$hd_reach"; then hd_bad="$hd_bad [$n reachable]"; fi
+done
+for n in real ghost4; do
+	grep -qx "$n" <<<"$hd_reach" || hd_bad="$hd_bad [$n not reachable]"
+done
+for path in tests/h/plain.sh tests/h/dash.sh tests/h/dq.sh; do
+	rc=0
+	CI_JUSTFILE="$hd_jf" ci_recipe_registered "$path" 2>/dev/null || rc=$?
+	[[ "$rc" -eq 1 ]] || hd_bad="$hd_bad [$path rc $rc, want 1]"
+done
+rc=0
+CI_JUSTFILE="$hd_jf" ci_recipe_registered tests/h/after.sh 2>/dev/null || rc=$?
+[[ "$rc" -eq 0 ]] || hd_bad="$hd_bad [tests/h/after.sh rc $rc, want 0]"
+if [[ -z "$hd_bad" ]]; then
+	pass "here-document bodies are neither calls nor registrations; commands after them still count"
+else
+	fail "here-documents:$hd_bad (reachable: $(tr '\n' ' ' <<<"$hd_reach"))"
+fi
+
 out=""
 rc=0
 (cd "$ROOT" && python3 - <<'PY') || rc=$?
@@ -499,6 +557,7 @@ q x="d":
 GROUP_DIR="$SCRATCH/group"
 mk_tree "$GROUP_DIR"
 {
+	grep '^set dotenv-load' "$ROOT/justfile"
 	grep '^export UV_PYTHON' "$ROOT/justfile"
 	echo
 	just --justfile "$ROOT/justfile" --show ci-group
@@ -623,6 +682,40 @@ if [[ "$rc" -eq 0 ]]; then
 	pass "pytest-py313-tests accepts Python 3.13.1"
 else
 	fail "pytest-py313-tests rejected 3.13.1: $out"
+fi
+
+# A JUST_* variable from .env (dotenv-load exports it to the recipe) would make
+# every nested `just` a no-op that exits 0; the recipes that nest refuse it
+# before running anything. Each row: a .env line and the recipe it is run with.
+dotenv_bad=""
+for row in "JUST_DRY_RUN=true|ci-group g3" "JUST_NO_DEPS=true|ci-group g3" "JUST_UNSTABLE=1|ci-group g3" \
+	"JUST_DRY_RUN=true|pytest-py313-tests"; do
+	printf '%s\n' "${row%%|*}" >"$GROUP_DIR/.env"
+	# shellcheck disable=SC2086  # the recipe and its argument are two words
+	run_capture out rc group_run "$log" env STUB_PY=3.13.1 just ${row#*|}
+	if [[ "$rc" -eq 0 || "$out" != *"${row%%=*}"* || -n "$(sed '/^uv UV_PYTHON=[^ ]* run python --version$/d' "$log")" ]]; then
+		dotenv_bad="$dotenv_bad [$row: rc $rc log $(tr '\n' ' ' <"$log") out $out]"
+	fi
+done
+rm -f "$GROUP_DIR/.env"
+if [[ -z "$dotenv_bad" ]]; then
+	pass "ci-group and pytest-py313-tests refuse a JUST_* variable from .env before running a recipe"
+else
+	fail "JUST_* refusal:$dotenv_bad"
+fi
+run_capture out rc group_run "$log" just ci-group g3
+if [[ "$rc" -eq 0 && "$(sed 1d "$log")" == "r1
+r2
+r3" ]]; then
+	pass "with the .env removed the group runs again"
+else
+	fail "ci-group g3 after removing .env: rc=$rc log=$(cat "$log")"
+fi
+# ci-normal sources the same helper; its recipe text must call it.
+if just --justfile "$ROOT/justfile" --show ci-normal | grep -q 'ci_refuse_just_env ci-normal || exit 2'; then
+	pass "ci-normal refuses JUST_* variables through ci_refuse_just_env"
+else
+	fail "ci-normal does not call ci_refuse_just_env"
 fi
 
 # --- 5. ci-tests lists every suite ---------------------------------------

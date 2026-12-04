@@ -2,7 +2,8 @@
 # test-last-full-run.sh — scripts/ci-last-full-run.sh: full-run identity (the
 # leg set on one SHA), the 6-day age rule with an injectable clock, run-list
 # filtering and the exit-code contract. Offline: `gh` is a stub on PATH that
-# serves canned `gh run list` and `gh run view --json jobs` JSON.
+# serves canned `gh run list` and `gh run view --json status,conclusion,jobs`
+# JSON.
 #
 # Run it as `/bin/bash tests/ci/test-last-full-run.sh` (bash 3.2 on macOS); the
 # script under test is called as "$BASH" <script>.
@@ -100,13 +101,15 @@ add_run() {
 	mv "$GHDIR/list.tmp" "$GHDIR/list.json"
 }
 
-# add_view ID [LEG=CONCLUSION ...]: the jobs `gh run view ID --json jobs`
-# prints; plan and ci-complete jobs are always present.
+# add_view ID [LEG=CONCLUSION ...]: what `gh run view ID --json
+# status,conclusion,jobs` prints for a completed, successful latest attempt;
+# plan and ci-complete jobs are always present. set_latest changes the
+# attempt's status and conclusion.
 add_view() {
 	local id="$1" spec leg concl
 	shift
 	{
-		echo '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"}'
+		echo '{"status":"completed","conclusion":"success","jobs":[{"name":"plan","status":"completed","conclusion":"success"}'
 		for spec in "$@"; do
 			leg="${spec%%=*}"
 			concl="${spec#*=}"
@@ -114,6 +117,21 @@ add_view() {
 		done
 		echo ',{"name":"ci-complete","status":"completed","conclusion":"success"}]}'
 	} >"$GHDIR/view-$id.json"
+}
+
+# set_latest ID STATUS CONCLUSION: the latest attempt's run-level fields.
+set_latest() {
+	jq --arg st "$2" --arg co "$3" '.status = $st | .conclusion = $co' "$GHDIR/view-$1.json" >"$GHDIR/view.tmp"
+	mv "$GHDIR/view.tmp" "$GHDIR/view-$1.json"
+}
+
+# with_latest_from_list VIEW_IN VIEW_OUT ID: a captured `--json jobs` view plus
+# the run-level status and conclusion the stub's run list gives ID. The
+# captures predate the lookup reading those two fields from `gh run view`.
+with_latest_from_list() {
+	jq --slurpfile l "$GHDIR/list.json" --argjson id "$3" \
+		'($l[0][] | select(.databaseId == $id)) as $r | . + {status: $r.status, conclusion: $r.conclusion}' \
+		"$1" >"$2"
 }
 
 GREEN=(core=success parity=success py313=success)
@@ -318,6 +336,40 @@ check "a re-run attempt whose jobs still show a failed leg does not qualify" 1
 add_view 124 "${GREEN[@]}"
 lfr -- "$SHA"
 check "a re-run attempt whose jobs now all succeed qualifies" 0 124
+
+# The run list is read before the jobs. A re-run between the two reads shows
+# only in `gh run view`: the listed success belongs to an earlier attempt, and
+# the latest attempt's status and conclusion decide. Every cell of the
+# run-level state space but completed/success disqualifies, legs green or not.
+if grep -q "run view 124 --json status,conclusion,jobs" "$STUB_LOG"; then
+	pass "gh run view asks for the latest attempt's status and conclusion with the jobs"
+else
+	fail "gh run view arguments differ from the contract: $(cat "$STUB_LOG")"
+fi
+for cell in "completed failure" "completed cancelled" "completed timed_out" "in_progress -" "queued -" "completed -"; do
+	# shellcheck disable=SC2086  # split the row into its words
+	set -- $cell
+	reset
+	add_run 125 push completed success "$DAY"
+	add_view 125 "${GREEN[@]}"
+	set_latest 125 "$1" "${2#-}"
+	lfr -- "$SHA"
+	check "a listed success whose latest attempt is $1/${2#-} does not qualify, all legs green" 1
+done
+reset
+add_run 126 push completed success "$DAY"
+add_view 126 "${GREEN[@]}"
+set_latest 126 completed failure
+green_run 127 push "$((2 * DAY))"
+lfr -- "$SHA"
+check "a newer run whose latest attempt failed is skipped for an older green one" 0 127
+reset
+add_run 128 push completed success "$DAY"
+add_view 128 "${GREEN[@]}"
+jq 'del(.status, .conclusion)' "$GHDIR/view-128.json" >"$GHDIR/view.tmp"
+mv "$GHDIR/view.tmp" "$GHDIR/view-128.json"
+lfr -- "$SHA"
+check "a run view without status and conclusion does not qualify" 1
 
 # --- the current run ------------------------------------------------------
 
@@ -525,6 +577,28 @@ else
 	fail "a TERM-ignoring gh was not bounded: ${elapsed}s"
 fi
 
+# A gh that handles TERM and exits 0 with a valid empty list after the bound:
+# the timeout, not gh's exit status, decides.
+POLITE="$SCRATCH/polite"
+mkdir -p "$POLITE"
+cat >"$POLITE/gh" <<'POLITEEOF'
+#!/bin/sh
+echo "$*" >>"$STUB_LOG"
+trap 'echo "[]"; exit 0' TERM
+sleep 30 &
+wait
+POLITEEOF
+chmod +x "$POLITE/gh"
+reset
+green_run 183
+set +e
+OUT="$(env "SKEIN_TEST_NOW=$NOW" "SKEIN_TEST_HEAD=$SHA" "SKEIN_TEST_LEGS_FILE=$LEGS_FILE" CI_GH_TIMEOUT_SECONDS=1 PATH="$POLITE:$PATH" \
+	"$BASH" "$SCRIPT" "$SHA" 2>"$SCRATCH/err")"
+RC=$?
+set -e
+ERR="$(cat "$SCRATCH/err")"
+check "a gh that exits 0 on the watchdog's TERM still counts as timed out (exit 3)" 3
+
 # A gh that answers at once leaves no watchdog sleep behind (the trap is in
 # before the sleep starts). The race it closes is narrow, so this guards the
 # common path; 4177 is a bound no other test uses, to find its sleep by name.
@@ -595,6 +669,25 @@ add_view 193 core=success parity=success
 map_lfr
 check "a map missing from HEAD (present only in the working tree) exits 3" 3
 
+# A replacement ref must not change the committed map either: the blob of the
+# two-leg map replaced by a one-leg one, and a run with only core.
+rm -f "$MAPREPO/scripts/lib/ci-groups.sh"
+git -C "$MAPREPO" checkout -q HEAD~1
+MAP_SHA="$(git -C "$MAPREPO" rev-parse HEAD)"
+map_blob="$(git -C "$MAPREPO" rev-parse "HEAD:scripts/lib/ci-groups.sh")"
+one_blob="$(printf 'ci_legs() {\n\tprintf "%%s\\n" core\n}\n' | git -C "$MAPREPO" hash-object -w --stdin)"
+git -C "$MAPREPO" replace "$map_blob" "$one_blob"
+if git -C "$MAPREPO" show "HEAD:scripts/lib/ci-groups.sh" | grep -q parity; then
+	fail "the replacement ref fixture did not take effect"
+else
+	reset
+	add_run 195 push completed success "$DAY" "$MAP_SHA"
+	add_view 195 core=success
+	map_lfr
+	check "a replacement ref that drops a leg from the committed map does not let a run without that leg qualify" 1
+fi
+git -C "$MAPREPO" replace -d "$map_blob" >/dev/null
+
 # HEAD is resolved once: a checkout that moves HEAD right after that read (a
 # PATH git that detaches to another commit after its first rev-parse) must not
 # change the map the legs come from. The checked SHA's map needs core and
@@ -656,7 +749,8 @@ REAL_EPOCH="$(jq -n --arg t "$REAL_AT" '$t | fromdateiso8601')"
 reset
 cp "$REAL/list.json" "$GHDIR/list.json"
 jq '.jobs |= map(.name |= (if . == "ci" then "group (core)" elif . == "pytest (python 3.13)" then "group (py313)" else . end))' \
-	"$REAL/view-$REAL_ID.json" >"$GHDIR/view-$REAL_ID.json"
+	"$REAL/view-$REAL_ID.json" >"$SCRATCH/real-view.json"
+with_latest_from_list "$SCRATCH/real-view.json" "$GHDIR/view-$REAL_ID.json" "$REAL_ID"
 # The leg list frozen with the run (mapped names); a later group change leaves
 # the case green.
 REAL_LEGS="$REAL/legs.txt"
@@ -664,7 +758,7 @@ lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 3600))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_T
 check "the real captured run list and jobs parse: createdAt age, event, conclusion and job fields" 0 "$REAL_ID"
 lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 6 * DAY))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$REAL_LEGS" -- "$REAL_SHA"
 check "the real run's createdAt is exactly 6 days old at the boundary: no longer qualifies" 1
-cp "$REAL/view-$REAL_ID.json" "$GHDIR/view-$REAL_ID.json"
+with_latest_from_list "$REAL/view-$REAL_ID.json" "$GHDIR/view-$REAL_ID.json" "$REAL_ID"
 lfr "SKEIN_TEST_NOW=$((REAL_EPOCH + 3600))" "SKEIN_TEST_HEAD=$REAL_SHA" "SKEIN_TEST_LEGS_FILE=$REAL_LEGS" -- "$REAL_SHA"
 check "the real run's own job names are not group legs: it does not qualify" 1
 
@@ -674,15 +768,19 @@ check "the real run's own job names are not group legs: it does not qualify" 1
 # run, so a later group change leaves these cases green.
 
 # real_case DIR [JQ_FILTER_FOR_LIST]: load the directory's run list (optionally
-# edited) and every captured job list into the stub, and run the lookup at
-# createdAt + 1 hour on the head SHA of the first listed run.
+# edited) and every captured job list (with the run-level fields of the loaded
+# list) into the stub, and run the lookup at createdAt + 1 hour on the head SHA
+# of the first listed run.
 real_case() {
-	local dir="$RUNS/$1" filter="${2:-.}" f at sha epoch
+	local dir="$RUNS/$1" filter="${2:-.}" f id at sha epoch
 	shift
 	if [[ "$#" -gt 0 ]]; then shift; fi
 	reset
 	jq "$filter" "$dir/list.json" >"$GHDIR/list.json"
-	for f in "$dir"/view-*.json; do cp "$f" "$GHDIR/$(basename "$f")"; done
+	for f in "$dir"/view-*.json; do
+		id="$(basename "$f" .json)"
+		with_latest_from_list "$f" "$GHDIR/$(basename "$f")" "${id#view-}"
+	done
 	at="$(jq -r '.[0].createdAt' "$dir/list.json")"
 	sha="$(jq -r '.[0].headSha' "$dir/list.json")"
 	epoch="$(jq -n --arg t "$at" '$t | fromdateiso8601')"

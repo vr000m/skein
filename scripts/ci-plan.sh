@@ -5,8 +5,9 @@
 # Plan mode reads GITHUB_EVENT_NAME, GITHUB_SHA and the JSON at
 # GITHUB_EVENT_PATH, and writes `should_run` and `legs` (one-line JSON,
 # {"group":[...]}, never empty) to $GITHUB_OUTPUT (stdout when unset). Every
-# failure to decide selects every group and never fails the job. Reasons and
-# the tool versions are printed on stdout.
+# failure to decide selects every group and never fails the job; a failure to
+# write $GITHUB_OUTPUT does (exit 1), since the matrix would start without its
+# inputs. Reasons and the tool versions are printed on stdout.
 #   pull_request     draft => should_run=false; else ci-select.sh over the first
 #                    parent of GITHUB_SHA (GitHub's merge commit, which the group
 #                    jobs check out) to GITHUB_SHA, once its second parent is the
@@ -106,10 +107,10 @@ all_legs_json() {
 emit_outputs() {
 	local should="$1" legs="$2"
 	if [ -n "${GITHUB_OUTPUT:-}" ]; then
-		{
-			printf 'should_run=%s\n' "$should"
-			printf 'legs=%s\n' "$legs"
-		} >>"$GITHUB_OUTPUT"
+		if ! printf 'should_run=%s\nlegs=%s\n' "$should" "$legs" >>"$GITHUB_OUTPUT"; then
+			echo "ci-plan: cannot write the job outputs to GITHUB_OUTPUT '$GITHUB_OUTPUT'" >&2
+			exit 1
+		fi
 	else
 		printf 'should_run=%s\nlegs=%s\n' "$should" "$legs"
 	fi

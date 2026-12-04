@@ -4,8 +4,8 @@
 # here, not through just's dotenv settings, because those would stop `.env`
 # loading (`set dotenv-load` reads one file or the other).
 #
-# Every line must be `SKEIN_CI_<KEY>=<value>` (value of [A-Za-z0-9._-]) or the
-# load fails and nothing is exported: the file reaches every recipe's
+# Every line must be `SKEIN_CI_<KEY>=<value>` (value of [A-Za-z0-9._-]), each
+# key once, or the load fails and nothing is exported: the file reaches every recipe's
 # environment and the workflow's $GITHUB_ENV, so a line such as
 # JUST_DRY_RUN=true would turn each nested `just` into a no-op that exits 0.
 #
@@ -16,7 +16,7 @@
 # ci_tools_env_lines FILE: FILE's lines on stdout when every one is a pin line;
 # otherwise nothing on stdout, the first bad line on stderr, and status 1.
 ci_tools_env_lines() {
-	local file="$1" line out="" n=0 nl='
+	local file="$1" line out="" n=0 seen=" " nl='
 '
 	[ -f "$file" ] || {
 		echo "ci-tools: $file not found" >&2
@@ -43,6 +43,15 @@ ci_tools_env_lines() {
 			return 1
 			;;
 		esac
+		# A repeated key would be exported last-wins while the pin tests read
+		# the first copy, so lint and the pre-commit parity check could diverge.
+		case "$seen" in
+		*" ${line%%=*} "*)
+			echo "ci-tools: $file line $n repeats key ${line%%=*}: '$line'" >&2
+			return 1
+			;;
+		esac
+		seen="$seen${line%%=*} "
 		out="$out$line$nl"
 	done <"$file"
 	[ -n "$out" ] || {
@@ -64,6 +73,18 @@ done <<EOF
 $_ci_tools_lines
 EOF
 unset _ci_tools_root _ci_tools_lines _ci_tools_line
+
+# ci_refuse_just_env WHO: status 1, naming them, when any JUST_* variable is in
+# the environment. A recipe that runs nested `just` calls checks first: `set
+# dotenv-load` exports .env into recipe environments, and a JUST_DRY_RUN or
+# JUST_NO_DEPS there turns every nested `just` into a no-op that exits 0.
+ci_refuse_just_env() {
+	local names
+	names="$(compgen -e | grep '^JUST_' || true)"
+	[ -n "$names" ] || return 0
+	echo "$1: JUST_* variables in the environment would make the nested just calls no-ops that exit 0; unset them (or remove them from .env): $(printf '%s' "$names" | tr '\n' ' ')" >&2
+	return 1
+}
 
 # ci_pinned_tool PKG VERSION KEY TOOL [ARGS...]: run TOOL from the pinned PyPI
 # package through `uv tool run`, so the host needs no copy and cannot differ

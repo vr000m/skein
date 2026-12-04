@@ -296,10 +296,48 @@ run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base 
 check "a path holding a workflow command selects everything" all
 if printf '%s\n' "$ERR" | grep -q '^::'; then
 	fail "a path name started a stderr line with '::': [$ERR]"
-elif printf '%s\n' "$ERR" | grep -qF 'docs/x?::error::forged'; then
-	pass "the path is echoed on one line, its newline shown as '?'"
+elif printf '%s\n' "$ERR" | grep -qF 'docs/x?:?error:?forged'; then
+	pass "the path is echoed on one line, its newline shown as '?' and each '::' as ':?'"
 else
 	fail "the path's reason is missing or not neutralised: [$ERR]"
+fi
+
+# The runner also finds a workflow command inside a line (`::name::`, the
+# legacy `##[name]`), and `%0A`/`%0D`/`%25` are its escapes for command data:
+# no `::`, `##[` or `%` from a path may reach stderr, whatever the form.
+# Each row: a path under docs/ (so it selects everything and is echoed).
+INJECT_ROWS=$'docs/a::set-output name=x::y
+docs/b::add-mask::secret
+docs/c ::error file=x::forged
+docs/d##[error]forged
+docs/e##[set-output name=x;]y
+docs/f%0A::warning::y
+docs/g%25%0D%3A
+docs/h:::::i'
+inject_bad=""
+while IFS= read -r inject; do
+	reset_repo "$R"
+	printf 'x\n' >"$R/$inject"
+	git -C "$R" add -A
+	git -C "$R" commit -q -m inject
+	run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+	if [[ "$ERR" == *"::"* || "$ERR" == *"##["* || "$ERR" == *"%"* || "$ERR" != *"docs/"* ]]; then
+		inject_bad="$inject_bad [$inject => $ERR]"
+	fi
+done <<<"$INJECT_ROWS"
+reset_repo "$R"
+cr_name=$'docs/j\r::error::forged'
+printf 'x\n' >"$R/$cr_name"
+git -C "$R" add -A
+git -C "$R" commit -q -m cr-name
+run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
+if [[ "$ERR" == *"::"* || "$ERR" == *$'\r'* ]]; then
+	inject_bad="$inject_bad [CR row => $ERR]"
+fi
+if [[ -z "$inject_bad" ]]; then
+	pass "no path puts '::', '##[', '%' or a CR into the stderr reason"
+else
+	fail "workflow command text reached stderr:$inject_bad"
 fi
 
 # --- recorded reasons ---------------------------------------------------
