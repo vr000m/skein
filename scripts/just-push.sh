@@ -29,8 +29,18 @@
 #               (injected config) and GIT_EXEC_PATH (a replaced git-push)
 # The push recipe starts this script with BASH_ENV, ENV, SHELLOPTS and
 # BASHOPTS removed (bash reads them before any line here runs); git and just
-# are called through `command`. Not covered: a modified justfile or script, or
-# a dynamic-loader environment (LD_PRELOAD, DYLD_*); those run arbitrary code.
+# are called through `command`.
+#
+# Threat model: the checks guard against accidents by the maintainer, not
+# against a hostile git config, checkout or PR author (a PR author already
+# controls ci.yml and the justfile in their own PR, and plain `git push` and
+# `--no-verify` stay available). Known limits: a modified justfile or script,
+# a dynamic-loader environment (LD_PRELOAD, DYLD_*), forced-update settings in
+# a legacy $GIT_DIR/remotes/<name> file reached through a symlink (the config
+# check reads regular files only), push.recurseSubmodules (a nested submodule
+# push uses the submodule's own config and is seen by neither check), and git
+# config that runs commands (core.sshCommand, credential.helper,
+# core.hooksPath).
 # Exit 1: ci-fast failed. Otherwise the exit status of `git push`.
 # bash 3.2 compatible.
 

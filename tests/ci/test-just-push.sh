@@ -715,7 +715,10 @@ else
 	pass ".pre-commit-config.yaml has no pre-push stage"
 fi
 
-hook_hits="$(grep -rnE 'core\.hooksPath|--hook-type[ =]+pre-push|hooks/pre-push|install-hooks|pre-commit install' justfile scripts 2>/dev/null || true)"
+# Comment lines are skipped: just-push.sh names core.hooksPath among its known
+# limits, and a comment configures nothing.
+hook_hits="$(grep -rnE 'core\.hooksPath|--hook-type[ =]+pre-push|hooks/pre-push|install-hooks|pre-commit install' justfile scripts 2>/dev/null |
+	grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
 if [[ -z "$hook_hits" ]]; then
 	pass "no recipe or script installs a hook (core.hooksPath, --hook-type pre-push, hooks/pre-push)"
 else

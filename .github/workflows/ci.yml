@@ -4,7 +4,8 @@ run-name: ci ${{ github.event.pull_request.head.sha || github.sha }} (${{ github
 
 # Local `just ci` is the gate; push when a round is done, not per commit.
 # `plan` selects the groups for the change (every group on workflow_dispatch and
-# the weekly schedule), `group` runs one `just ci-group <name>` leg per group and
+# the weekly schedule, which skips when a full run already covers the SHA),
+# `group` runs one `just ci-group <name>` leg per group and
 # `ci-complete` is the single required status. Draft PRs skip the jobs; mark the
 # PR ready (or run this workflow by hand) to test on GitHub.
 on:
