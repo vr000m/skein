@@ -1,6 +1,6 @@
 # Task: CI restructure — parallel jobs, normal vs full tier, pinned tools
 
-**Status**: Not Started
+**Status**: Shipped (PR #72, v0.14.0)
 **Component**: meta
 **Assigned to**: Claude
 **Priority**: High

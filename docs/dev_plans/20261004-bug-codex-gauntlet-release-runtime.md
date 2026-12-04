@@ -1,6 +1,6 @@
 # Codex gauntlet and release runtime correction
 
-**Status**: In Review
+**Status**: Shipped (PR #54, v0.9.2)
 **Component**: meta
 **Priority**: High
 **Branch**: fix/codex-runtime-release-0.9.2

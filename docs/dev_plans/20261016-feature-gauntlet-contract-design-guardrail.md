@@ -1,6 +1,6 @@
 # Task: review-gauntlet ripple-effect handling (contract guardrail, design deltas)
 
-**Status**: In Progress
+**Status**: Shipped (PR #57, v0.10.1)
 **Component**: review-skills
 **Assigned to**: Claude (Claude mirror, shared files); Codex (Codex mirror, via `codex:rescue`)
 **Priority**: Medium

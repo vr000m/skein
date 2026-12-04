@@ -1,6 +1,6 @@
 # Task: Refresh AI-writing-signs guidance in the content skills
 
-**Status**: In Progress
+**Status**: Shipped (PR #60, v0.11.0)
 **Component**: content-skills
 **Assigned to**: Claude (Claude mirror, shared files, tests); Codex (Codex mirror, via `codex:rescue`)
 **Priority**: Medium
