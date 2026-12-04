@@ -344,7 +344,19 @@ CALL|t23|a || b; just t23
 CALL|t24|a || { b; }; just t24
 CALL|t25|a || (b); just t25
 CALL|t26|{ a || b; just t26; }
-CALL|t27|x="$(a | { b || true; } | c)"; just t27'
+CALL|t27|x="$(a | { b || true; } | c)"; just t27
+TEXT|x20|true || echo "$(just x20)"
+TEXT|x21|true || echo `just x21`
+TEXT|x22|true || diff <(just x22) /dev/null
+TEXT|x23|true || echo "$(echo "$(just x23)")"
+TEXT|x24|a || b | just x24
+TEXT|x25|a || b |'"&"' just x25
+TEXT|x26|false && b | just x26
+TEXT|x27|a || b | c | just x27
+CALL|t28|a || b | c; just t28
+CALL|t29|true || x; echo "$(just t29)"
+CALL|t30|a || b & just t30
+CALL|t31|echo "$(a || b)" "$(just t31)"'
 forms_jf="$SCRATCH/forms.justfile"
 {
 	echo 'ci: caller'
@@ -441,7 +453,10 @@ TEXT|tests/r/b08.sh|[ -f tests/r/b08.sh ]
 TEXT|tests/r/b09.sh|bash "tests/r/b09.sh x"
 TEXT|tests/r/b10.sh|echo "$(date) tests/r/b10.sh"
 TEXT|tests/r/b11.sh|true || bash tests/r/b11.sh
-TEXT|tests/r/b12.sh|false && bash tests/r/b12.sh'
+TEXT|tests/r/b12.sh|false && bash tests/r/b12.sh
+TEXT|tests/r/b13.sh|true || echo "$(bash tests/r/b13.sh)"
+TEXT|tests/r/b14.sh|a || b | bash tests/r/b14.sh
+REG|tests/r/a12.sh|true || x; echo "$(bash tests/r/a12.sh)"'
 regf_jf="$SCRATCH/reg-forms.justfile"
 {
 	echo 'ci: regs'
@@ -602,7 +617,12 @@ gfail|0|r1 bad r3
 gout|0|outer
 gx|1|outer
 py313|1|pytest-py313-tests
+gempty|0|
+gmiss|0|r1
 EOF
+# gmiss stays a leg but loses its recipe entry, so ci_group_recipes fails for it.
+sed -i.bak '/^	gmiss) /d' "$GROUP_DIR/scripts/lib/ci-groups.sh"
+rm -f "$GROUP_DIR/scripts/lib/ci-groups.sh.bak"
 STUB_BIN="$SCRATCH/stub-bin"
 mkdir -p "$STUB_BIN"
 cat >"$STUB_BIN/uv" <<'EOF'
@@ -652,6 +672,14 @@ if [[ "$rc" -ne 0 && "$out" == *"unknown group 'nope'"* ]]; then
 else
 	fail "ci-group nope: rc=$rc out=$out"
 fi
+for g in gempty gmiss; do
+	run_capture out rc group_run "$log" just ci-group "$g"
+	if [[ "$rc" -eq 2 && "$out" == *"group '$g' has no recipes"* && ! -s "$log" ]]; then
+		pass "ci-group fails closed, before running anything, on known group $g with no recipes"
+	else
+		fail "ci-group $g: rc=$rc log=$(cat "$log") out=$out"
+	fi
+done
 run_capture out rc group_run "$log" just ci-group ''
 if [[ "$rc" -ne 0 && "$out" == *"group name is required"* ]]; then
 	pass "ci-group fails on an empty name"

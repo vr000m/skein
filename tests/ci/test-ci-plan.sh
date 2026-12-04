@@ -457,17 +457,34 @@ cp "$EVENTS/malformed.json" "$SCRATCH/malformed.json"
 run_plan pull_request "$SCRATCH/malformed.json"
 expect_plan "pull_request with a malformed event file selects every group" true "$ALL_JSON"
 expect_reason "malformed event file"
-# A two-value stream (ready then draft) is malformed too, and a draft flag that
-# is not the boolean true is not a draft: the plan never skips a payload the
-# verdict would reject.
+# A two-value stream (ready then draft) is malformed too.
 cat "$EVENTS/pull_request.json" "$SCRATCH/pr-draft.json" >"$SCRATCH/pr-stream.json"
 run_plan pull_request "$SCRATCH/pr-stream.json"
 expect_plan "pull_request with a two-value event stream selects every group" true "$ALL_JSON"
-for dv in '"true"' 1 '"yes"'; do
-	jq -c --argjson v "$dv" '.pull_request.draft = $v' "$SCRATCH/pr-draft.json" >"$SCRATCH/pr-draftval.json"
-	run_plan pull_request "$SCRATCH/pr-draftval.json"
-	expect_plan "pull_request with draft=$dv is not skipped" true "$ALL_JSON"
+# The draft flag's whole state space, on a site-only merge with valid refs, so
+# only the flag decides: true skips, false narrows to the site group, and any
+# other value (or none) selects every group instead of narrowing.
+for dv in true false DEL null '"true"' '"false"' 1 0 '"yes"' '{}' '[]'; do
+	if [[ "$dv" = DEL ]]; then
+		jq -c 'del(.pull_request.draft)' "$SCRATCH/pr-site.json" >"$SCRATCH/pr-draftval.json"
+	else
+		jq -c --argjson v "$dv" '.pull_request.draft = $v' "$SCRATCH/pr-site.json" >"$SCRATCH/pr-draftval.json"
+	fi
+	run_plan pull_request "$SCRATCH/pr-draftval.json" GITHUB_SHA="$MS"
+	case "$dv" in
+	true) expect_plan "pull_request with draft=true skips" false "$ALL_JSON" ;;
+	false) expect_plan "pull_request with draft=false narrows to the site group" true "$SITE_JSON" ;;
+	*)
+		expect_plan "pull_request with draft=$dv selects every group" true "$ALL_JSON"
+		if [[ "$OUT" != *"draft flag is missing or not a boolean"* ]]; then
+			fail "pull_request with draft=$dv: wrong reason: $OUT"
+		fi
+		;;
+	esac
 done
+jq -c '.pull_request = "x"' "$SCRATCH/pr-site.json" >"$SCRATCH/pr-draftval.json"
+run_plan pull_request "$SCRATCH/pr-draftval.json" GITHUB_SHA="$MS"
+expect_plan "pull_request whose PR value is not an object selects every group" true "$ALL_JSON"
 
 run_plan pull_request "$SCRATCH/does-not-exist.json"
 expect_plan "pull_request with a missing event file selects every group" true "$ALL_JSON"

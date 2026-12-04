@@ -34,13 +34,17 @@ _CI_REACH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # unquoted `$` (dl). shell_commands turns a script text into its simple
 # commands; _cmd_head drops leading assignments and keywords. The alternative of
 # a `||` (and what follows `false &&`) runs only when the left side fails, so it
-# is dropped, through the end of a `{ }` or `( )` list it opens (bd: brace
-# depth, pc: previous operator character, last: the previous command, drop: the
-# depths to return to). Other conditional reachability (`if false`, a branch of
-# `case`) is still credited.
+# is dropped, through the end of a `{ }` or `( )` list it opens and across a
+# pipeline it starts, `|` or bash 4's pipe-ampersand (bd: brace depth, pc:
+# previous operator character, last: the previous command, drop: the depths to
+# return to). A nested frame opened inside a dropped command inherits the drop
+# (inh), since bash never expands it. Accepted residuals,
+# all credited: other conditional reachability (`if false`, a branch of `case`);
+# any never-running left side but a literal `false` (`! true && x`); a `( )`
+# group closed directly before a pipe (`a || (b) | just c`).
 _CI_SHELL_JQ='
 def _fr($k): {k: $k, q: null, w: null, ws: [], esc: false, rd: false, dp: 0, dl: false,
-             bd: 0, pc: null, last: null, drop: null};
+             bd: 0, pc: null, last: null, drop: null, inh: false};
 def _fw:
   if .f[-1].w == null then .
   elif .f[-1].rd then .f[-1].w = null | .f[-1].rd = false
@@ -50,20 +54,24 @@ def _undrop:
   if .f[-1].drop != null and (.f[-1].drop.first | not)
      and .f[-1].bd <= .f[-1].drop.b and .f[-1].dp <= .f[-1].drop.p
   then .f[-1].drop = null else . end;
-def _fc:
+def _fc($pipe):
   _fw | .f[-1].rd = false
   | if (.f[-1].ws | length) > 0 then
       .f[-1].ws as $ws
       | .f[-1].bd = ([.f[-1].bd + ($ws | _lead("{")) - (if $ws[0] == "}" then 1 else 0 end), 0] | max)
       | .f[-1].ws = []
       | .f[-1].last = $ws
-      | if .f[-1].drop == null then .out += [$ws] else .f[-1].drop.first = false | _undrop end
+      | if .f[-1].drop != null then (if $pipe then . else .f[-1].drop.first = false | _undrop end)
+        elif .f[-1].inh then .
+        else .out += [$ws] end
     else . end;
+def _fc: _fc(false);
 def _dropnext: if .f[-1].drop == null then .f[-1].drop = {b: .f[-1].bd, p: .f[-1].dp, first: true} else . end;
 def _app($c): .f[-1].w = ((.f[-1].w // "") + $c);
 def _open($k; $dollar):
-  .f[-1].w = ((.f[-1].w // "") | if $dollar then .[:-1] else . end) + "\u0001"
-  | .f += [_fr($k)];
+  (.f[-1].drop != null or .f[-1].inh) as $inh
+  | .f[-1].w = ((.f[-1].w // "") | if $dollar then .[:-1] else . end) + "\u0001"
+  | .f += [_fr($k) | .inh = $inh];
 def _close: _fc | .f = .f[:-1];
 def _step($c):
   .f[-1].dl as $dl
@@ -95,7 +103,8 @@ def _step($c):
     elif $c == "&" and .f[-1].rd and .f[-1].w == null then .
     elif $c == "|" and $pc == "|" then _fc | _dropnext
     elif $c == "&" and $pc == "&" then _fc | (if .f[-1].last == ["false"] then _dropnext else . end)
-    elif $c == ";" or $c == "&" or $c == "|" then _fc | .f[-1].pc = $c
+    elif $c == "|" then _fc(true) | .f[-1].pc = $c
+    elif $c == ";" or $c == "&" then _fc | .f[-1].pc = $c
     elif $c == "<" or $c == ">" then _fw | .f[-1].rd = true
     else _app($c) | .f[-1].dl = ($c == "$") end;
 # Input: a script text. Output: its simple commands, each an array of words.

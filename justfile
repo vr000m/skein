@@ -316,11 +316,17 @@ ci-group $NAME:
         echo "ci-group: unknown group '$NAME'" >&2
         exit 2
     fi
+    # A known leg with no recipe entry would otherwise loop zero times and pass.
+    recipes="$(ci_group_recipes "$NAME")" || recipes=""
+    if [ -z "$(printf '%s' "$recipes" | tr -d '[:space:]')" ]; then
+        echo "ci-group: group '$NAME' has no recipes in scripts/lib/ci-groups.sh" >&2
+        exit 2
+    fi
     if ci_group_extra "$NAME"; then
         export UV_PYTHON="$SKEIN_CI_PY_EXTRA"
     fi
     uv run python --version
-    for recipe in $(ci_group_recipes "$NAME"); do
+    for recipe in $recipes; do
         just "$recipe"
     done
 

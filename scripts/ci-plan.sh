@@ -8,7 +8,8 @@
 # failure to decide selects every group and never fails the job; a failure to
 # write $GITHUB_OUTPUT does (exit 1), since the matrix would start without its
 # inputs. Reasons and the tool versions are printed on stdout.
-#   pull_request     draft => should_run=false; else ci-select.sh over the first
+#   pull_request     draft => should_run=false; a draft flag that is not a
+#                    boolean => every group; else ci-select.sh over the first
 #                    parent of GITHUB_SHA (GitHub's merge commit, which the group
 #                    jobs check out) to GITHUB_SHA, once its second parent is the
 #                    PR head
@@ -175,7 +176,10 @@ pull_request)
 	if [ -z "$evfile" ] || ! jq -e -n '[inputs] | length == 1 and (.[0] | type == "object")' "$evfile" >/dev/null 2>&1; then
 		run_all "event file missing or malformed"
 	fi
-	draft="$(ev '.pull_request.draft == true | tostring')" || run_all "cannot read the draft flag"
+	# Only a boolean flag may narrow the matrix; missing, null, 1 or "true"
+	# is not GitHub's shape, so it runs every group rather than guess.
+	draft="$(ev '.pull_request.draft | if type == "boolean" then tostring else error end')" ||
+		run_all "the draft flag is missing or not a boolean"
 	if [ "$draft" = true ]; then
 		echo "ci-plan: draft pull request; skipping the test groups"
 		emit_outputs false "$(all_legs_json)"
