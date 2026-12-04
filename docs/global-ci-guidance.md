@@ -7,5 +7,5 @@
 - Push, or re-run remote CI, at gates only (all phases green, review converged, an explicit request). Never push per fixer round; the full local suite still runs every round.
 - Schedule a weekly full run, and skip it when the same SHA already has a green run.
 - Never install a repo pre-push hook that a release flow must hard-stop on. Use an explicit push recipe instead.
-- A push wrapper recipe needs its own deny rule for force flags: `--force`, `--force-with-lease`, mirror, delete and `+refspec`.
+- A push wrapper recipe needs its own deny rule for force flags: `--force`, `--force-with-lease`, mirror, delete and `+refspec`. Scope it to maintainer accidents: it cannot stop a hostile config or `--no-verify`, so document its limits.
 - An edit-time format hook should run the repo-pinned formatter, not a host one. Treat that as a target where the hook still uses the host tool.

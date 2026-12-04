@@ -9,7 +9,7 @@ parser can pick up the slug.
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
-| 2026-12-01 | feature | ci-restructure | meta | — | feature/ci-restructure | [plan](20261201-feature-ci-restructure.md) |
+| 2026-12-01 | feature | ci-restructure | meta | [#72](https://github.com/vr000m/skein/pull/72) | feature/ci-restructure | [plan](20261201-feature-ci-restructure.md) |
 | 2026-11-14 | feature | in-your-own-words | planning-skills | — | feature/in-your-own-words | [plan](20261114-feature-in-your-own-words.md) |
 | 2026-11-10 | feature | release-editorial-preflight | meta | — | feature/release-editorial-preflight | [plan](20261110-feature-release-editorial-preflight.md) |
 | 2026-11-04 | feature | ai-writing-signs-refresh | content-skills | — | feature/ai-writing-signs-refresh | [plan](20261104-feature-ai-writing-signs-refresh.md) |
