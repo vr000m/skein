@@ -297,7 +297,10 @@ cov_case "a just NAME inside an echo argument is not a call (the leaf stays unco
 
 # The call matcher over every body-line form: CALL rows must be edges from
 # `caller` to the named recipe, TEXT rows must not. `caller` is a shebang
-# recipe so one row can carry extra indentation.
+# recipe so one row can carry extra indentation. t35-t37 pin the documented
+# crediting of every `if`/`case`/function body; x37, x38, x40 and x41 pin that a
+# word holding an interpolation, a space or a backslash is never a call, even
+# where bash would make it one (the model may miss a call, never invent one).
 CALLS_FORMS='CALL|t01|just t01
 CALL|t02|@just t02
 CALL|t03|-just t03
@@ -356,7 +359,45 @@ TEXT|x27|a || b | c | just x27
 CALL|t28|a || b | c; just t28
 CALL|t29|true || x; echo "$(just t29)"
 CALL|t30|a || b & just t30
-CALL|t31|echo "$(a || b)" "$(just t31)"'
+CALL|t31|echo "$(a || b)" "$(just t31)"
+CALL|t32|a && just t32
+CALL|t33|a |'"&"' just t33
+CALL|t34|! false && just t34
+TEXT|x28|! true && just x28
+TEXT|x29|! : && just x29
+TEXT|x30|a || (b) | just x30
+TEXT|x31|(false) && just x31
+TEXT|x32|{ false; } && just x32
+TEXT|x33|true && false && just x33
+TEXT|x34|false || just x34
+CALL|t35|if false; then just t35; fi
+CALL|t36|case x in y) just t36 ;; esac
+CALL|t37|f() { just t37; }
+CALL|t38|echo "$(echo "$(just t38)")"
+CALL|t39|echo `just t39`
+CALL|t40|diff <(cat <(just t40)) /dev/null
+TEXT|x35|true || diff <(cat <(just x35)) /dev/null
+TEXT|x36|false && echo "$(echo `just x36`)"
+TEXT|x37|just {{"x37"}}
+TEXT|x38|just x38{{""}}
+CALL|t41|just t41 # a comment
+TEXT|x39|echo # ; just x39
+CALL|t42|just \
+TEXT|y42|  t42
+CALL|t43|export V="$(just t43)"
+TEXT|x40|just "x40 "
+TEXT|x41|just x\41
+TEXT|y43|cat <<EOF
+TEXT|x43|just x43 "$(just y44)"
+TEXT|y44|EOF
+CALL|t44|cat <<'"'"'Q'"'"'; just t44
+TEXT|x44|just x44
+TEXT|y45|Q
+CALL|t45|(just t45) | cat
+CALL|t46|time just t46
+CALL|t47|while just t47; do :; done
+CALL|t48|VAR=x just t48
+CALL|t49|env FOO=1 just t49'
 forms_jf="$SCRATCH/forms.justfile"
 {
 	echo 'ci: caller'
@@ -456,7 +497,30 @@ TEXT|tests/r/b11.sh|true || bash tests/r/b11.sh
 TEXT|tests/r/b12.sh|false && bash tests/r/b12.sh
 TEXT|tests/r/b13.sh|true || echo "$(bash tests/r/b13.sh)"
 TEXT|tests/r/b14.sh|a || b | bash tests/r/b14.sh
-REG|tests/r/a12.sh|true || x; echo "$(bash tests/r/a12.sh)"'
+REG|tests/r/a12.sh|true || x; echo "$(bash tests/r/a12.sh)"
+REG|tests/r/a13.sh|! false && bash tests/r/a13.sh
+TEXT|tests/r/b15.sh|! true && bash tests/r/b15.sh
+TEXT|tests/r/b16.sh|a || (bash tests/r/b16.sh; x)
+TEXT|tests/r/b17.sh|a || { x; bash tests/r/b17.sh; }
+REG|tests/r/a14.sh|a |'"&"' bash tests/r/a14.sh
+REG|tests/r/a15.sh|env FOO=1 bash tests/r/a15.sh
+REG|tests/r/a16.sh|exec bash tests/r/a16.sh
+REG|tests/r/a17.sh|bash tests/r/a17.sh # trailing comment
+REG|tests/r/a18.sh|bash \
+TEXT|tests/r/b18.sh|  tests/r/a18.sh
+REG|tests/r/a19.sh|echo "$(echo "$(bash tests/r/a19.sh)")"
+TEXT|tests/r/b19.sh|true || echo "$(echo "$(bash tests/r/b19.sh)")"
+REG|tests/r/a20.sh|x=`bash tests/r/a20.sh`
+TEXT|tests/r/b20.sh|true || x=`bash tests/r/b20.sh`
+REG|tests/r/a21.sh|diff <(bash tests/r/a21.sh) /dev/null
+TEXT|tests/r/b21.sh|false && diff <(bash tests/r/b21.sh) /dev/null
+TEXT|tests/r/b22.sh|bash tests/r/b22.sh{{""}}
+TEXT|tests/r/b23.sh|bash tests/r\/b23.sh
+TEXT|tests/r/b24.sh|cat <<EOF
+TEXT|tests/r/b25.sh|bash tests/r/b24.sh
+TEXT|tests/r/b26.sh|EOF
+REG|tests/r/a22.sh|if false; then bash tests/r/a22.sh; fi
+REG|tests/r/a23.sh|VAR=x bash tests/r/a23.sh'
 regf_jf="$SCRATCH/reg-forms.justfile"
 {
 	echo 'ci: regs'
@@ -504,11 +568,14 @@ hd_jf="$SCRATCH/heredoc.justfile"
 	echo '    just real'
 	echo '    bash tests/h/after.sh'
 	echo '    cat <<<"x"; just ghost4'
-	for n in real ghost1 ghost2 ghost3 ghost4 ghost5; do printf '%s:\n    echo %s\n' "$n" "$n"; done
+	echo '    cat <<-EOF'
+	printf '    \tjust ghost6 "$(just ghost7)"\n'
+	printf '    \tEOF\n'
+	for n in real ghost1 ghost2 ghost3 ghost4 ghost5 ghost6 ghost7; do printf '%s:\n    echo %s\n' "$n" "$n"; done
 } >"$hd_jf"
 hd_reach="$(CI_JUSTFILE="$hd_jf" ci_reachable_from_ci 2>&1 || true)"
 hd_bad=""
-for n in ghost1 ghost2 ghost3 ghost5; do
+for n in ghost1 ghost2 ghost3 ghost5 ghost6 ghost7; do
 	if grep -qx "$n" <<<"$hd_reach"; then hd_bad="$hd_bad [$n reachable]"; fi
 done
 for n in real ghost4; do
@@ -526,6 +593,81 @@ if [[ -z "$hd_bad" ]]; then
 	pass "here-document bodies are neither calls nor registrations; commands after them still count"
 else
 	fail "here-documents:$hd_bad (reachable: $(tr '\n' ' ' <<<"$hd_reach"))"
+fi
+
+# The whole contract as one table: every construct, behind every context bash
+# runs it in and every context it never runs it in, once as a call (`just
+# gNNNc`) and once as a registration (`bash tests/g/gNNN.sh`). A kept cell must
+# be credited both ways and a dropped cell neither way. One model serves the
+# table; the registration side applies ci_recipe_registered's own filter.
+G8_CONSTRUCTS='CMD
+echo "$(CMD)"
+echo `CMD`
+diff <(CMD) /dev/null
+echo "$(echo "$(CMD)")"
+echo "$(echo `CMD`)"
+v="$(CMD)"
+{ CMD; }
+(CMD)
+(a; CMD)
+a | CMD
+a |'"&"' CMD
+env FOO=1 CMD
+X=1 CMD'
+G8_CONTEXTS='kept|true &&
+kept|! false &&
+kept|a || b;
+kept|a || b &&
+dropped|true ||
+dropped|false &&
+dropped|! true &&
+dropped|a || b ||'
+g8_jf="$SCRATCH/g8.justfile"
+g8_cells="$SCRATCH/g8.cells"
+: >"$g8_cells"
+g8_n=0
+{
+	echo 'ci: g8'
+	echo 'g8:'
+	echo '    #!/usr/bin/env bash'
+	while IFS='|' read -r g8_keep g8_ctx; do
+		while IFS= read -r g8_con; do
+			g8_n=$((g8_n + 1))
+			g8_id="g$(printf '%03d' "$g8_n")"
+			printf '    %s %s\n' "$g8_ctx" "${g8_con//CMD/just ${g8_id}c}"
+			printf '    %s %s\n' "$g8_ctx" "${g8_con//CMD/bash tests/g/$g8_id.sh}"
+			printf '%s|%s|%s %s\n' "$g8_id" "$g8_keep" "$g8_ctx" "$g8_con" >>"$g8_cells"
+		done <<<"$G8_CONSTRUCTS"
+	done <<<"$G8_CONTEXTS"
+	while IFS='|' read -r g8_id _ _; do printf '%sc:\n    echo %s\n' "$g8_id" "$g8_id"; done <"$g8_cells"
+} >"$g8_jf"
+g8_model="$(CI_JUSTFILE="$g8_jf" ci_model 2>&1 || true)"
+g8_calls="$(jq -r '.g8.calls[]' <<<"$g8_model" 2>&1 || true)"
+g8_regs="$(jq -r "$_CI_REACH_JQ_DEFS"'. as $m | [reach($m; "ci")[] | $m[.].cmds[] | select(_ci_runs) | .[]] | unique[]' <<<"$g8_model" 2>&1 || true)"
+g8_bad=""
+g8_count=0
+while IFS='|' read -r g8_id g8_keep g8_line; do
+	g8_count=$((g8_count + 1))
+	if grep -qx -- "${g8_id}c" <<<"$g8_calls"; then g8_c=kept; else g8_c=dropped; fi
+	if grep -qx -- "tests/g/$g8_id.sh" <<<"$g8_regs"; then g8_r=kept; else g8_r=dropped; fi
+	[[ "$g8_c" == "$g8_keep" ]] || g8_bad="$g8_bad [call $g8_keep wanted, $g8_c got: $g8_line]"
+	[[ "$g8_r" == "$g8_keep" ]] || g8_bad="$g8_bad [registration $g8_keep wanted, $g8_r got: $g8_line]"
+done <"$g8_cells"
+if [[ -z "$g8_bad" && "$g8_count" -eq 112 ]]; then
+	pass "the whole-contract table: $g8_count cells, each credited exactly when bash runs it, as a call and as a registration"
+else
+	fail "whole-contract table ($g8_count cells, want 112):$g8_bad"
+fi
+# The table's registration filter is ci_recipe_registered's: one kept and one
+# dropped cell through the public predicate.
+rc=0
+CI_JUSTFILE="$g8_jf" ci_recipe_registered tests/g/g001.sh 2>/dev/null || rc=$?
+rc2=0
+CI_JUSTFILE="$g8_jf" ci_recipe_registered tests/g/g057.sh 2>/dev/null || rc2=$?
+if [[ "$rc" -eq 0 && "$rc2" -eq 1 ]]; then
+	pass "ci_recipe_registered agrees with the table on a kept and a dropped cell"
+else
+	fail "ci_recipe_registered on table cells: kept rc=$rc (want 0), dropped rc=$rc2 (want 1)"
 fi
 
 out=""
@@ -944,6 +1086,68 @@ for row in "model|with_entries|" "deps|deps[]?|a" "unsupported|confirm attribute
 	fi
 done
 
+# The parser fails closed: when the pinned shfmt cannot run (a uv that fails
+# stands in for a broken pin), or a body does not parse, the model, the
+# predicate and the coverage check exit 2; no body is ever read as empty.
+fakeuv_dir="$SCRATCH/fakeuv"
+mkdir -p "$fakeuv_dir"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$fakeuv_dir/uv"
+chmod +x "$fakeuv_dir/uv"
+for sub in model "registered tests/x/a.sh" reachable; do
+	# shellcheck disable=SC2086  # $sub is a subcommand plus its argument
+	run_capture out rc env -u _CI_REACH_SHFMT -u _CI_REACH_SHFMT_PIN PATH="$fakeuv_dir:$PATH" CI_JUSTFILE="$d/justfile" "$BASH" "$REACH" $sub
+	if [[ "$rc" -eq 2 && "$out" == *"cannot run the pinned shfmt"* ]]; then
+		pass "ci-reachable.sh $sub exits 2 when the pinned shfmt cannot run"
+	else
+		fail "ci-reachable.sh $sub without a runnable shfmt: rc=$rc out=$out"
+	fi
+done
+run_capture out rc env -u _CI_REACH_SHFMT -u _CI_REACH_SHFMT_PIN PATH="$fakeuv_dir:$PATH" "$BASH" "$d/scripts/check-ci-coverage.sh"
+if [[ "$rc" -eq 2 ]]; then
+	pass "check-ci-coverage exits 2 when the pinned shfmt cannot run"
+else
+	fail "check-ci-coverage without a runnable shfmt: rc=$rc out=$out"
+fi
+# An inherited shfmt path is reused only under the same pin and name: a planted
+# path under another pin is resolved again, and the model still works.
+run_capture out rc env _CI_REACH_SHFMT="$fakeuv_dir/uv" _CI_REACH_SHFMT_PIN=0.0.0 CI_JUSTFILE="$d/justfile" "$BASH" "$REACH" reachable
+if [[ "$rc" -eq 0 && "$out" == *b* ]]; then
+	pass "an inherited shfmt path under another pin is resolved again"
+else
+	fail "inherited shfmt path under another pin: rc=$rc out=$out"
+fi
+pf_jf="$SCRATCH/parsefail.justfile"
+printf 'ci: a bad\na:\n    echo a\nbad:\n    if true; then\n' >"$pf_jf"
+for sub in model "registered tests/x/a.sh" reachable unsupported; do
+	# shellcheck disable=SC2086  # $sub is a subcommand plus its argument
+	run_capture out rc env CI_JUSTFILE="$pf_jf" "$BASH" "$REACH" $sub
+	if [[ "$rc" -eq 2 && "$out" == *"cannot parse the body of recipe bad"* ]]; then
+		pass "ci-reachable.sh $sub exits 2 naming a recipe whose body does not parse"
+	else
+		fail "ci-reachable.sh $sub on an unparsable body: rc=$rc out=$out"
+	fi
+done
+# A quote left open in one body that closes in the next parses, but swallows
+# the next recipe's marker: that fails too.
+printf "ci: a b\na:\n    echo 'x\nb:\n    echo y'\n" >"$pf_jf"
+run_capture out rc env CI_JUSTFILE="$pf_jf" "$BASH" "$REACH" model
+if [[ "$rc" -eq 2 && "$out" == *"recipe a runs on into the marker of recipe b"* ]]; then
+	pass "a body that runs on into the next recipe fails the model"
+else
+	fail "a body that swallows the next marker: rc=$rc out=$out"
+fi
+# A shebang or [script] recipe in another language is not shell: no commands,
+# no failure.
+printf 'ci: py py2\npy:\n    #!/usr/bin/env python3\n    print("just x"); x = (\n    1)\n[script("python3")]\npy2:\n    print("just x"); x = (\n    1)\nx:\n    echo x\n' >"$pf_jf"
+run_capture out rc env CI_JUSTFILE="$pf_jf" "$BASH" "$REACH" reachable
+if [[ "$rc" -eq 0 && "$out" == "ci
+py
+py2" ]]; then
+	pass "a non-shell shebang or script recipe has no commands and does not fail the model"
+else
+	fail "non-shell shebang recipe: rc=$rc out=$out"
+fi
+
 # ci_direct_deps and ci_unsupported_reachable, as functions and as subcommands.
 SUB_JF="$SCRATCH/sub.justfile"
 cat >"$SUB_JF" <<'EOF'
@@ -1012,6 +1216,7 @@ if [[ -x /usr/bin/jq ]]; then
 	apple_bin="$(mktemp -d "$SCRATCH/applejq.XXXXXX")"
 	ln -s "$(command -v just)" "$apple_bin/just"
 	ln -s /usr/bin/jq "$apple_bin/jq"
+	ln -s "$(command -v uv)" "$apple_bin/uv"
 	apple_run() {
 		env -i PATH="$apple_bin:/usr/bin:/bin" HOME="$HOME" "$BASH" -c ". '$REACH'; $1"
 	}
