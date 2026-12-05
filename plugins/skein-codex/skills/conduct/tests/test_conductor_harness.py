@@ -51,7 +51,12 @@ from conduct.conductor import (
     pause_phase,
 )
 from conduct.lock import StateLock
-from conduct.marker import compute_plan_hash, marker_is_stale, write_marker
+from conduct.marker import (
+    compute_plan_hash,
+    compute_unmasked_plan_hash,
+    marker_is_stale,
+    write_marker,
+)
 from conduct.runner import (
     TestResult as _TestResult,
 )  # rename — pytest tries to collect any class named Test*
@@ -2157,6 +2162,24 @@ def test_resume_rejects_state_from_different_plan_path(repo):
     abort = result.diagnostic.splitlines()[-1].removeprefix("Run: ")
     assert shlex.split(abort) == ["/conduct", "--abort-run", str(plan)]
     assert spawner.calls == []
+
+
+def test_state_matches_masked_and_unmasked_plan_hashes(repo):
+    body = PLAN_TWO_PHASES.replace(
+        "# Scratch\n", "# Scratch\n\n**Status**: In Progress\n\n"
+    )
+    plan = _scratch_plan(repo, body)
+    opts = ConductOptions(plan_path=plan, repo_root=repo, spawn=StubSpawner(repo))
+    masked_hash = compute_plan_hash(plan)
+    unmasked_hash = compute_unmasked_plan_hash(plan)
+    assert masked_hash != unmasked_hash
+
+    state = {"plan_path": str(plan), "plan_content_hash": "0" * 40}
+    assert not conductor._state_matches_plan(state, opts, masked_hash)
+    state["plan_content_hash"] = masked_hash
+    assert conductor._state_matches_plan(state, opts, masked_hash)
+    state["plan_content_hash"] = unmasked_hash
+    assert conductor._state_matches_plan(state, opts, masked_hash)
 
 
 def test_resume_after_manual_review_resyncs_state_hash(repo, capsys):

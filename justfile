@@ -199,6 +199,9 @@ plugin-tests:
     bash tests/plugin/test-check-decisions.sh
     bash tests/plugin/test-decisions-active.sh
     bash tests/plugin/test-promotion-marker.sh
+    bash tests/plugin/test-marker-mask.sh
+    bash tests/plugin/test-masked-rule-prose.sh
+    bash tests/plugin/test-plan-view-locator-pin.sh
 
 # Diagnostic, NOT a suite member. noqa-probe.sh asserts that
 # ~/.claude/hooks/format-on-edit.sh does not strip `# noqa` comments -- but

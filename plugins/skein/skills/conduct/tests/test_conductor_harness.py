@@ -2310,6 +2310,60 @@ def test_resume_after_above_marker_edit_refreshes_marker_and_resyncs_state_hash(
     assert "auto-refreshed on resume" in capsys.readouterr().err
 
 
+def test_lifecycle_edit_keeps_marker_valid_and_resume_accepts_unmasked_state_hash(repo):
+    """A Status edit does not stale a masked-signed plan, and a conduct state
+    recorded under the old (unmasked) hash resumes without a hard stop."""
+    from marker import compute_plan_hash, compute_unmasked_plan_hash
+
+    body = PLAN_TWO_PHASES.replace(
+        "# Scratch\n", "# Scratch\n\n**Status**: In Progress\n\n", 1
+    )
+    plan = _scratch_plan(repo, body)
+    spawner = StubSpawner(repo)
+    spawner.script(
+        "implementer",
+        0,
+        lambda req, r: (
+            _stage(r, "src/a.py", "x=1\n"),
+            _impl_report(0, ["src/a.py"]),
+        )[1],
+    )
+    spawner.script("test-writer", 0, lambda req, r: _test_report())
+    runner = StubTestRunner(queue=[_passing(), _passing()])
+
+    first = conduct(
+        ConductOptions(
+            plan_path=plan, repo_root=repo, spawn=spawner, test_runner=runner
+        )
+    )
+    assert first.status == "awaiting_user"
+
+    # A lifecycle edit above the marker leaves the marker valid.
+    plan.write_text(plan.read_text().replace("In Progress", "Shipped"))
+    assert marker_is_stale(plan) is False
+
+    # A state written by 0.14.0 holds the unmasked hash.
+    state_file = _state_file_for(plan, repo)
+    state = json.loads(state_file.read_text())
+    unmasked = compute_unmasked_plan_hash(plan)
+    assert unmasked != compute_plan_hash(plan)
+    state["plan_content_hash"] = unmasked
+    state_file.write_text(json.dumps(state))
+
+    second = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=runner,
+            resume=True,
+        )
+    )
+    assert second.status == "awaiting_user"
+    post_state = json.loads(state_file.read_text())
+    assert post_state["plan_content_hash"] == compute_plan_hash(plan)
+
+
 def test_resume_blocks_when_reviewed_edit_changes_completed_phase_prefix(repo):
     plan = _scratch_plan(repo, PLAN_TWO_PHASES, name="a plan with 'quotes'.md")
     spawner = StubSpawner(repo)

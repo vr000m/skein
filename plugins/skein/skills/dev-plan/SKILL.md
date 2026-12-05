@@ -218,6 +218,10 @@ These diagrams routinely label nodes and edges with slash-commands and `{{PLACEH
 - `Blocked` - Waiting on external dependency or decision
 - `Complete` - All acceptance criteria met
 
+### `/dev-plan complete`: lifecycle edit
+
+When `complete` sets `**Status**` and `**Completed**`, it follows the update-docs lifecycle carve-out. The edit touches only the value of the first `**Status**:` line and the first `**Completed**:` line (the lifecycle mask), and only when the bundled `scripts/marker.py` says the marker holds the masked hash (`marker_holds_masked_hash`) and `lifecycle_line_numbers` returns a line for each value. Before the edit, save the plan's bytes and take `classify_marker` and `signed_prefix_sha256` through the bundled `scripts/marker.py`; after the edit, re-run both and restore the saved bytes unless the state is `valid` and the digest is unchanged. If the marker holds the old hash, or either line is missing or in another form, defer the whole edit and ask the user to re-sign with `/review-plan`.
+
 ## README.md Task Table
 
 If `docs/dev_plans/README.md` exists, update the task tables:

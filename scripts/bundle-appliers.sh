@@ -98,7 +98,9 @@ for skill in "${BUNDLE_DOCS_SKILLS[@]}"; do
 		[[ -n "$extra" ]] || continue
 		cp "$SRC/$extra" "$stage/$extra"
 	done < <(bundle_docs_extra_for "$skill")
-	chmod +x "$stage"/*.sh "$stage"/lib/*.sh
+	# A docs skill may ship no shell script (dev-plan ships marker.py alone), so
+	# an unmatched glob must not abort the run.
+	find "$stage" -name '*.sh' -exec chmod +x {} +
 	for mirror in "${MIRRORS[@]}"; do
 		dest="$ROOT_DIR/$mirror/skills/$skill/scripts"
 		mkdir -p "$dest"

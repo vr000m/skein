@@ -373,7 +373,11 @@ check_mirror() {
 	expect_text "$name: ordinary apply classifies the source plan's marker first" "$apply_phase" \
 		'Before applying any changes to the source plan selected for Decision Promotion, use the marker classifier below.'
 	expect_text "$name: ordinary apply defers edits to the signed source-plan prefix" "$apply_phase" \
-		'If the plan has a valid marker, apply only edits below it. Report any proposed above-marker edits as deferred'
+		'If the plan has a valid marker, apply only edits below it'
+	expect_text "$name: ordinary apply defers other above-marker edits" "$apply_phase" \
+		'above-marker edits as deferred pending separate review'
+	expect_text "$name: ordinary apply carves out the lifecycle values" "$apply_phase" \
+		'Lifecycle carve-out: the one above-marker exception is the value of the plan'"'"'s first `**Status**:` line and first `**Completed**:` line'
 	expect_text "$name: ordinary apply preserves the signed prefix even when no record is approved" "$apply_phase" \
 		'Preserve the marker and signed prefix for the rest of this invocation, including when no record is approved.'
 	expect_text "$name: promotion follows ordinary edits" "$section" \

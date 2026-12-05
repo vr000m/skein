@@ -6,4 +6,4 @@
 # would silently invalidate the plan's review marker.
 target-version = "py312"
 line-length = 88
-extend-exclude = ["docs"]
+extend-exclude = ["docs", "tests/fixtures/marker-0.14.0"]

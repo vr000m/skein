@@ -1037,7 +1037,7 @@ The review marker is a single HTML-comment line written into the plan file. It a
 ```
 
 - `YYYY-MM-DD` is today's date.
-- `<hash>` is the 40-character SHA-1 from `git hash-object` of the plan content **above** the marker line. Anything on the marker line or below it is excluded from hashing. This means the user (or `/conduct`) can tick `## Progress` checkboxes or append `## Findings` after review without invalidating the marker. The hash is byte-faithful: `above_marker` is the bytes above the marker line verbatim, with any blank line immediately above the marker and the original line endings (LF/CRLF) preserved, never trimmed or normalized; `/conduct` validates with the same byte-faithful slice so the two always agree.
+- `<hash>` is the 40-character SHA-1 from `git hash-object` of the plan content **above** the marker line, with the value of the first unfenced `**Status**:` and `**Completed**:` header lines removed (the lifecycle mask). Anything on the marker line or below it is excluded from hashing. This means the user (or `/conduct`) can tick `## Progress` checkboxes or append `## Findings` after review without invalidating the marker. The hash preserves the remaining bytes above the marker verbatim, including any blank line immediately above the marker and the original line endings (LF/CRLF). `/conduct` validates with the same byte-faithful slice and mask.
 
 Procedure:
 
@@ -1048,7 +1048,7 @@ Procedure:
    "$SKILL_DIR"/scripts/write-review-marker.py <reviewed-plan>
    ```
 
-   This entrypoint performs the byte-faithful slice + write in one shot: it finds the last unfenced, column-zero real marker or template placeholder divider, computes `git hash-object --stdin` from the bytes above that divider, writes the dated marker, and keeps workspace content below the marker outside the hashed contract. Edge blank lines bounding the below-marker region may be normalized; that is harmless because below-marker content is never hashed.
+   This entrypoint performs the byte-faithful slice + write in one shot: it finds the last unfenced, column-zero real marker or template placeholder divider, computes `git hash-object --stdin` from the bytes above that divider with the lifecycle mask applied, writes the dated marker, and keeps workspace content below the marker outside the hashed contract. Edge blank lines bounding the below-marker region may be normalized; that is harmless because below-marker content is never hashed. The entrypoint warns on stderr (exit 0, marker still written) when the plan has no `**Completed**:` line above the marker, because adding one later would stale the marker.
 3. Capture the entrypoint's stdout (the 40-hex SHA-1) as the marker hash.
 
 Do not hand-roll the split. A `splitlines` / `b'\n'.join` implementation silently drops the newline immediately above the marker, producing a hash `/conduct` rejects as false drift.
