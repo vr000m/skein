@@ -47,6 +47,7 @@ parity-tests-scripts:
     bash tests/parity/test-allowlist-byte-identity.sh
     bash tests/parity/test-auto-fix-orchestration-contract.sh
     bash tests/parity/test-handoff-ignores-auto-fix.sh
+    bash tests/parity/test-plan-status-parity.sh
     bash tests/parity/test-no-manual-apply-fallback.sh
     bash tests/parity/test-anchor-path-with-spaces.sh
     bash tests/parity/test-conduct-marker-parity.sh
@@ -204,6 +205,10 @@ plugin-tests:
     bash tests/plugin/test-plan-view-locator-pin.sh
     bash tests/plugin/test-plan-vocabulary-lint.sh
     bash scripts/lint-plan-vocabulary.sh
+    bash scripts/lint-plan-index.sh
+    bash scripts/lint-plan-checklist.sh
+    bash tests/plugin/test-lint-plan-index.sh
+    bash tests/plugin/test-lint-plan-checklist.sh
 
 # Diagnostic, NOT a suite member. noqa-probe.sh asserts that
 # ~/.claude/hooks/format-on-edit.sh does not strip `# noqa` comments -- but
