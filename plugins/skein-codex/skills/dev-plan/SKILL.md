@@ -54,7 +54,7 @@ Before creating a plan, check the current branch:
 
 Every plan must include these sections (see template.md for full format):
 
-1. **Header** - Status, **Component**, assignee, priority, branch, dates, objective. For `**Component**`: name the subsystem or skill area this plan touches (it groups the plan in `/plan-view` and the `dev_plans/README.md` index). Reuse an existing component value when one fits — scan sibling plans' `**Component**` fields (`rg '^\*\*Component\*\*' docs/dev_plans/`) and prefer an existing label over inventing a near-duplicate. Infer a sensible value from the objective/slug and confirm with the user. Omit only if genuinely cross-cutting; plan-view will group it as `(uncategorized)`.
+1. **Header** - Status, **Component**, **Plan format**, assignee, priority, branch, dates, objective. For `**Component**`: name the subsystem or skill area this plan touches (it groups the plan in `/plan-view` and the `dev_plans/README.md` index). Reuse an existing component value when one fits — scan sibling plans' `**Component**` fields (`rg '^\*\*Component\*\*' docs/dev_plans/`) and prefer an existing label over inventing a near-duplicate. Infer a sensible value from the objective/slug and confirm with the user. Omit only if genuinely cross-cutting; plan-view will group it as `(uncategorized)`.
    - `**Review Gates:**` *(optional)* - `none | quick | full`, default `none`. An above-marker header contract field (plans carry no YAML frontmatter - this is an inline markdown header line, written the same way as `**Status**`/`**Component**`/`**Branch**`). Codex `/conduct` and `/fan-out` read this field at their respective terminal seams to decide whether to auto-chain `review-gauntlet`: `quick` runs the native Codex code-review gate only; `full` runs the Codex gate matrix, including explicit gated/deferred entries for unsupported slots. The `quick` value is Codex-only; Claude-side `conduct`/`fan-out` readers treat it as `none` with a warning. Absent or `none` is a strict no-op. Because the field sits above the review marker, changing it after `/review-plan` invalidates the marker hash and forces re-review - this is intended: opting a plan into automated review gates is a contract decision, not a runtime tweak.
 2. **Context** - Background, why this work is needed
 3. **Requirements** - Specific requirements and constraints
@@ -208,7 +208,7 @@ These diagrams frequently label nodes and edges with commands and `{{PLACEHOLDER
 6. When using `/deep-review`, make sure the plan's `## Review Focus` section is current before starting the review pass
 
 ### Post-Implementation
-1. Mark status as Complete
+1. Set a format-2 plan to `In Review` when its PR opens and to `Shipped` with the completion date when merged or released
 2. Fill in final testing results
 3. Document outcomes and learnings
 4. Run `/deep-review` before merge to catch issues that slipped through implementation
@@ -216,10 +216,20 @@ These diagrams frequently label nodes and edges with commands and `{{PLACEHOLDER
 
 ## Status Values
 
+`**Plan format**: N` is an informational header field signed as part of the contract above the review marker. The template emits `2` for new plans. If the field is absent, the plan is format 1. The vocabulary lint keys its strictness on the format. `write-review-marker.py` ignores the field.
+
+Format-2 headers use the bold-line `**Status**:` layout and one of these exact values.
+
 - `Not Started` - Plan created but work hasn't begun
 - `In Progress` - Actively working on implementation
+- `In Review` - PR is open
 - `Blocked` - Waiting on external dependency or decision
-- `Complete` - All acceptance criteria met
+- `Paused` - Work has been deliberately parked
+- `Shipped` - Work has been merged or released
+
+`**Completed**:` is a date field. Leave the date unset for non-final statuses using `YYYY-MM-DD (fill when done)`. For `Shipped`, enter the completion date as `YYYY-MM-DD`.
+
+Format 1 accepts the same words plus `Complete`, `Completed` and `Done` as leading status values. Any of these can have a free-text suffix and appear as `**Status**:`, `**Status:**` or a table row. Preserve existing format-1 status lines.
 
 ### `/dev-plan complete`: lifecycle edit
 

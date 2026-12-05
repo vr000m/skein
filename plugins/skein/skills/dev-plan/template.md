@@ -6,8 +6,10 @@ Use this template when creating new development plans.
 
 # Task: [Title]
 
-**Status**: Not Started | In Progress | Blocked | Complete
+**Status**: Not Started | In Progress | In Review | Blocked | Paused | Shipped
 **Component**: [subsystem/skill area this plan touches — groups the plan in plan-view and the README index]
+**Plan format**: 2
+<!-- Informational header field. It sits above the review marker and is signed. Absence means format 1. -->
 **Assigned to**: [Agent/Person]
 **Priority**: High | Medium | Low
 **Branch**: [branch-name]
@@ -156,18 +158,18 @@ Context lifecycle — what enters context at each step, and whether it clears or
 ## Testing Notes
 
 ### Test Approach
-- [ ] Unit tests for [component]
-- [ ] Integration tests for [flow]
-- [ ] Manual testing of [scenario]
+- Unit tests for [component]
+- Integration tests for [flow]
+- Manual testing of [scenario]
 
 ### Test Results
-- [ ] All existing tests pass
-- [ ] New tests added and passing
-- [ ] Manual verification complete
+- All existing tests pass
+- New tests added and passing
+- Manual verification complete
 
 ### Edge Cases Tested
-- [ ] Edge case 1
-- [ ] Edge case 2
+- Edge case 1
+- Edge case 2
 
 ## Acceptance Criteria
 
@@ -183,7 +185,7 @@ Context lifecycle — what enters context at each step, and whether it clears or
 
 ## Progress
 
-Per-phase completion tracked here so ticking a box during a run does not bust the review marker. `/conduct` reads this section to skip already-done phases. Format: `- [ ] Phase <label>: <title>`.
+Track phase completion only in `## Progress`. Ticking a box here keeps the review marker valid. `/conduct` reads this section to skip already-done phases. Format: `- [ ] Phase <label>: <title>`.
 
 - [ ] Phase 1: [Phase Name]
 - [ ] Phase 2: [Phase Name]

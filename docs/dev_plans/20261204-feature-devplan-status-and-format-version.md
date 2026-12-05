@@ -326,8 +326,8 @@ Table E: locator and predicate.
 
 ## Progress
 
-- [ ] Phase 1: Status that survives the marker
-- [ ] Phase 2: Plan format version and one status vocabulary
+- [x] Phase 1: Status that survives the marker
+- [x] Phase 2: Plan format version and one status vocabulary
 - [ ] Phase 3: Plans-index lint and retrospective improvements
 - [ ] Phase 4: Docs and release prep
 

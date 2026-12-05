@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from unicodedata import decimal
 
 # ---------------------------------------------------------------------------
 # Constants — status lexicon + component heuristic + edge patterns
@@ -180,6 +181,7 @@ class Plan:
         None  # slug of the structural-fix-of plan if one exists and is shipped
     )
     render_sha: str = ""  # set by compute_render_shas after link_edges + apply_stranded
+    plan_format: str = "1"
 
     def compute_render_sha(
         self, script_path: str = "", plans_dir_short: str = ""
@@ -201,6 +203,7 @@ class Plan:
             + ",".join(f"{c.sha}:{c.date}:{c.subject}" for c in self.commits),
             f"|created={self.created}",
             f"|last_touched={self.last_touched}",
+            f"|plan_format={self.plan_format}",
             f"|source_path={_home_relative_path(self.path)}",
             f"|plans_dir_short={plans_dir_short}",
             f"|script_path={script_path}",
@@ -316,6 +319,17 @@ def _find_field_string(body: str, field: str, *, strip_backticks: bool = False) 
 def _find_status_string(body: str) -> str:
     """Return the raw status string (best effort)."""
     return _find_field_string(body, "Status")
+
+
+def _find_plan_format(body: str) -> str:
+    header = re.split(r"^## ", body, maxsplit=1, flags=re.MULTILINE)[0]
+    match = re.search(
+        r"^\*\*Plan format(?:\*\*:|:\*\*)[ \t]*(.*?)[ \t]*$", header, re.MULTILINE
+    )
+    if match and match[1].isdecimal():
+        # Normalise decimal digits without the integer conversion length limit.
+        return "".join(str(decimal(digit)) for digit in match[1]).lstrip("0") or "0"
+    return "1"
 
 
 def _normalise_component(raw: str) -> str:
@@ -449,6 +463,7 @@ def parse_plan(path: Path) -> Plan:
         phases_total=phases_total,
         progress_done=done,
         progress_total=total,
+        plan_format=_find_plan_format(body),
     )
 
 
@@ -1161,6 +1176,7 @@ def render_plan_page(
         "{{PROGRESS}}": progress,
         "{{CREATED}}": _esc(plan.created or "—"),
         "{{LAST_TOUCHED}}": _esc(plan.last_touched or "—"),
+        "{{PLAN_FORMAT}}": _esc(plan.plan_format),
         "{{PR_LINKS}}": pr_links,
         "{{BRANCH}}": branch_html,
         "{{EDGES}}": edges_html,
