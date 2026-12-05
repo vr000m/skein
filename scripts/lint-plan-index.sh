@@ -78,6 +78,7 @@ fi
 
 # One "<plan-file><TAB><section>" line per index row whose last cell links a plan.
 rows="$(awk '
+	{ sub(/\r$/, "") }
 	/^```|^~~~/ { fence = !fence; next }
 	fence { next }
 	/^## / { section = substr($0, 4); next }
@@ -106,9 +107,15 @@ for file in "${plans[@]}"; do
 	format=1
 	if [[ "$(plan_header_field "$file" format-count)" -gt 0 ]]; then
 		raw="$(plan_header_field "$file" format)"
-		[[ "$raw" =~ ^[0-9]+$ ]] && format=$((10#$raw))
+		[[ "$raw" =~ ^[0-9]+$ ]] && format="$(plan_header_format_int "$raw")"
 	fi
-	if ! status="$(plan_header_field "$file" status)"; then
+	rc=0
+	status="$(plan_header_field "$file" status)" || rc=$?
+	if [[ "$rc" -gt 1 ]]; then
+		fail "$name" "cannot read the Status line"
+		continue
+	fi
+	if [[ "$rc" -eq 1 ]]; then
 		if [[ "$format" -eq 2 ]]; then
 			fail "$name" "missing Status line (format 2)"
 		else

@@ -84,7 +84,10 @@ completed_class() { # <present 0|1> <value>
 
 check_format2() {
 	local file="$1" name="$2" status form cform completed present class final
-	form="$(plan_header_field "$file" status-form)"
+	form="$(plan_header_field "$file" status-form)" || {
+		fail "$name" "cannot read the Status line"
+		return
+	}
 	case "$form" in
 	bold) ;;
 	none)
@@ -96,12 +99,18 @@ check_format2() {
 		return
 		;;
 	esac
-	status="$(plan_header_field "$file" status)"
+	status="$(plan_header_field "$file" status)" || {
+		fail "$name" "cannot read the Status line"
+		return
+	}
 	if ! in_list "$status" "${FORMAT2_WORDS[@]}"; then
 		fail "$name" "Status '$status' is not one of: ${FORMAT2_WORDS[*]}"
 		return
 	fi
-	cform="$(plan_header_field "$file" completed-form)"
+	cform="$(plan_header_field "$file" completed-form)" || {
+		fail "$name" "cannot read the Completed line"
+		return
+	}
 	case "$cform" in
 	bold | none) ;;
 	*)
@@ -113,7 +122,10 @@ check_format2() {
 	completed=""
 	if [[ "$cform" == bold ]]; then
 		present=1
-		completed="$(plan_header_field "$file" completed)"
+		completed="$(plan_header_field "$file" completed)" || {
+			fail "$name" "cannot read the Completed line"
+			return
+		}
 	fi
 	class="$(completed_class "$present" "$completed")"
 	final=0
@@ -129,8 +141,13 @@ check_format2() {
 }
 
 check_format1() {
-	local file="$1" name="$2" status
-	if ! status="$(plan_header_field "$file" status)"; then
+	local file="$1" name="$2" status rc=0
+	status="$(plan_header_field "$file" status)" || rc=$?
+	if [[ "$rc" -gt 1 ]]; then
+		fail "$name" "cannot read the Status line"
+		return
+	fi
+	if [[ "$rc" -eq 1 ]]; then
 		note "$name" "format 1, no Status line; skipped"
 		return
 	fi
@@ -161,12 +178,12 @@ for file in "${plans[@]}"; do
 			fail "$name" "invalid Plan format: '$raw'"
 			continue
 		fi
-		format=$((10#$raw))
+		format="$(plan_header_format_int "$raw")"
 	fi
 	case "$format" in
 	1) check_format1 "$file" "$name" ;;
 	2) check_format2 "$file" "$name" ;;
-	*) fail "$name" "unknown Plan format: $format" ;;
+	*) fail "$name" "unknown Plan format: $raw" ;;
 	esac
 done
 

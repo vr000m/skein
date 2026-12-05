@@ -108,6 +108,10 @@ for class in absent empty placeholder date other; do
 	case "$class" in absent | placeholder) want=pass ;; *) want=fail ;; esac
 	declare_cell "In Progress" "$class" "$want"
 done
+expect "a Plan format that wraps 64-bit arithmetic is unknown, not format 2" fail "unknown Plan format: 18446744073709551618" "$(plan '**Status**: Shipped\n**Plan format**: 18446744073709551618\n')"
+bad="$(plan "**Status**: Shipped\n**Completed**: 2026-12-05\n$F2")"
+printf '\377\n' >>"$bad/20261205-feature-fixture.md"
+expect "format 2: a plan the locator cannot read fails" fail "cannot read the Status line" "$bad"
 
 # --- fences and the body ----------------------------------------------------
 fence='```'

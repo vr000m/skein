@@ -33,8 +33,13 @@ for file in "${plans[@]}"; do
 	[[ "$(plan_header_field "$file" format-count)" -gt 0 ]] || continue
 	raw="$(plan_header_field "$file" format)"
 	[[ "$raw" =~ ^[0-9]+$ ]] || continue
-	[[ "$((10#$raw))" -eq 2 ]] || continue
-	status="$(plan_header_field "$file" status || true)"
+	[[ "$(plan_header_format_int "$raw")" -eq 2 ]] || continue
+	rc=0
+	status="$(plan_header_field "$file" status)" || rc=$?
+	if [[ "$rc" -gt 1 ]]; then
+		fail "$name" "cannot read the Status line"
+		continue
+	fi
 	[[ "$status" == Shipped ]] || continue
 	open="$(awk '
 		/^ ? ? ?(```|~~~)/ { fence = !fence; next }

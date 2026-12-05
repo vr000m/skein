@@ -67,6 +67,14 @@ for word in "Not Started" "In Progress" "In Review" "Blocked" "Paused"; do
 	expect "format 2: non-final '$word' with unchecked boxes skipped" pass - "$(plan "**Status**: $word\n$F2" "$OPEN" "$OPEN" "$OPEN")"
 done
 
+# A plan the marker.py locator cannot read (here: not UTF-8) must fail the lint,
+# not read as a Status-less plan and pass with its open boxes.
+bad="$(plan "**Status**: Shipped\n$F2" "$OPEN" "$PLAIN" "$DONE")"
+printf '\377\n' >>"$bad/20261205-feature-fixture.md"
+expect "format 2: a plan the locator cannot read fails" fail "cannot read the Status line" "$bad"
+# A Plan format that wraps bash's 64-bit arithmetic is not format 2.
+expect "format 2: 2^64 + 2 is not format 2" pass - "$(plan '**Status**: Shipped\n**Plan format**: 18446744073709551618\n' "$OPEN" "$OPEN" "$OPEN")"
+
 echo ""
 echo "Summary: $pass_count passed, $fail_count failed"
 if [[ "$pass_count" -eq 0 ]]; then
