@@ -74,7 +74,8 @@ The repository also contains a Pi package at the root `package.json`. Install a
 local checkout with `pi install /absolute/path/to/skein`, or install a pinned
 Git revision with `pi install git:github.com/vr000m/skein@COMMIT_SHA`. Pi skills
 use `/skill:skein-<name>` and are explicitly allowlisted; they do not provide
-the Claude/Codex `skein:` namespace.
+the Claude/Codex `skein:` namespace. Pi conduct requires `python3` on `PATH`
+that resolves to Python 3.11 or newer for review-marker verification.
 
 The Pi package currently exposes `show-me`, `content-draft`, `content-review`,
 `update-docs`, `dev-plan`, `grill`, `deep-review`, `review-plan`,
