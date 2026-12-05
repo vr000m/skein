@@ -322,7 +322,9 @@ def _find_status_string(body: str) -> str:
 
 
 def _find_plan_format(body: str) -> str:
-    header = re.split(r"^## ", body, maxsplit=1, flags=re.MULTILINE)[0]
+    header = re.split(r"^(?:## |<!-- reviewed:)", body, maxsplit=1, flags=re.MULTILINE)[
+        0
+    ]
     match = re.search(
         r"^\*\*Plan format(?:\*\*:|:\*\*)[ \t]*(.*?)[ \t]*$", header, re.MULTILINE
     )

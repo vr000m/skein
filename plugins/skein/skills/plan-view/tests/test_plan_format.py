@@ -24,6 +24,18 @@ import pytest
             "## Objective\n<!-- reviewed: YYYY-MM-DD @ <hash> -->\n**Plan format**: 2",
             "1",
         ),
+        (
+            (
+                f"<!-- reviewed: 2026-12-05 @ {'0' * 40} -->\n"
+                "**Plan format**: 2\n## Progress"
+            ),
+            "1",
+        ),
+        ("<!-- reviewed: YYYY-MM-DD @ <hash> -->\n**Plan format**: 2", "1"),
+        (
+            "**Plan format**: 2\n<!-- reviewed: YYYY-MM-DD @ <hash> -->\n**Plan format**: 3",
+            "2",
+        ),
         ("**Plan format:**\t002 \t", "2"),
         ("```\n**Plan format**: 2\n```", "2"),
         ("**Plan format**: " + "0" * 5000 + "2", "2"),
