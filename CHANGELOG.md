@@ -8,8 +8,8 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ### Added
 - Lifecycle mask for the review marker: the `**Status**:` and `**Completed**:` values no longer stale a signed plan. Two-hash acceptance keeps plans signed under the old rule valid.
-- `**Plan format**: N` header field and one Status vocabulary (Not Started, In Progress, In Review, Blocked, Paused, Shipped) in the dev-plan template; plan-view shows the plan format.
-- `scripts/lint-plan-vocabulary.sh`, `scripts/lint-plan-index.sh` and `scripts/lint-plan-checklist.sh`.
+- `**Plan format**: N` header field and one Status vocabulary (Not Started, In Progress, In Review, Blocked, Paused, Shipped) in the dev-plan template; plan-view shows the plan format (read from the header only, so a field below the review marker is ignored).
+- `scripts/lint-plan-vocabulary.sh`, `scripts/lint-plan-index.sh` and `scripts/lint-plan-checklist.sh`, run under `just plugin-tests`.
 - `marker.py` bundled into dev-plan in all three mirrors and copied into Pi conduct (12 copies); the parity guard enumerates them.
 
 ### Changed
