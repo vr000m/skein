@@ -3,8 +3,8 @@
 #
 # A plan's header block is the text above the first unfenced `## ` heading (or
 # above the review marker line when there is no heading). Fenced lines are
-# skipped. The bold-line `**Status**:` and `**Completed**:` line numbers come
-# from the one locator in scripts/marker.py (`lifecycle_line_numbers`); this
+# skipped. The bold-line `**Status**:` and `**Completed**:` values come
+# from the one locator in scripts/marker.py (`lifecycle_values`); this
 # file adds no second locator for those lines. The forms the locator does not
 # match (`**Status:**`, a table row) are read here for the lints only, with the
 # precedence bold-line, then `**Status:**`, then table row.
@@ -36,22 +36,18 @@ _plan_header_trim() {
 	sed -e 's/\r$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
-# _plan_header_locator <file>: "<status-line> <completed-line>", 0 for none.
-_plan_header_locator() {
-	python3 -I -B -S - "$1" "$_PLAN_HEADER_DIR/.." <<'PY'
+# _plan_header_bold_field <file> Status|Completed: "bold:<value>" or "none".
+_plan_header_bold_field() {
+	python3 -I -B -S - "$1" "$_PLAN_HEADER_DIR/.." "$2" <<'PY'
 import sys
 
 sys.path.insert(0, sys.argv[2])
 import marker
 
-status, completed = marker.lifecycle_line_numbers(sys.argv[1])
-print(status or 0, completed or 0)
+status, completed = marker.lifecycle_values(sys.argv[1])
+value = status if sys.argv[3] == "Status" else completed
+print("none" if value is None else f"bold:{value}")
 PY
-}
-
-# _plan_header_bold_value <file> <line-no> <name>: the value on a located line.
-_plan_header_bold_value() {
-	sed -n "${2}p" "$1" | sed -e "s/^\\*\\*${3}\\*\\*://" | _plan_header_trim
 }
 
 # _plan_header_form_value <file> <name> colon|table: value in a non-bold form.
@@ -84,18 +80,17 @@ _plan_header_form_present() {
 
 # _plan_header_lifecycle <file> Status|Completed <value|form>
 _plan_header_lifecycle() {
-	local file="$1" name="$2" want="$3" lines n
+	local file="$1" name="$2" want="$3" field
 	# rc 3 when the locator cannot run (Python older than 3.11, a plan that is
 	# not UTF-8): the lints must not read a Status from an empty answer, which
 	# would hand back the whole file and let a Shipped plan with open boxes pass.
-	if ! lines="$(_plan_header_locator "$file")" || [[ ! "$lines" =~ ^[0-9]+\ [0-9]+$ ]]; then
+	if ! field="$(_plan_header_bold_field "$file" "$name")" || [[ "$field" != none && "$field" != bold:* ]]; then
 		echo "plan-header: cannot locate the Status and Completed lines in $file (marker.py needs Python 3.11+ and a UTF-8 plan)" >&2
 		return 3
 	fi
-	if [[ "$name" == Status ]]; then n="${lines%% *}"; else n="${lines##* }"; fi
-	if [[ "$n" != 0 ]]; then
+	if [[ "$field" == bold:* ]]; then
 		[[ "$want" == form ]] && echo bold && return 0
-		_plan_header_bold_value "$file" "$n" "$name"
+		printf '%s\n' "${field#bold:}" | _plan_header_trim
 		return 0
 	fi
 	if _plan_header_form_present "$file" "$name" colon; then

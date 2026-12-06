@@ -17,6 +17,9 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `write-review-marker.py` warns when the plan has no `**Completed**:` line.
 - `update-docs` and `/dev-plan complete` carry a lifecycle carve-out so completing a plan does not stale its marker.
 
+### Fixed
+- The lifecycle mask follows the same line boundaries as the marker and phase parsers. A bare carriage return after a lifecycle value cannot exclude the following contract text from sign-off.
+
 ### Upgrading
 - All three harness plugins must be at 0.15.0 or later before any plan is re-signed.
 - Pi has no version field: install the release tag `v0.15.0` or its commit SHA, and do not sign a plan from a Pi local checkout of this branch before the release.

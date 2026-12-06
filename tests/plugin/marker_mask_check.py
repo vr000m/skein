@@ -476,6 +476,39 @@ digest_case(
     sub("Contract text.", "Other text."),
     False,
 )
+for separator in (
+    "\n",
+    "\r\n",
+    "\r",
+    "\v",
+    "\f",
+    "\x1c",
+    "\x1d",
+    "\x1e",
+    "\x85",
+    "\u2028",
+    "\u2029",
+):
+    contract = base.replace(
+        "**Status**: In Progress\n",
+        f"**Status**: In Progress{separator}## Objective{separator}First objective\n",
+    )
+    change_objective = sub("First objective", "Changed objective")
+    row(f"contract after {separator!r}", contract, change_objective, "stale", "stale")
+    digest_case(f"contract after {separator!r}", contract, change_objective, False)
+    p = sign(contract, "masked")
+    check(
+        f"E heading after {separator!r} ends the lifecycle header",
+        new.lifecycle_line_numbers(p) == (3, None),
+        str(new.lifecycle_line_numbers(p)),
+    )
+    raw_prefix = f"# Task{separator}**Status**: In Progress{separator}"
+    p = sign(raw_prefix + PLACEHOLDER, "masked")
+    check(
+        f"E writer preserves the final {separator!r} in the prefix",
+        p.read_bytes().startswith((raw_prefix + "<!-- reviewed:").encode("utf-8"))
+        and state(p) == "valid",
+    )
 digest_case(
     "marker date rewritten, same hash",
     base,

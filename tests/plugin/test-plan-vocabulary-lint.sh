@@ -80,6 +80,7 @@ for word in "Not Started" "In Progress" "In Review" "Blocked" "Paused"; do
 	expect "format 2: non-final '$word'" pass - "$(plan "**Status**: $word\n$F2")"
 done
 expect "format 2: Shipped with a date" pass - "$(plan "**Status**: Shipped\n**Completed**: 2026-12-05\n$F2")"
+expect "format 2: lifecycle values separated by bare CR" pass - "$(plan "$F2**Status**: Shipped\r**Completed**: 2026-12-05\n")"
 expect "format 2: unknown word" fail "not one of" "$(plan "**Status**: Done\n$F2")"
 expect "format 2: legacy word Complete" fail "not one of" "$(plan "**Status**: Complete\n$F2")"
 expect "format 2: trailing free text" fail "not one of" "$(plan "**Status**: Shipped (PR #1)\n**Completed**: 2026-12-05\n$F2")"

@@ -169,6 +169,9 @@ def _hash_stripped(plan_text: str) -> str:
 
 
 _LIFECYCLE_PREFIXES = ("**Status**:", "**Completed**:")
+# The single-character line endings recognized by str.splitlines, which
+# treats CRLF as one terminator. Keep all of them in the signed bytes.
+_LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 
 
 def _lifecycle_spans(plan_text: str, bound: int) -> list[tuple[int, int, int] | None]:
@@ -176,9 +179,9 @@ def _lifecycle_spans(plan_text: str, bound: int) -> list[tuple[int, int, int] | 
     the header block of ``plan_text[:bound]``.
 
     Returns ``[status, completed]``; each entry is ``(line_number, value_start,
-    value_end)`` or ``None``. ``line_number`` is 1-based, counted by ``\\n``.
-    The value runs from just after the colon (spacing included) to the end of
-    the line content: the terminator (``\\n`` or ``\\r\\n``) is not part of it.
+    value_end)`` or ``None``. ``line_number`` is 1-based, counted by
+    ``splitlines`` like the marker and phase parsers. The value runs from just
+    after the colon (spacing included) to the end of the line content.
 
     The header block ends at the first unfenced line that starts with ``## ``,
     or at ``bound`` (the marker line) when there is none. A line must start at
@@ -189,8 +192,8 @@ def _lifecycle_spans(plan_text: str, bound: int) -> list[tuple[int, int, int] | 
     found: list[tuple[int, int, int] | None] = [None, None]
     in_fence = False
     pos = 0
-    for line_no, raw in enumerate(plan_text[:bound].split("\n"), start=1):
-        content = raw.rstrip("\r")
+    for line_no, raw in enumerate(plan_text[:bound].splitlines(keepends=True), start=1):
+        content = raw.rstrip(_LINE_BREAKS)
         if FENCE_RE.match(content):
             in_fence = not in_fence
         elif not in_fence:
@@ -199,7 +202,7 @@ def _lifecycle_spans(plan_text: str, bound: int) -> list[tuple[int, int, int] | 
             for k, prefix in enumerate(_LIFECYCLE_PREFIXES):
                 if found[k] is None and content.startswith(prefix):
                     found[k] = (line_no, pos + len(prefix), pos + len(content))
-        pos += len(raw) + 1
+        pos += len(raw)
     return found
 
 
@@ -263,18 +266,31 @@ def lifecycle_line_numbers(
 ) -> tuple[int | None, int | None]:
     """Return the 1-based line numbers of the masked ``**Status**:`` and
     ``**Completed**:`` lines (``None`` for a line the plan lacks or that the
-    mask does not match). The one locator: the lifecycle edit in update-docs and
-    ``/dev-plan complete`` and the plan lints call it, so no reader re-derives
-    which line is masked."""
+    mask does not match). Used by the lifecycle edit in update-docs and
+    ``/dev-plan complete``."""
     plan = _read_plan(plan_path)
     status, completed = _lifecycle_spans(plan, _marker_bound(plan))
     return (status[0] if status else None, completed[0] if completed else None)
 
 
+def lifecycle_values(plan_path: str | Path) -> tuple[str | None, str | None]:
+    """Return the maskable values, preserving spacing and distinguishing an
+    empty value from an absent field. The plan lints use the same spans as the
+    hash instead of looking up a line with their shell's line delimiters.
+    """
+    plan = _read_plan(plan_path)
+    status, completed = _lifecycle_spans(plan, _marker_bound(plan))
+    return (
+        plan[status[1] : status[2]] if status else None,
+        plan[completed[1] : completed[2]] if completed else None,
+    )
+
+
 def marker_holds_masked_hash(plan_path: str | Path) -> bool:
     """True when the plan has a real marker whose recorded hash equals the masked
-    hash. False for a missing, placeholder or stale marker. When the masked and
-    unmasked hashes are equal (a plan with nothing maskable) this is also True."""
+    hash. False for a missing, placeholder or stale marker. A legacy marker
+    also matches if its signed prefix already had empty lifecycle values.
+    """
     marker = read_marker(plan_path)
     if marker is None:
         return False
@@ -326,7 +342,7 @@ def write_marker(plan_path: str | Path, when: date | None = None) -> str:
     # never written above the marker, leaving the plan stale the instant it is
     # marked. Hash exactly what lands above the marker.
     above_text = above
-    if above_text and not above_text.endswith("\n"):
+    if above_text and above_text[-1] not in _LINE_BREAKS:
         above_text += "\n"
 
     # The recorded hash is the masked one: the Status and Completed values do
