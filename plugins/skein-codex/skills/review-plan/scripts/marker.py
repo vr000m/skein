@@ -416,25 +416,22 @@ def marker_is_stale(plan_path: str | Path) -> bool | None:
     return recorded_sha not in (_masked_hash(plan), _unmasked_hash(plan))
 
 
-def signed_prefix_sha256(plan_path: str | Path) -> str | None:
-    """Return the sha256 hex digest of the plan's bytes from its first byte
-    through the end of its marker line (the last unfenced marker or
-    placeholder line, terminator included), or ``None`` without one.
+def signed_prefix_sha256(
+    plan_path: str | Path, *, mask_lifecycle: bool = True
+) -> str | None:
+    """Digest the plan through the marker line, including its terminator.
 
-    `/update-docs` compares this digest before and after a promotion's writes.
-    ``classify_marker`` alone cannot catch every above-the-workspace edit: a
-    rewritten marker date keeps the same hash and still classifies ``valid``.
-    The file is read as bytes, so line endings are compared exactly. The
-    Status and Completed values are masked (the same rule as the plan hash), so
-    a lifecycle edit leaves the digest unchanged while any other edit, a
-    rewritten marker date, or a change to a line terminator changes it.
+    Return ``None`` without a real marker or placeholder. Lifecycle edits use
+    the masked digest. Decision Promotion passes ``mask_lifecycle=False`` to
+    check every byte through the marker after its below-marker write.
     """
     text = _read_plan(plan_path)
     span = _marker_line_span(text)
     if span is None:
         return None
-    masked = _masked_prefix(text, span[0], span[1])
-    return hashlib.sha256(masked.encode("utf-8")).hexdigest()
+    start, end = span
+    prefix = _masked_prefix(text, start, end) if mask_lifecycle else text[:end]
+    return hashlib.sha256(prefix.encode("utf-8")).hexdigest()
 
 
 def classify_marker(plan_path: str | Path) -> str:

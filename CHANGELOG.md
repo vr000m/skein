@@ -19,6 +19,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ### Fixed
 - The lifecycle mask follows the same line boundaries as the marker and phase parsers. A bare carriage return after a lifecycle value cannot exclude the following contract text from sign-off.
+- Decision Promotion verifies every byte through the review marker. Ordinary lifecycle edits use a separate check that requires both header fields and restores the original bytes if validation fails.
 
 ### Upgrading
 - All three harness plugins must be at 0.15.0 or later before any plan is re-signed.

@@ -57,6 +57,10 @@ for mirror in "${MIRRORS[@]}"; do
 		has "$mirror/skills/$skill/SKILL.md" "defer the whole edit" "defer sentence"
 		has "$mirror/skills/$skill/SKILL.md" "restore the saved bytes" "restore sentence"
 	done
+	has "$mirror/skills/update-docs/SKILL.md" \
+		"Both lines must exist even for a Status-only edit." "both lifecycle fields required"
+	has "$mirror/skills/update-docs/SKILL.md" "mask_lifecycle=True" "masked lifecycle check"
+	has "$mirror/skills/update-docs/SKILL.md" "mask_lifecycle=False" "exact promotion check"
 done
 
 has "plugins/skein-pi/extension.ts" "lifecycle mask" "Pi extension prompt states the masked rule"

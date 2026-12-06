@@ -375,11 +375,11 @@ check_mirror() {
 	expect_text "$name: ordinary apply defers edits to the signed source-plan prefix" "$apply_phase" \
 		'If the plan has a valid marker, apply only edits below it'
 	expect_text "$name: ordinary apply defers other above-marker edits" "$apply_phase" \
-		'above-marker edits as deferred pending separate review'
+		'Report any other above-marker edits as deferred pending separate review'
 	expect_text "$name: ordinary apply carves out the lifecycle values" "$apply_phase" \
 		'Lifecycle carve-out: the one above-marker exception is the value of the plan'"'"'s first `**Status**:` line and first `**Completed**:` line'
 	expect_text "$name: ordinary apply preserves the signed prefix even when no record is approved" "$apply_phase" \
-		'Preserve the marker and signed prefix for the rest of this invocation, including when no record is approved.'
+		'After the lifecycle check, preserve the marker and all above-marker bytes for the rest of this invocation, including when no record is approved.'
 	expect_text "$name: promotion follows ordinary edits" "$section" \
 		'after the Phase 3 report and any ordinary Phase 4 edits'
 	# Write preflight: before the offer and again immediately before the write.
@@ -395,7 +395,7 @@ check_mirror() {
 	expect_text "$name: step 7 compares the signed-prefix digest" "$section" \
 		'the same `signed-prefix-sha256=` line it printed before the first write'
 	expect_text "$name: the classifier prints the signed-prefix digest" "$section" \
-		'print("signed-prefix-sha256=%s" % marker.signed_prefix_sha256(sys.argv[1]))'
+		'print("signed-prefix-sha256=%s" % marker.signed_prefix_sha256(sys.argv[1], mask_lifecycle=False))'
 	expect_text "$name: re-runs the preflight immediately before the first write" "$section" \
 		'Immediately before the first write, re-run the step 3 preflight over the same paths and write nothing unless it exits `0`.'
 	local pre_at offer_at recheck_at write_at
@@ -742,12 +742,12 @@ classifier_script() {
 
 # run_marker_integrity <name> <plugin>: step 7's rule (accept only `valid`
 # with the pre-write digest) over {below-marker link, marker date rewritten,
-# above-marker edit}. The rewritten date keeps the hash and classifies
-# `valid`, so it is the cell the digest alone refuses.
+# lifecycle edits, above-marker edit}. The date and lifecycle edits keep the
+# hash and classify `valid`, so the digest alone refuses those cells.
 run_marker_integrity() {
 	local name="$1" plugin="$2" script plan out before state digest verdict cell want
 	script="$(classifier_script "$plugin")"
-	for cell in below-link:accept date-changed:refuse above-edit:refuse; do
+	for cell in below-link:accept date-changed:refuse status-changed:refuse completed-changed:refuse above-edit:refuse; do
 		want="${cell#*:}"
 		cell="${cell%%:*}"
 		plan="$tmp/integrity-$name-$cell.md"
@@ -757,6 +757,8 @@ run_marker_integrity() {
 		case "$cell" in
 		below-link) printf -- '- `docs/decisions/20261125-new.md`: New\n' >>"$plan" ;;
 		date-changed) sed -i.bak -E 's/^(<!-- reviewed: )[0-9]{4}-[0-9]{2}-[0-9]{2}( @ [0-9a-f]{40} -->)$/\11999-01-01\2/' "$plan" ;;
+		status-changed) sed -i.bak 's/^\*\*Status\*\*:.*/**Status**: In Review/' "$plan" ;;
+		completed-changed) sed -i.bak 's/^\*\*Completed\*\*:.*/**Completed**: 1999-01-01/' "$plan" ;;
 		above-edit) sed -i.bak 's/^## Objective$/## Objective (edited)/' "$plan" ;;
 		esac
 		out="$(PLAN="$plan" SKILL_DIR="$REPO_ROOT/plugins/$plugin/skills/update-docs" bash -e <<<"$script")"
@@ -765,7 +767,7 @@ run_marker_integrity() {
 		verdict=refuse
 		[[ "$state" == valid && "$digest" == "${before#*$'\n'}" ]] && verdict=accept
 		if [[ "${before%%$'\n'*}" == valid && "$verdict" == "$want" ]] &&
-			{ [[ "$cell" != date-changed ]] || [[ "$state" == valid ]]; }; then
+			{ [[ "$cell" != *-changed ]] || [[ "$state" == valid ]]; }; then
 			pass "$name: marker integrity, $cell: $state, digest $([[ "$digest" == "${before#*$'\n'}" ]] && echo same || echo changed) -> $verdict"
 		else
 			fail "$name: marker integrity, $cell: before '${before%%$'\n'*}', after '$state', verdict $verdict (want $want)"
