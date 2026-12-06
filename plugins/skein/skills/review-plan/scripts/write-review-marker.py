@@ -17,9 +17,9 @@ Behaviour:
     the marker must never be silently buried below the workspace.
   * Warns on stderr (still exit 0, marker still written) when the plan has no
     maskable ``**Completed**:`` line: without one, a later completion date is a
-    contract edit and stales the marker. The script is format-blind: it never
-    reads ``**Plan format**`` and refuses nothing; the format-2 lint fails a
-    missing line in skein's own CI.
+    contract edit and stales the marker. The script is format-blind. In skein's
+    CI, the format-2 lint fails a missing ``**Completed**:`` line only once the
+    plan is ``Shipped``.
   * Otherwise calls ``write_marker(plan_path)`` and prints the recorded sha to
     stdout.
 

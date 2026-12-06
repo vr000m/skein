@@ -114,7 +114,7 @@ For each discovered document, compare its content against the branch diff and pr
 ### Dev Plans (`docs/dev_plans/*.md`)
 Look for the plan most relevant to the current branch (match by branch name in header, or by recency).
 Check:
-- [ ] **Status header** — should it be updated? (e.g., "In Progress" to "Complete", version bumped)
+- [ ] **Status header** — should it be updated? (e.g., "In Progress" to "Shipped", version bumped)
 - [ ] **Component field** — does the plan have a `**Component**` header field (the subsystem/skill area used for grouping in `/plan-view` and the index)? If absent, flag it so the author can add one (a plan without it groups as `(uncategorized)`). The plan is the source of truth for component — do not invent a value; flag for the author.
 - [ ] **Unchecked boxes** — are there checklist items that the diff shows are now done?
 - [ ] **Missing items** — did the implementation add work not in the plan? (new files, phases, or decisions)
