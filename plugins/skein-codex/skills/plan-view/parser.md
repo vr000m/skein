@@ -75,6 +75,21 @@ owner: Varun
 
 Detected by a leading `^---\n` followed by a closing `\n---\n`, **or** a closing `---` as the final line with no trailing newline (including frontmatter-only files, where the body is then empty). Parsed with a tiny line-by-line `key: value` reader (no PyYAML dependency).
 
+## Plan format
+
+The plan page shows the first `**Plan format**: N` or `**Plan format:** N` line in the header. The header ends at the first line starting with `## ` or `<!-- reviewed:`, whichever comes first. The parser reads these lines even inside fences. It trims spaces and tabs around the value and displays decimal digits as a number without leading zeros. Plan format is informational and contributes to the render sha.
+
+| Case | Displayed format |
+|---|---|
+| Field absent | `1` |
+| `**Plan format**: 1` | `1` |
+| `**Plan format**: 2` | `2` |
+| Non-integer or empty value | `1` |
+| `**Plan format**: 3` | `3` |
+| `**Plan format**: 0` | `0` |
+| Duplicate field in the header | Display value from the first field |
+| Field after the first `## ` heading or review marker | `1` if the header has no field |
+
 ## PR / branch refs
 
 - `PR #(\d+)` — captures all matches in the status header.

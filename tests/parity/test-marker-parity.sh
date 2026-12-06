@@ -5,7 +5,8 @@
 # the dropped-newline staleness bug.
 #
 # Part (a) — Anchored byte-identity. scripts/marker.py is the NAMED ANCHOR.
-# Every operative copy (conduct skein/codex, review-plan skein/codex) must be
+# Every operative copy (the COPIES list: conduct, review-plan, update-docs and
+# dev-plan across the Claude, Codex and Pi mirrors) must be
 # byte-identical to it (diff -q). A one-sided edit to the hash logic in any
 # mirror would silently make the plugins disagree on plan staleness; anchoring
 # every copy to a single canonical file (rather than a pairwise/4-way mutual
@@ -49,7 +50,31 @@ COPIES=(
 	"$ROOT_DIR/plugins/skein/skills/update-docs/scripts/marker.py"
 	"$ROOT_DIR/plugins/skein-codex/skills/update-docs/scripts/marker.py"
 	"$ROOT_DIR/plugins/skein-pi/skills/update-docs/scripts/marker.py"
+	"$ROOT_DIR/plugins/skein-pi/skills/review-plan/scripts/marker.py"
+	"$ROOT_DIR/plugins/skein-pi/skills/conduct/marker.py"
+	"$ROOT_DIR/plugins/skein/skills/dev-plan/scripts/marker.py"
+	"$ROOT_DIR/plugins/skein-codex/skills/dev-plan/scripts/marker.py"
+	"$ROOT_DIR/plugins/skein-pi/skills/dev-plan/scripts/marker.py"
 )
+
+# Every marker.py under a search root that is not in COPIES. The guard below
+# runs it over plugins/ so a new copy cannot ship unguarded, and over a scratch
+# tree holding one unlisted copy to prove the guard fails when it should.
+unlisted_copies() {
+	local search_root="$1" found copy listed
+	while IFS= read -r found; do
+		listed=0
+		for copy in "${COPIES[@]}"; do
+			if [[ "$found" == "$copy" ]]; then
+				listed=1
+				break
+			fi
+		done
+		if [[ "$listed" -eq 0 ]]; then
+			printf '%s\n' "$found"
+		fi
+	done < <(find "$search_root" -name marker.py -type f -not -path '*/__pycache__/*' | sort)
+}
 
 pass_count=0
 fail_count=0
@@ -80,6 +105,26 @@ else
 		fi
 	done
 fi
+
+# --- (a2) Completeness: no marker.py under plugins/ is missing from COPIES ----
+unlisted="$(unlisted_copies "$ROOT_DIR/plugins")"
+if [[ -n "$unlisted" ]]; then
+	fail "marker.py not listed in COPIES (add it, or it ships unguarded):"
+	printf '  %s\n' "$unlisted"
+else
+	pass "every marker.py under plugins/ is listed in COPIES (${#COPIES[@]} copies)"
+fi
+
+# Negative test: the guard must fail on an unlisted copy.
+guard_scratch="$(mktemp -d)"
+mkdir -p "$guard_scratch/plugins/rogue"
+cp "$ANCHOR" "$guard_scratch/plugins/rogue/marker.py"
+if [[ -n "$(unlisted_copies "$guard_scratch/plugins")" ]]; then
+	pass "completeness guard fires on an unlisted marker.py copy"
+else
+	fail "completeness guard did not fire on an unlisted marker.py copy"
+fi
+rm -rf "$guard_scratch"
 
 # --- (b) Behavioural round-trip across edge-case fixtures --------------------
 # Run only when the anchor exists and git is available (write_marker shells to

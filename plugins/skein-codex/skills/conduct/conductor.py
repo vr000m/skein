@@ -48,7 +48,13 @@ from .fileutil import (
     validate_plan_id,
 )
 from .lock import LockError, StateLock, lock_is_held
-from .marker import compute_plan_hash, marker_is_stale, read_marker, write_marker
+from .marker import (
+    compute_plan_hash,
+    compute_unmasked_plan_hash,
+    marker_is_stale,
+    read_marker,
+    write_marker,
+)
 from .parser import Phase, files_overlap, parse_phases
 from .progress import compute_staged_diff_stat, iteration_signature
 from .repo_probes import (
@@ -664,7 +670,10 @@ def _state_matches_plan(state: dict, opts: ConductOptions, plan_hash: str) -> bo
         return False
     if Path(plan_path).resolve() != opts.plan_path.resolve():
         return False
-    return state.get("plan_content_hash") == plan_hash
+    stored_hash = state.get("plan_content_hash")
+    return stored_hash == plan_hash or stored_hash == compute_unmasked_plan_hash(
+        opts.plan_path
+    )
 
 
 def _state_path_matches_plan(state: dict, opts: ConductOptions) -> bool:

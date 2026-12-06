@@ -64,13 +64,18 @@ If you are developing against a local clone instead, swap the marketplace source
 
 If you are migrating from the older flat layout (skills installed directly under `~/.claude/skills/` and `~/.codex/skills/`), use `scripts/delete-skills.sh` to remove the immutable 11-skill migration-era set after verifying the plugin install loads correctly. It deliberately preserves the post-migration `grill`, `release`, and `review-gauntlet` directories. The cleanup regression test is `uvx pytest tests/parity/test_delete_skills.py -q`.
 
+### Upgrading to 0.15.0
+
+0.15.0 masks the `**Status**:` and `**Completed**:` values when signing a plan, so later edits to those values keep the marker valid. Existing unmasked signatures still validate while the signed bytes match. All three harness plugins must be at 0.15.0 or later before any plan is re-signed. An older reader can report a masked signature as stale. Pi has no version field: install the release tag `v0.15.0` or its commit SHA, and do not sign a plan from a Pi local checkout of this branch before the release. To re-pin Pi, run `pi install git:github.com/vr000m/skein@v0.15.0`.
+
 ## Pi package
 
 The repository also contains a Pi package at the root `package.json`. Install a
 local checkout with `pi install /absolute/path/to/skein`, or install a pinned
 Git revision with `pi install git:github.com/vr000m/skein@COMMIT_SHA`. Pi skills
 use `/skill:skein-<name>` and are explicitly allowlisted; they do not provide
-the Claude/Codex `skein:` namespace.
+the Claude/Codex `skein:` namespace. Pi conduct requires `python3` on `PATH`
+that resolves to Python 3.11 or newer for review-marker verification.
 
 The Pi package currently exposes `show-me`, `content-draft`, `content-review`,
 `update-docs`, `dev-plan`, `grill`, `deep-review`, `review-plan`,

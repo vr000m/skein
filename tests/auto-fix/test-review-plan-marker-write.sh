@@ -144,7 +144,7 @@ placeholder="$scratch/placeholder.md"
 } >"$placeholder"
 
 set +e
-sha_out="$(python3 "$ENTRYPOINT" "$placeholder" 2>&1)"
+sha_out="$(python3 "$ENTRYPOINT" "$placeholder" 2>/dev/null)"
 rc=$?
 set -e
 if [[ $rc -eq 0 ]]; then

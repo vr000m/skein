@@ -995,7 +995,7 @@ The **review marker** is a single HTML-comment line written into the plan file. 
 ```
 
 - `YYYY-MM-DD` — today's date.
-- `<hash>` — 40-character SHA-1 from `git hash-object` of the plan content **above** the marker line. Anything on the marker line or below it is excluded from hashing. This means the user (or `/conduct`) can tick `## Progress` checkboxes or append `## Findings` after review without invalidating the marker. The hash is **byte-faithful**: `above_marker` is the bytes above the marker line verbatim — any blank line immediately above the marker and the original line endings (LF/CRLF) are preserved, never trimmed or normalized. `/conduct` validates with the same byte-faithful slice, so the two agree.
+- `<hash>` — 40-character SHA-1 from `git hash-object` of the plan content **above** the marker line, with the value of the first unfenced `**Status**:` and `**Completed**:` header lines removed (the lifecycle mask). Anything on the marker line or below it is excluded from hashing. This means the user (or `/conduct`) can tick `## Progress` checkboxes or append `## Findings` after review without invalidating the marker. The hash preserves every remaining byte, including any blank line immediately above the marker and the original line endings. `/conduct` uses the same slice and lifecycle mask.
 
 Procedure:
 
@@ -1005,7 +1005,7 @@ The marker is written by the bundled deterministic entrypoint — **never** by h
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/write-review-marker.py <reviewed-plan>
 ```
 
-Capture its stdout — the 40-character SHA-1 it recorded. The entrypoint locates the marker divider (the last unfenced, column-zero real marker or template placeholder), hashes the bytes above it **verbatim** (trailing blank line and original line endings preserved, never trimmed or normalized), composes the marker with today's date and that hash, and writes the plan back. `/conduct` validates with the same byte-faithful slice, so the two agree.
+Capture its stdout — the 40-character SHA-1 it recorded. The entrypoint locates the marker divider (the last unfenced, column-zero real marker or template placeholder), applies the lifecycle mask to the bytes above it, and writes today's date and the resulting hash into the marker. It preserves the existing contract bytes and line endings. `/conduct` validates with the same slice and mask. The entrypoint warns on stderr (exit 0, marker still written) when the plan has no `**Completed**:` line above the marker, because adding one later would stale the marker.
 
 If `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/scripts/write-review-marker.py` is absent, **abort with a clear error** — NEVER fall back to hand-computing the hash or running an unbundled script. The byte-faithfulness guarantee holds only when the bundled entrypoint runs (this mirrors the auto-fix applier's abort-if-absent contract above).
 

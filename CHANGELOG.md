@@ -4,6 +4,27 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-05
+
+### Added
+- Lifecycle mask for the review marker: the `**Status**:` and `**Completed**:` values no longer stale a signed plan. Two-hash acceptance keeps plans signed under the old rule valid.
+- `**Plan format**: N` header field and one Status vocabulary (Not Started, In Progress, In Review, Blocked, Paused, Shipped) in the dev-plan template; plan-view shows the plan format (read from the header only, so a field below the review marker is ignored).
+- `scripts/lint-plan-vocabulary.sh`, `scripts/lint-plan-index.sh` and `scripts/lint-plan-checklist.sh`, run under `just plugin-tests`.
+- `marker.py` bundled into dev-plan in all three mirrors and copied into Pi conduct (12 copies); the parity guard enumerates them.
+
+### Changed
+- dev-plan Status Values use the single vocabulary; the template uses plain bullets under Testing Notes and Acceptance Criteria, with Progress as the only done-source.
+- `write-review-marker.py` warns when the plan has no `**Completed**:` line.
+- `update-docs` and `/dev-plan complete` carry a lifecycle carve-out so completing a plan does not stale its marker.
+
+### Fixed
+- The lifecycle mask follows the same line boundaries as the marker and phase parsers. A bare carriage return after a lifecycle value cannot exclude the following contract text from sign-off.
+- Decision Promotion verifies every byte through the review marker. Ordinary lifecycle edits use a separate check that requires both header fields and restores the original bytes if validation fails.
+
+### Upgrading
+- All three harness plugins must be at 0.15.0 or later before any plan is re-signed.
+- Pi has no version field: install the release tag `v0.15.0` or its commit SHA, and do not sign a plan from a Pi local checkout of this branch before the release.
+
 ## [0.14.0] - 2026-12-04
 
 ### Added
@@ -377,7 +398,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/vr000m/skein/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/vr000m/skein/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/vr000m/skein/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/vr000m/skein/compare/v0.11.1...v0.12.0

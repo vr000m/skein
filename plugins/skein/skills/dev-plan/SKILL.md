@@ -54,7 +54,7 @@ Before creating a plan, check the current branch:
 
 Every plan must include these sections (see template.md for full format):
 
-1. **Header** - Status, **Component**, assignee, priority, branch, dates, objective. For `**Component**`: name the subsystem or skill area this plan touches (it groups the plan in `/plan-view` and the `dev_plans/README.md` index). Reuse an existing component value when one fits — scan sibling plans' `**Component**` fields (`rg '^\*\*Component\*\*' docs/dev_plans/`) and prefer an existing label over inventing a near-duplicate. Infer a sensible value from the objective/slug and confirm with the user. Omit only if genuinely cross-cutting; plan-view will group it as `(uncategorized)`.
+1. **Header** - Status, **Component**, **Plan format**, assignee, priority, branch, dates, objective. For `**Component**`: name the subsystem or skill area this plan touches (it groups the plan in `/plan-view` and the `dev_plans/README.md` index). Reuse an existing component value when one fits — scan sibling plans' `**Component**` fields (`rg '^\*\*Component\*\*' docs/dev_plans/`) and prefer an existing label over inventing a near-duplicate. Infer a sensible value from the objective/slug and confirm with the user. Omit only if genuinely cross-cutting; plan-view will group it as `(uncategorized)`.
    - `**Review Gates:**` *(optional)* — `none | full`, default `none`. An above-marker header contract field (plans carry no YAML frontmatter — this is an inline markdown header line, written the same way as `**Status**`/`**Component**`/`**Branch**`). `/conduct` and `/fan-out` read this field at their respective terminal seams to decide whether to auto-chain `review-gauntlet`: `full` runs all logical gate slots (Codex reports unsupported slots as gated/deferred). Absent or `none` is a strict no-op. There is no `quick` value on the Claude side — `review-gauntlet` has no gate `/code-review` can run through; run `/code-review xhigh --fix` yourself for a fast pass. Any other value (including the retired `quick`, or a typo) is treated as `none` by both Claude-side readers (`conduct` and `fan-out`), but with a warning naming the unrecognized value — it never silently claims to have run. This is Claude-only: the Codex mirror still supports `quick` and is unaffected, so a plan authored with `quick` runs a gate on Codex and no-ops (with a warning) on Claude. Because the field sits above the review marker, changing it after `/review-plan` invalidates the marker hash and forces re-review — this is intended: opting a plan into automated review gates is a contract decision, not a runtime tweak.
 2. **Context** - Background, why this work is needed
 3. **Requirements** - Specific requirements and constraints
@@ -205,7 +205,7 @@ These diagrams routinely label nodes and edges with slash-commands and `{{PLACEH
 6. When using `/deep-review`, make sure the plan's `## Review Focus` section is current before starting the review pass
 
 ### Post-Implementation
-1. Mark status as Complete
+1. Set a format-2 plan to `In Review` when its PR opens and to `Shipped` with the completion date when merged or released
 2. Fill in final testing results
 3. Document outcomes and learnings
 4. Run `/deep-review` before merge to catch issues that slipped through implementation
@@ -213,10 +213,28 @@ These diagrams routinely label nodes and edges with slash-commands and `{{PLACEH
 
 ## Status Values
 
+`**Plan format**: N` is an informational header field signed as part of the contract above the review marker. The template emits `2` for new plans. If the field is absent, the plan is format 1. The vocabulary lint keys its strictness on the format. `write-review-marker.py` ignores the field.
+
+Format-2 headers use the bold-line `**Status**:` layout and one of these exact values.
+
 - `Not Started` - Plan created but work hasn't begun
 - `In Progress` - Actively working on implementation
+- `In Review` - PR is open
 - `Blocked` - Waiting on external dependency or decision
-- `Complete` - All acceptance criteria met
+- `Paused` - Work has been deliberately parked
+- `Shipped` - Work has been merged or released
+
+`**Completed**:` is a date field. Leave the date unset for non-final statuses using `YYYY-MM-DD (fill when done)`. For `Shipped`, enter the completion date as `YYYY-MM-DD`.
+
+Format 1 accepts the same words plus `Complete`, `Completed` and `Done` as leading status values. Any of these can have a free-text suffix and appear as `**Status**:`, `**Status:**` or a table row. Preserve existing format-1 status lines.
+
+### `/dev-plan complete`: lifecycle edit
+
+When `complete` sets `**Status**` and `**Completed**`, edit only the two existing header values (the lifecycle mask). Use `"${CLAUDE_PLUGIN_ROOT}"/skills/dev-plan/scripts/marker.py` through Python 3.11 or newer with `python3 -I -B -S` and that module's directory inserted explicitly into `sys.path`, as in the update-docs lifecycle check.
+
+Before editing, require `classify_marker` to return `valid`, `marker_holds_masked_hash` to return true, and `lifecycle_line_numbers` to locate both fields. If a field is missing or uses an unmaskable form, defer the whole edit. Ask the user to add or convert the header line by hand, then re-sign with `/review-plan`. If both fields exist and the marker needs a new signature, ask the user to re-sign with `/review-plan` before retrying.
+
+Immediately before the edit, save the plan's exact bytes and require a digest from `signed_prefix_sha256(plan, mask_lifecycle=True)`. Use the returned logical line numbers (`str.splitlines()` numbering), and preserve the prefixes and line endings. Set a format-2 plan to `Shipped` and enter its actual completion date in the same edit. Immediately re-run `classify_marker` and the masked digest check. If the write or check fails, the state is anything other than `valid`, or the digest is missing or differs, restore the saved bytes and report the failure.
 
 ## README.md Task Table
 

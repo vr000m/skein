@@ -15,6 +15,16 @@ Locating the marker: the final marker-shaped line in the file wins. Marker-
 shaped text in prose or code fences earlier in the plan is ignored. If no
 marker line exists, the plan is hashed as-is.
 
+Lifecycle mask: the *value* of the first unfenced ``**Status**:`` line and the
+first unfenced ``**Completed**:`` line in the header block (everything above
+the first ``## `` heading, or above the marker when there is none) is removed
+before hashing, so a plan's status and completion date can change after
+sign-off without staling the marker. The prefix and the line terminator stay in
+the hashed bytes. ``lifecycle_line_numbers`` is the one locator for those two
+lines; ``marker_holds_masked_hash`` says whether a plan was signed under the
+masked rule. A marker signed under the old (unmasked) rule is still accepted,
+so an old-signed plan stays valid until it is re-signed.
+
 Note on crypto: the hash is SHA-1 (via ``git hash-object``). This is a
 drift-detection stop-sign for plan edits, not a cryptographic authentication
 of the plan body — an adversary who can edit the plan can also rewrite the
@@ -158,19 +168,133 @@ def _hash_stripped(plan_text: str) -> str:
     return proc.stdout.decode("utf-8").strip()
 
 
-def compute_plan_hash(plan_path: str | Path) -> str:
-    """Return ``git hash-object`` of the plan with marker stripped per the rule
-    above. Streams via stdin — no temp file is created on disk.
+_LIFECYCLE_PREFIXES = ("**Status**:", "**Completed**:")
+# The single-character line endings recognized by str.splitlines, which
+# treats CRLF as one terminator. Keep all of them in the signed bytes.
+_LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 
-    Reads the file as bytes and decodes explicitly rather than via
+
+def _lifecycle_spans(plan_text: str, bound: int) -> list[tuple[int, int, int] | None]:
+    """Locate the first unfenced ``**Status**:`` and ``**Completed**:`` lines in
+    the header block of ``plan_text[:bound]``.
+
+    Returns ``[status, completed]``; each entry is ``(line_number, value_start,
+    value_end)`` or ``None``. ``line_number`` is 1-based, counted by
+    ``splitlines`` like the marker and phase parsers. The value runs from just
+    after the colon (spacing included) to the end of the line content.
+
+    The header block ends at the first unfenced line that starts with ``## ``,
+    or at ``bound`` (the marker line) when there is none. A line must start at
+    column 0 with the exact prefix: an indented or list-item line, the
+    ``**Status:**`` form and a table row do not match. Fence tracking uses the
+    same ``FENCE_RE`` toggle as the marker scan.
+    """
+    found: list[tuple[int, int, int] | None] = [None, None]
+    in_fence = False
+    pos = 0
+    for line_no, raw in enumerate(plan_text[:bound].splitlines(keepends=True), start=1):
+        content = raw.rstrip(_LINE_BREAKS)
+        if FENCE_RE.match(content):
+            in_fence = not in_fence
+        elif not in_fence:
+            if content.startswith("## "):
+                break
+            for k, prefix in enumerate(_LIFECYCLE_PREFIXES):
+                if found[k] is None and content.startswith(prefix):
+                    found[k] = (line_no, pos + len(prefix), pos + len(content))
+        pos += len(raw)
+    return found
+
+
+def _masked_prefix(plan_text: str, bound: int, end: int) -> str:
+    """Return ``plan_text[:end]`` with the lifecycle value bytes of the header
+    block (located within ``plan_text[:bound]``) removed. ``end >= bound``."""
+    spans = sorted((s[1], s[2]) for s in _lifecycle_spans(plan_text, bound) if s)
+    parts = []
+    pos = 0
+    for start, stop in spans:
+        parts.append(plan_text[pos:start])
+        pos = stop
+    parts.append(plan_text[pos:end])
+    return "".join(parts)
+
+
+def _marker_bound(plan_text: str) -> int:
+    """Offset where the hash boundary line starts, or the text length if the
+    plan has none."""
+    span = _marker_line_span(plan_text)
+    return len(plan_text) if span is None else span[0]
+
+
+def _masked_hash(plan_text: str) -> str:
+    bound = _marker_bound(plan_text)
+    return _hash_stripped(_masked_prefix(plan_text, bound, bound))
+
+
+def _unmasked_hash(plan_text: str) -> str:
+    return _hash_stripped(strip_marker_for_hashing(plan_text))
+
+
+def _read_plan(plan_path: str | Path) -> str:
+    """Read the plan as bytes and decode explicitly rather than via
     ``read_text``: ``read_text`` applies universal-newline translation
     (CRLF/CR → LF), which would silently rewrite line endings before hashing
     and make a CRLF plan hash differently from its on-disk bytes. The hash must
     match ``git hash-object`` of the literal above-marker bytes, so the read
-    must be byte-faithful too.
+    must be byte-faithful too."""
+    return Path(plan_path).read_bytes().decode("utf-8")
+
+
+def compute_plan_hash(plan_path: str | Path) -> str:
+    """Return the masked plan hash: ``git hash-object`` of the bytes above the
+    marker with the Status and Completed values removed (see the module
+    docstring). This is the hash ``write_marker`` records. Streams via stdin —
+    no temp file is created on disk.
     """
-    plan = Path(plan_path).read_bytes().decode("utf-8")
-    return _hash_stripped(strip_marker_for_hashing(plan))
+    return _masked_hash(_read_plan(plan_path))
+
+
+def compute_unmasked_plan_hash(plan_path: str | Path) -> str:
+    """Return ``git hash-object`` of the literal above-marker bytes: the hash an
+    old-signed plan's marker records. Kept beside :func:`compute_plan_hash` so a
+    caller that must accept an old-signed hash can name it explicitly."""
+    return _unmasked_hash(_read_plan(plan_path))
+
+
+def lifecycle_line_numbers(
+    plan_path: str | Path,
+) -> tuple[int | None, int | None]:
+    """Return the 1-based line numbers of the masked ``**Status**:`` and
+    ``**Completed**:`` lines (``None`` for a line the plan lacks or that the
+    mask does not match). Used by the lifecycle edit in update-docs and
+    ``/dev-plan complete``."""
+    plan = _read_plan(plan_path)
+    status, completed = _lifecycle_spans(plan, _marker_bound(plan))
+    return (status[0] if status else None, completed[0] if completed else None)
+
+
+def lifecycle_values(plan_path: str | Path) -> tuple[str | None, str | None]:
+    """Return the maskable values, preserving spacing and distinguishing an
+    empty value from an absent field. The plan lints use the same spans as the
+    hash instead of looking up a line with their shell's line delimiters.
+    """
+    plan = _read_plan(plan_path)
+    status, completed = _lifecycle_spans(plan, _marker_bound(plan))
+    return (
+        plan[status[1] : status[2]] if status else None,
+        plan[completed[1] : completed[2]] if completed else None,
+    )
+
+
+def marker_holds_masked_hash(plan_path: str | Path) -> bool:
+    """True when the plan has a real marker whose recorded hash equals the masked
+    hash. False for a missing, placeholder or stale marker. A legacy marker
+    also matches if its signed prefix already had empty lifecycle values.
+    """
+    marker = read_marker(plan_path)
+    if marker is None:
+        return False
+    return marker[1] == compute_plan_hash(plan_path)
 
 
 def read_marker(plan_path: str | Path) -> tuple[str, str] | None:
@@ -218,10 +342,15 @@ def write_marker(plan_path: str | Path, when: date | None = None) -> str:
     # never written above the marker, leaving the plan stale the instant it is
     # marked. Hash exactly what lands above the marker.
     above_text = above
-    if above_text and not above_text.endswith("\n"):
+    if above_text and above_text[-1] not in _LINE_BREAKS:
         above_text += "\n"
 
-    sha = _hash_stripped(above_text)
+    # The recorded hash is the masked one: the Status and Completed values do
+    # not count, so a later lifecycle edit leaves the marker valid. ``above_text``
+    # is the whole prefix and the header bound is its end (the marker line is
+    # appended right after it), so hash with an explicit bound rather than
+    # re-locating a marker inside ``above_text``.
+    sha = _hash_stripped(_masked_prefix(above_text, len(above_text), len(above_text)))
     iso = (when or datetime.now(UTC).date()).isoformat()
     marker_line = f"<!-- reviewed: {iso} @ {sha} -->"
 
@@ -274,30 +403,35 @@ def _split_around_marker(plan_text: str) -> tuple[str, str]:
 def marker_is_stale(plan_path: str | Path) -> bool | None:
     """Return True if the plan has a marker whose hash no longer matches,
     False if the marker is valid, and None if there is no marker at all.
+
+    A marker is valid when it records the masked hash or the unmasked hash: the
+    unmasked one is what an old-signed plan carries, so it stays valid until it
+    is re-signed.
     """
     marker = read_marker(plan_path)
     if marker is None:
         return None
     _, recorded_sha = marker
-    current_sha = compute_plan_hash(plan_path)
-    return current_sha != recorded_sha
+    plan = _read_plan(plan_path)
+    return recorded_sha not in (_masked_hash(plan), _unmasked_hash(plan))
 
 
-def signed_prefix_sha256(plan_path: str | Path) -> str | None:
-    """Return the sha256 hex digest of the plan's bytes from its first byte
-    through the end of its marker line (the last unfenced marker or
-    placeholder line, terminator included), or ``None`` without one.
+def signed_prefix_sha256(
+    plan_path: str | Path, *, mask_lifecycle: bool = True
+) -> str | None:
+    """Digest the plan through the marker line, including its terminator.
 
-    `/update-docs` compares this digest before and after a promotion's writes.
-    ``classify_marker`` alone cannot catch every above-the-workspace edit: a
-    rewritten marker date keeps the same hash and still classifies ``valid``.
-    The file is read as bytes, so line endings are compared exactly.
+    Return ``None`` without a real marker or placeholder. Lifecycle edits use
+    the masked digest. Decision Promotion passes ``mask_lifecycle=False`` to
+    check every byte through the marker after its below-marker write.
     """
-    text = Path(plan_path).read_bytes().decode("utf-8")
+    text = _read_plan(plan_path)
     span = _marker_line_span(text)
     if span is None:
         return None
-    return hashlib.sha256(text[: span[1]].encode("utf-8")).hexdigest()
+    start, end = span
+    prefix = _masked_prefix(text, start, end) if mask_lifecycle else text[:end]
+    return hashlib.sha256(prefix.encode("utf-8")).hexdigest()
 
 
 def classify_marker(plan_path: str | Path) -> str:
