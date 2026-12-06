@@ -16,12 +16,14 @@ _(none)_
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
-| 2026-12-04 | feature | devplan-status-and-format-version | planning-skills | — | feature/devplan-status-and-format-version | [plan](20261204-feature-devplan-status-and-format-version.md) |
+
+_(none)_
 
 ## Shipped
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
+| 2026-12-04 | feature | devplan-status-and-format-version | planning-skills | [#76](https://github.com/vr000m/skein/pull/76) | feature/devplan-status-and-format-version | [plan](20261204-feature-devplan-status-and-format-version.md) |
 | 2026-12-01 | feature | ci-restructure | meta | [#72](https://github.com/vr000m/skein/pull/72) | feature/ci-restructure | [plan](20261201-feature-ci-restructure.md) |
 | 2026-11-30 | feature | fanout-hardening | planning-skills | [#70](https://github.com/vr000m/skein/pull/70) | feature/fanout-hardening | [plan](20261130-feature-fanout-hardening.md) |
 | 2026-11-30 | feature | conduct-handback-followups | planning-skills | [#69](https://github.com/vr000m/skein/pull/69) | feature/conduct-handback-followups | [plan](20261130-feature-conduct-handback-followups.md) |

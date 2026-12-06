@@ -1,6 +1,6 @@
 # Make Model/Effort Explicit and Intentional on Every Subagent Spawn
 
-**Status**: Complete (implementation landed on `feature/explicit-model-effort-policy`; pending PR/merge)
+**Status**: Complete (implementation landed on `feature/explicit-model-effort-policy`; PR #11 merged 2026-07-05)
 **Component**: meta
 **Assignee**: Varun
 **Priority**: Medium

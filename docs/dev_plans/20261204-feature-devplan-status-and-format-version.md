@@ -1,12 +1,12 @@
 # Task: Dev-plan Status without marker churn, a plan format version, and retrospective improvements
 
-**Status**: Not Started
+**Status**: Shipped (PR #76, v0.15.0)
 **Component**: planning-skills
 **Assigned to**: Claude
 **Priority**: Medium
 **Branch**: feature/devplan-status-and-format-version
 **Created**: 2026-12-04
-**Completed**: YYYY-MM-DD (fill when done)
+**Completed**: 2026-12-06
 **Review Gates**: full
 
 ## Objective
