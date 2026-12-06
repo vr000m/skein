@@ -1,6 +1,6 @@
 # Task: `conduct` skill — phased delegation for linear implementation
 
-**Status**: Phases 1–8 landed on `feature/conduct-skill`; post-review hardening applied on-branch
+**Status**: Complete (phases 1–8 landed on `feature/conduct-skill`; post-review hardening applied; shipped via PRs #11, #13, #19, #20 in skills.md)
 **Component**: planning-skills
 **Assigned to**: Claude/Codex (harness-specific implementation), user (review gates)
 **Priority**: Medium
