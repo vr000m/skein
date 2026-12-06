@@ -61,6 +61,10 @@ for mirror in "${MIRRORS[@]}"; do
 		"Both lines must exist even for a Status-only edit." "both lifecycle fields required"
 	has "$mirror/skills/update-docs/SKILL.md" "mask_lifecycle=True" "masked lifecycle check"
 	has "$mirror/skills/update-docs/SKILL.md" "mask_lifecycle=False" "exact promotion check"
+	has "$mirror/skills/dev-plan/SKILL.md" \
+		"add or convert the header line by hand, then re-sign" "repair missing fields before re-signing"
+	lacks "$mirror/skills/review-plan/SKILL.md" \
+		'hashes the bytes above it **verbatim**' "writer description applies the mask"
 done
 
 has "plugins/skein-pi/extension.ts" "lifecycle mask" "Pi extension prompt states the masked rule"

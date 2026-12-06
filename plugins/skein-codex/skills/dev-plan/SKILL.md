@@ -233,7 +233,11 @@ Format 1 accepts the same words plus `Complete`, `Completed` and `Done` as leadi
 
 ### `/dev-plan complete`: lifecycle edit
 
-When `complete` sets `**Status**` and `**Completed**`, it follows the update-docs lifecycle carve-out. The edit touches only the value of the first `**Status**:` line and the first `**Completed**:` line (the lifecycle mask), and only when the bundled `scripts/marker.py` says the marker holds the masked hash (`marker_holds_masked_hash`) and `lifecycle_line_numbers` returns a line for each value. Before the edit, save the plan's bytes and take `classify_marker` and `signed_prefix_sha256` through the bundled `scripts/marker.py`; after the edit, re-run both and restore the saved bytes unless the state is `valid` and the digest is unchanged. If the marker holds the old hash, or either line is missing or in another form, defer the whole edit and ask the user to re-sign with `/review-plan`.
+When `complete` sets `**Status**` and `**Completed**`, edit only the two existing header values (the lifecycle mask). Use `"$SKILL_DIR"/scripts/marker.py` through Python 3.11 or newer with `python3 -I -B -S` and that module's directory inserted explicitly into `sys.path`, as in the update-docs lifecycle check.
+
+Before editing, require `classify_marker` to return `valid`, `marker_holds_masked_hash` to return true, and `lifecycle_line_numbers` to locate both fields. If a field is missing or uses an unmaskable form, defer the whole edit. Ask the user to add or convert the header line by hand, then re-sign with `/review-plan`. If both fields exist and the marker needs a new signature, ask the user to re-sign with `/review-plan` before retrying.
+
+Immediately before the edit, save the plan's exact bytes and require a digest from `signed_prefix_sha256(plan, mask_lifecycle=True)`. Use the returned logical line numbers (`str.splitlines()` numbering), and preserve the prefixes and line endings. Set a format-2 plan to `Shipped` and enter its actual completion date in the same edit. Immediately re-run `classify_marker` and the masked digest check. If the write or check fails, the state is anything other than `valid`, or the digest is missing or differs, restore the saved bytes and report the failure.
 
 ## README.md Task Table
 
