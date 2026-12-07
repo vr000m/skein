@@ -204,6 +204,7 @@ plugin-tests:
     bash tests/plugin/test-marker-mask.sh
     bash tests/plugin/test-masked-rule-prose.sh
     bash tests/plugin/test-upgrade-rule-docs.sh
+    bash tests/plugin/test-release-manifests.sh
     bash tests/plugin/test-plan-view-locator-pin.sh
     bash tests/plugin/test-plan-vocabulary-lint.sh
     bash scripts/lint-plan-vocabulary.sh

@@ -4,6 +4,11 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+- `/release preflight X.Y.Z`: a read-only readiness report for a release, covering the changelog section, both plugin manifest versions, lockfile churn and release-notes size. Each check reports ok, fail, warn, skip or deferred; it writes nothing and is user-invoked only.
+- `/release X.Y.Z` now stops in Step 4 when the tag is new and the plugin manifest versions are not bumped to X.Y.Z.
+- `tests/plugin/test-release-manifests.sh` asserts both plugin manifests carry the same version and that the docs mention the release preflight.
+
 ## [0.15.0] - 2026-12-05
 
 ### Added

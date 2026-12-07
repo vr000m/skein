@@ -1,6 +1,6 @@
 # Task: skein:release — preflight mode and Step 4 manifest gate
 
-**Status**: Not Started
+**Status**: In Progress
 **Component**: meta
 **Plan format**: 2
 **Assigned to**: Claude (Codex mirror, lib scripts and Codex-pinning tests via `codex:rescue`)
@@ -251,7 +251,7 @@ Precondition: this plan and its `docs/dev_plans/README.md` row are committed tog
 - [x] Phase 2: `release-preflight.sh`, fixtures, tests and registrations
 - [x] Phase 3: SKILL.md mirrors, reference and parity machinery
 - [x] Phase 4: Pi prose
-- [ ] Phase 5: Docs, changelog and repo pins
+- [x] Phase 5: Docs, changelog and repo pins
 
 ## Findings
 
