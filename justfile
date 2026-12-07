@@ -80,6 +80,7 @@ parity-tests-release:
     bash tests/release/test-a2-a25-contract.sh
     bash tests/release/test-presence-differential.sh
     bash tests/release/test-editorial-preflight.sh
+    bash tests/release/test-release-preflight.sh
 
 parity-tests-pytest:
     uv run --with pytest python -m pytest tests/parity/test_skill_md_presence.py -q
@@ -430,6 +431,7 @@ release-script-tests:
     bash tests/release/test-a2-a25-contract.sh
     bash tests/release/test-presence-differential.sh
     bash tests/release/test-editorial-preflight.sh
+    bash tests/release/test-release-preflight.sh
 
 noqa-probe:
     bash tests/plugin/noqa-probe.sh

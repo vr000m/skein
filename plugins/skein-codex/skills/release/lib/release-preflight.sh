@@ -1,0 +1,437 @@
+#!/bin/bash
+# Check an explicit release target without changing the checkout or its refs.
+set -uo pipefail
+export LC_ALL=C
+
+lib_dir=${BASH_SOURCE[0]%/*}
+[[ "$lib_dir" != "${BASH_SOURCE[0]}" ]] || lib_dir=.
+# shellcheck source=plugins/skein/skills/release/lib/release-common.sh
+. "$lib_dir/release-common.sh"
+
+script=release-preflight
+site='' repo='' head_sha='' version='' changelog='' section_out=''
+case_name=untemplated rows='' failed_gate='' jq_path=''
+
+abort() {
+	local code="$1" decision="$2" gate="$3" detail="$4"
+	case "$site" in preflight | step4-manifest) ;; *) site=unknown ;; esac
+	printf '%s.sh: %s\n' "$script" "$detail" >&2
+	release_emit "$script" "${site:-unknown}" "$decision" "$code" "${failed_gate:-$gate}" null "$case_name"
+	exit "$code"
+}
+
+usage() {
+	abort 1 gate-failed bad-arguments "$1"
+}
+
+environment_failure() {
+	abort 2 environment-failure "$1" "$2"
+}
+
+add_row() {
+	local check="$1" status="$2" detail="$3" row
+	[[ "$status" != fail || -n "$failed_gate" ]] || failed_gate="$check"
+	printf -v row '{"check":"%s","status":"%s","detail":"%s"}' \
+		"$(release_json_escape "$check")" "$(release_json_escape "$status")" "$(release_json_escape "$detail")"
+	rows+="${rows:+,}$row"
+}
+
+seen=' '
+while (($#)); do
+	[[ $# -ge 2 && "$seen" != *" $1 "* ]] || usage 'Missing argument value or repeated option'
+	case "$1" in
+	--site) site="$2" ;;
+	--repo) repo="$2" ;;
+	--head-sha) head_sha="$2" ;;
+	--version) version="$2" ;;
+	--changelog) changelog="$2" ;;
+	--section-out) section_out="$2" ;;
+	*) usage 'Unknown option' ;;
+	esac
+	seen+="$1 "
+	shift 2
+done
+case "$site" in
+preflight) [[ -n "$changelog" ]] || usage '--changelog is required at preflight' ;;
+step4-manifest)
+	[[ "$seen" != *' --changelog '* && "$seen" != *' --section-out '* ]] || usage 'Section options require --site preflight'
+	;;
+*)
+	site=unknown
+	usage '--site must be preflight or step4-manifest'
+	;;
+esac
+[[ "$seen" != *' --section-out '* || -n "$section_out" ]] || usage '--section-out requires a path'
+semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+[[ "$version" =~ $semver ]] || usage '--version must be a strict X.Y.Z'
+[[ "$head_sha" =~ ^[0-9a-fA-F]{40}$ ]] || usage '--head-sha must be a full 40-hex commit SHA'
+[[ -n "$repo" ]] || usage '--repo is required'
+[[ -d "$repo" ]] || environment_failure repo-unreadable '--repo must be a directory'
+release_require_exe RELEASE_GIT || environment_failure git-unresolvable 'RELEASE_GIT must be an absolute, non-symlink executable path'
+
+need_jq() {
+	[[ -z "$jq_path" ]] || return 0
+	release_require_exe RELEASE_JQ || environment_failure jq-unresolvable 'RELEASE_JQ must be an absolute, non-symlink executable path'
+	jq_path="$RELEASE_JQ"
+}
+
+g() {
+	GIT_NO_LAZY_FETCH=1 "$RELEASE_GIT" --no-replace-objects --no-optional-locks -C "$repo" "$@"
+}
+
+[[ "$(g cat-file -t "$head_sha" 2>/dev/null)" == commit ]] || environment_failure target-unreadable 'Could not read the target commit'
+
+plugin_path='^plugins/[^/]+/\.(claude|codex)-plugin/plugin\.json$'
+manifest_entries=()
+template_entry='' lock_entry='' tree_complete=''
+while IFS= read -r -d '' entry; do
+	if [[ -z "$entry" ]]; then
+		tree_complete=1
+		break
+	fi
+	path="${entry#*$'\t'}"
+	case "$path" in
+	.claude-plugin/plugin.json | package.json) manifest_entries+=("$entry") ;;
+	.release-template.json) template_entry="$entry" ;;
+	uv.lock) lock_entry="$entry" ;;
+	*)
+		if [[ "$path" =~ $plugin_path ]]; then
+			manifest_entries+=("$entry")
+		fi
+		;;
+	esac
+done < <(g ls-tree -rtz --full-tree "$head_sha" -- .claude-plugin plugins package.json .release-template.json uv.lock 2>/dev/null && printf '\0')
+[[ -n "$tree_complete" ]] || environment_failure target-unreadable 'Could not list the target commit tree'
+
+read_entry() {
+	local metadata="${1%%$'\t'*}"
+	entry_mode="${metadata%% *}"
+	entry_blob="${metadata##* }"
+	entry_path="${1#*$'\t'}"
+}
+
+# The same parser context supplied to the section helpers by resync-gate.
+VH_AWK_ARGS=(-v 'vhs=^ ? ? ?##[[:space:]]*[[]' -v $'vhed=\xe2\x80\x93')
+VH_AWK='function squash(s) { gsub(/[[:space:]]/, "", s); return s }
+function is_vh(l,   s, rest) {
+	if (l !~ vhs) return 0
+	s = squash(l)
+	if (!match(s, /^##\[([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?|Unreleased)\]/)) return 0
+	rest = substr(s, RLENGTH + 1)
+	return rest == "" || substr(rest, 1, 1) == "-" || index(rest, vhed) == 1
+}
+function is_boundary(l,   s, j, rest) {
+	if (is_vh(l)) return 1
+	if (l !~ vhs) return 0
+	s = substr(squash(l), 4)
+	j = index(s, "]")
+	if (j < 2) return 0
+	rest = substr(s, j + 1)
+	return substr(rest, 1, 1) == "-" || index(rest, vhed) == 1
+}'
+TRIM_AWK='function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }'
+EXCL_AWK="$TRIM_AWK"'
+function load_excl(f, l) { while ((getline l < f) > 0) ex[l] = 1 }
+function is_h3(t) { return t ~ /^###([[:space:]]|$)/ }'
+COMPARE_SHAPED_RE='^[*][*]Full (diff|changelog):[*][*]'
+UTF8_HIGH=$'[\x80-\xff]'
+
+outside_repo() {
+	local dir="$1"
+	while :; do
+		[[ ! "$dir" -ef "$repo_root" && ! "$dir" -ef "$repo_git_dir" && ! "$dir" -ef "$repo_common_dir" ]] || return 1
+		[[ "$dir" != / ]] || return 0
+		dir="${dir%/*}"
+		dir="${dir:-/}"
+	done
+}
+
+prepare_section() {
+	local scratch_parent line
+	repo_root="$(g rev-parse --show-toplevel 2>/dev/null)" || repo_root="$repo"
+	repo_git_dir="$(g rev-parse --absolute-git-dir 2>/dev/null)" ||
+		environment_failure repo-unreadable 'Could not resolve the repository metadata directory'
+	repo_common_dir="$(g rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ||
+		environment_failure repo-unreadable 'Could not resolve the common Git directory'
+	scratch_parent="$(CDPATH='' cd -P -- "${TMPDIR:-/tmp}" && pwd -P)" ||
+		environment_failure scratch-unavailable 'Could not resolve the section scratch parent'
+	outside_repo "$scratch_parent" || environment_failure scratch-unavailable 'Section scratch space must be outside the repository'
+	# The shared section helpers work on files. Keep their scratch bytes outside the checkout.
+	tmp="$(mktemp -d "$scratch_parent/release-preflight.XXXXXX")" ||
+		environment_failure scratch-unavailable 'Could not allocate section scratch space'
+	trap 'rm -rf -- "$tmp"' EXIT
+	CHANGELOG_LF="$tmp/changelog-lf.txt"
+	CHANGELOG_RAW="$tmp/changelog-raw.txt"
+	exclusions="$tmp/exclusions.txt"
+	# Both section views avoid NUL truncation in awk. The raw view preserves CRs
+	# and marks NULs with an invalid UTF-8 byte, as resync-gate does.
+	tr '\000' '\377' <"$changelog" >"$CHANGELOG_RAW" ||
+		environment_failure changelog-unreadable 'Could not read the CHANGELOG'
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		printf '%s\n' "${line%$'\r'}"
+	done <"$CHANGELOG_RAW" >"$CHANGELOG_LF"
+	: >"$exclusions"
+}
+
+read_exclusions() {
+	local template_file="$tmp/template.json" gate
+	[[ -n "$template_entry" ]] || return 0
+	case_name=templated
+	need_jq
+	read_entry "$template_entry"
+	if [[ "$entry_mode" != 100644 && "$entry_mode" != 100755 ]]; then
+		add_row changelog-section fail 'Committed .release-template.json is not a regular-file blob'
+		return 1
+	fi
+	g cat-file blob "$entry_blob" >"$template_file" 2>/dev/null ||
+		environment_failure template-unreadable 'Could not read the committed template'
+	if ! gate="$(release_validate_gates "$jq_path" "$template_file")"; then
+		add_row changelog-section fail "Committed .release-template.json failed validation ($gate)"
+		return 1
+	fi
+	"$jq_path" -r '(.excluded_sections // [])[]' <"$template_file" |
+		awk "$TRIM_AWK"' { t = trim($0); if (t != "") print t }' >"$exclusions" ||
+		environment_failure template-unreadable 'Could not read committed excluded_sections'
+}
+
+write_section() {
+	local dir leaf content
+	case "$section_out" in
+	*/*)
+		dir="${section_out%/*}"
+		leaf="${section_out##*/}"
+		;;
+	*)
+		dir=.
+		leaf="$section_out"
+		;;
+	esac
+	dir="$(CDPATH='' cd -P -- "${dir:-/}" 2>/dev/null && pwd -P)" ||
+		environment_failure section-out-unavailable 'Could not resolve the --section-out parent'
+	outside_repo "$dir" || usage '--section-out must be outside the repository'
+	section_out="$dir/$leaf"
+	[[ -n "$leaf" && ! -e "$section_out" && ! -L "$section_out" ]] ||
+		usage '--section-out requires a new file path'
+	content="$(section_block "$version" "$exclusions" && printf '\001')" ||
+		environment_failure section-out-unavailable 'Could not extract the filtered section'
+	(
+		set -o noclobber
+		printf '%s' "${content%$'\001'}" >"$section_out"
+	) ||
+		environment_failure section-out-unavailable 'Could not write the filtered section'
+}
+
+check_changelog() {
+	local section_rc=0
+	if [[ -n "$template_entry" ]]; then
+		need_jq
+	fi
+	if [[ ! -f "$changelog" ]]; then
+		add_row changelog-section fail "Missing CHANGELOG section for $version. Run /update-docs."
+		return 0
+	fi
+	prepare_section
+	read_exclusions || return 0
+	section_publishable "$version" "$exclusions" || section_rc=$?
+	case "$section_rc" in
+	0)
+		add_row changelog-section ok "Publishable CHANGELOG section for $version"
+		if [[ -n "$section_out" ]]; then
+			write_section
+		fi
+		;;
+	1) add_row changelog-section fail "Missing or empty CHANGELOG section for $version. Run /update-docs." ;;
+	*) add_row changelog-section fail "CHANGELOG section for $version is not NUL-free UTF-8. Run /update-docs." ;;
+	esac
+}
+
+# Count top-level version keys before jq can collapse duplicates. This also
+# lets a versionless package.json stay outside the pinned jq dependency.
+scan_manifest() {
+	local text="$1" token state=value stack=''
+	local space=$'^[ \t\r\n]*'
+	local string='"([^"\\]|\\(["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+	local number='-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?'
+	local token_pattern="$space($string|$number|true|false|null|[][{},:])"
+	local version_key='^"(v|\\u0076)(e|\\u0065)(r|\\u0072)(s|\\u0073)(i|\\u0069)(o|\\u006[fF])(n|\\u006[eE])"$'
+	version_count=0
+	[[ "$text" =~ ${space}[{] ]] || return 1
+	utf8_line_ok "$text" || return 1
+	while [[ "$text" =~ $token_pattern ]]; do
+		token="${BASH_REMATCH[1]}"
+		text="${text:${#BASH_REMATCH[0]}}"
+		[[ "$token" != *[$'\001'-$'\037']* ]] || return 1
+		case "$state:$token" in
+		object-first:\"* | object-key:\"*)
+			if [[ "$stack" == o && "$token" =~ $version_key ]]; then
+				version_count=$((version_count + 1))
+			fi
+			state='colon'
+			;;
+		colon:: | array-next:,) state=value ;;
+		object-next:,) state=object-key ;;
+		object-first:\} | object-next:\} | array-first:\] | array-next:\])
+			stack="${stack%?}"
+			state=after
+			;;
+		value:\{ | array-first:\{)
+			stack+=o
+			state=object-first
+			;;
+		value:\[ | array-first:\[)
+			stack+=a
+			state=array-first
+			;;
+		value:\"* | value:[0-9-]* | value:true | value:false | value:null | \
+			array-first:\"* | array-first:[0-9-]* | array-first:true | array-first:false | array-first:null)
+			state=after
+			;;
+		*) return 1 ;;
+		esac
+		if [[ "$state" == after ]]; then
+			case "$stack" in
+			*o) state=object-next ;;
+			*a) state=array-next ;;
+			'') state='done' ;;
+			esac
+		fi
+	done
+	[[ "$state" == 'done' && "$text" =~ $space$ ]]
+}
+
+check_manifests() {
+	local entry bytes path_display problems='' count=0 rc
+	local scope='Only committed files were checked.'
+	if [[ "$site" == preflight ]]; then
+		g show-ref --verify --quiet "refs/tags/v${version}"
+		rc=$?
+		case "$rc" in
+		0)
+			add_row manifest-versions skip "Local tag v$version already exists. $scope"
+			return 0
+			;;
+		1) ;;
+		*) environment_failure tags-unreadable 'Could not check the local target tag' ;;
+		esac
+	fi
+	for entry in ${manifest_entries[@]+"${manifest_entries[@]}"}; do
+		read_entry "$entry"
+		printf -v path_display '%q' "$entry_path"
+		if [[ "$entry_path" != package.json ]]; then
+			need_jq
+		fi
+		if [[ "$entry_mode" != 100644 && "$entry_mode" != 100755 ]]; then
+			need_jq
+			problems+="${problems:+; }$path_display is not a regular-file blob"
+			continue
+		fi
+		if ! bytes="$(g cat-file blob "$entry_blob" 2>/dev/null | (
+			IFS= read -r -d '' raw && exit 1
+			printf '%s' "$raw"
+		))" || ! scan_manifest "$bytes"; then
+			problems+="${problems:+; }$path_display is not a readable JSON object"
+			continue
+		fi
+		if [[ "$entry_path" == package.json && "$version_count" == 0 ]]; then
+			continue
+		fi
+		need_jq
+		count=$((count + 1))
+		if ((version_count > 1)); then
+			problems+="${problems:+; }$path_display has a duplicate version key"
+			continue
+		fi
+		# shellcheck disable=SC2016 # $want is a jq variable.
+		printf '%s' "$bytes" | "$jq_path" -e --arg want "$version" '.version == $want' >/dev/null 2>&1
+		rc=$?
+		case "$rc" in
+		0) ;;
+		126 | 127) environment_failure jq-unresolvable 'Could not execute RELEASE_JQ' ;;
+		*) problems+="${problems:+; }$path_display must have a version string equal to $version" ;;
+		esac
+	done
+	if [[ -n "$problems" ]]; then
+		add_row manifest-versions fail "$problems. $scope"
+	elif ((count == 0)); then
+		add_row manifest-versions skip "No version manifests found. $scope"
+	else
+		add_row manifest-versions ok "All $count version manifests match $version. $scope"
+	fi
+}
+
+semver_less() {
+	local -a left right
+	local IFS=. i a b
+	read -r -a left < <(printf '%s\n' "$1")
+	read -r -a right < <(printf '%s\n' "$2")
+	# Compare equal-length digit strings lexically to avoid integer overflow.
+	for i in 0 1 2; do
+		a="${left[i]}" b="${right[i]}"
+		((${#a} == ${#b})) || {
+			((${#a} < ${#b}))
+			return
+		}
+		[[ "$a" == "$b" ]] || {
+			[[ "$a" < "$b" ]]
+			return
+		}
+	done
+	return 1
+}
+
+check_lockfile() {
+	local tags tag candidate prev='' prev_sha label lock_rc project_rc
+	if [[ -z "$lock_entry" || "$lock_entry" == '040000 '* ]]; then
+		add_row lockfile-churn skip 'No tracked uv.lock at the target commit'
+		return 0
+	fi
+	if ! tags="$(g for-each-ref --format='%(refname:strip=2)' refs/tags 2>/dev/null)"; then
+		add_row lockfile-churn skip 'Could not list local tags'
+		return 0
+	fi
+	while IFS= read -r tag; do
+		[[ "$tag" == v* ]] || continue
+		candidate="${tag#v}"
+		[[ "$candidate" =~ $semver ]] || continue
+		semver_less "$candidate" "$version" || continue
+		if [[ -z "$prev" ]] || semver_less "$prev" "$candidate"; then
+			prev="$candidate"
+		fi
+	done < <(printf '%s\n' "$tags")
+	if [[ -z "$prev" ]]; then
+		add_row lockfile-churn skip 'No earlier local release tag'
+		return 0
+	fi
+	label="v$prev (local tag, unverified against origin)"
+	if ! prev_sha="$(g rev-parse --verify "refs/tags/v${prev}^{commit}" 2>/dev/null)" ||
+		! g merge-base --is-ancestor "$prev_sha" "$head_sha" 2>/dev/null; then
+		add_row lockfile-churn skip "$label could not be verified as an ancestor of the target commit"
+		return 0
+	fi
+	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- uv.lock 2>/dev/null
+	lock_rc=$?
+	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- pyproject.toml 2>/dev/null
+	project_rc=$?
+	if ((lock_rc > 1 || project_rc > 1)); then
+		add_row lockfile-churn skip "Could not compare tracked files with $label"
+	elif ((lock_rc == 1 && project_rc == 0)); then
+		add_row lockfile-churn warn "uv.lock changed without a pyproject.toml change since $label"
+	else
+		add_row lockfile-churn ok "No unrelated uv.lock churn since $label"
+	fi
+}
+
+if [[ "$site" == preflight ]]; then
+	check_changelog
+fi
+check_manifests
+if [[ "$site" == preflight ]]; then
+	check_lockfile
+	add_row notes-size deferred 'Editorial measurement is deferred to the release skill'
+fi
+
+if [[ -n "$failed_gate" ]]; then
+	release_emit "$script" "$site" gate-failed 1 "$failed_gate" "[$rows]" "$case_name"
+	exit 1
+fi
+release_emit "$script" "$site" passed 0 '' "[$rows]" "$case_name"

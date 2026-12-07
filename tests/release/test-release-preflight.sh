@@ -1,0 +1,726 @@
+#!/usr/bin/env bash
+# Behaviour tests for lib/release-preflight.sh (Phase 2 of
+# docs/dev_plans/20261206-feature-release-preflight.md).
+#
+# The script's verdicts must be a pure function of its injected inputs, so every
+# case runs under `env -i` with a fixed minimal PATH (a directory holding only
+# the tools the reused section helpers launch: awk, cmp, tr, mktemp and rm, plus
+# a `gh` deny-shim that records any call; Decision 9) and pinned RELEASE_GIT /
+# RELEASE_JQ. Around each run the harness snapshots `git status --porcelain`,
+# HEAD, `git for-each-ref` and a hash of every file in the repo (.git
+# included), then asserts they are unchanged, that the shim saw no `gh` call and
+# that the script left no scratch directory behind.
+#
+# Expected JSON lives in tests/release/fixtures/preflight/expected/ (outside
+# golden/, so the frozen golden row_keys are untouched). A missing expected
+# file fails the case; RELEASE_PREFLIGHT_WRITE_EXPECTED=1 writes missing files
+# only (never overwrites), for a reviewed first capture of a new case.
+#
+# Groups (PF_GROUP runs one; the mutation children use it): base, cl, mf, lk,
+# ar, ev, s4, so, diff. The suite ends with one mutation per check (changelog,
+# manifest, lockfile, notes-size) plus a write, an unpinned-tool and a `gh` mutation, each run
+# against a scratch copy of lib/ to prove the cases above can fail.
+#
+# Overrides: RELEASE_LIB_DIR points at a scratch lib/ copy.
+
+# `A && pass || bad` is the suite idiom; pass never fails. SC2016: the awk
+# mutation programs are single-quoted on purpose.
+# shellcheck disable=SC2015,SC2016
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+LIB="${RELEASE_LIB_DIR:-$ROOT/plugins/skein/skills/release/lib}"
+FIX="$HERE/fixtures/preflight"
+EXPECTED="$FIX/expected"
+PF_GROUP="${PF_GROUP:-}"
+# shellcheck source=tests/release/lib.sh disable=SC1091
+. "$HERE/lib.sh"
+
+fail=0 case_bad=0
+pass() { echo "PASS: $1"; }
+bad() {
+	echo "FAIL: $1" >&2
+	fail=1 case_bad=1
+	# A mutation child only needs its first failure; stop there.
+	[[ -z "${PF_FAIL_FAST:-}" ]] || exit 1
+}
+in_group() { [[ -z "$PF_GROUP" || "$PF_GROUP" == "$1" ]]; }
+
+real() { python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$(command -v "$1")"; }
+JQ_REAL="$(real jq)"
+GIT_REAL="$(real git)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/skein-preflight.XXXXXX")"
+TMP="$(cd -P "$TMP" && pwd -P)"
+trap 'rm -rf "$TMP"' EXIT
+
+REPOS="$TMP/repos" CLD="$TMP/cl" SCR="$TMP/scratch" OUTD="$TMP/out" EXE="$TMP/exe" MINBIN="$TMP/minbin"
+GH_LOG="$TMP/gh-calls.log"
+mkdir -p "$REPOS" "$CLD" "$SCR" "$OUTD" "$EXE" "$MINBIN" "$TMP/home"
+
+# --- the minimal PATH and the gh deny-shim -----------------------------------
+for tool in awk cmp tr mktemp rm; do
+	path="$(command -v "$tool")" || {
+		bad "setup: $tool is not on PATH"
+		continue
+	}
+	ln -s "$path" "$MINBIN/$tool"
+done
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 99\n' "$GH_LOG" >"$MINBIN/gh"
+chmod +x "$MINBIN/gh"
+
+# --- pinned-executable stand-ins ---------------------------------------------
+printf '#!/bin/sh\nexit 0\n' >"$EXE/nonexec"
+chmod 644 "$EXE/nonexec"
+ln -s "$GIT_REAL" "$EXE/git-link"
+ln -s "$JQ_REAL" "$EXE/jq-link"
+printf '#!/bin/sh\nexit 127\n' >"$EXE/jq127"
+chmod +x "$EXE/jq127"
+
+# --- harness -----------------------------------------------------------------
+if command -v sha256sum >/dev/null 2>&1; then SHA256=(sha256sum); else SHA256=(shasum -a 256); fi
+sum256() { "${SHA256[@]}" | awk '{print $1}'; }
+
+# snapshot <repo> [extra-file...] : one digest over status, HEAD, refs and every
+# file under the repo (.git included), plus any extra input files.
+snapshot() {
+	local r="$1" f
+	shift
+	{
+		"$GIT_REAL" --no-optional-locks -C "$r" status --porcelain 2>&1
+		"$GIT_REAL" --no-optional-locks -C "$r" rev-parse HEAD 2>&1
+		"$GIT_REAL" --no-optional-locks -C "$r" for-each-ref 2>&1
+		(cd "$r" 2>/dev/null && {
+			find . -type f -exec "${SHA256[@]}" {} + | LC_ALL=C sort -k2
+			find . -type l | LC_ALL=C sort | while IFS= read -r f; do printf 'L %s %s\n' "$f" "$(readlink "$f")"; done
+		})
+		for f in "$@"; do
+			[[ -f "$f" ]] && "${SHA256[@]}" "$f"
+		done
+	} | sum256
+}
+
+# Per-call knobs. Scalars may be set with a command prefix (`VER=1.2.4 t ...`);
+# the arrays and RAWSET are cleared by `t` after every case.
+SITE=preflight VER=1.2.3 CL='' HEADSHA='' E_GIT="$GIT_REAL" E_JQ="$JQ_REAL"
+EXTRA=() RAW=() RAWSET=''
+OUT='' ERR='' RC=0
+CASES=0
+STD_CHECKS='changelog-section manifest-versions lockfile-churn notes-size'
+
+# raw <args...> / extra <args...> : set the next case's argv (RAW replaces the
+# standard argv; EXTRA is appended to it).
+raw() {
+	RAWSET=1
+	RAW=("$@")
+}
+extra() { EXTRA=("$@"); }
+
+# run_script <args...> : the script under env -i. Sets OUT, ERR, RC.
+run_script() {
+	local -a envv=(PATH="$MINBIN" HOME="$TMP/home" TMPDIR="$SCR" LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1)
+	[[ "$E_GIT" == UNSET ]] || envv+=(RELEASE_GIT="$E_GIT")
+	[[ "$E_JQ" == UNSET ]] || envv+=(RELEASE_JQ="$E_JQ")
+	OUT="$(env -i "${envv[@]}" "$LIB/release-preflight.sh" "$@" 2>"$TMP/stderr")"
+	RC=$?
+	ERR="$(cat "$TMP/stderr")"
+}
+
+jqc() { "$JQ_REAL" -cS . 2>/dev/null; }
+
+# t <name> <repo> <rc> <rows> [gate] : run one case and assert the exit code,
+# the row statuses ("-" for rows:null), failed_gate (default: the first failing
+# check, else null), stderr shape, the expected JSON file, read-only state and
+# zero gh calls.
+t() {
+	local name="$1" repo="$2" want_rc="$3" want_rows="$4" want_gate="${5-}"
+	local -a args
+	local before after cl got_rows got_names got_gate exp_names want_rc_row exp="$EXPECTED/$name.json"
+	case_bad=0
+	cl="${CL:-$repo/CHANGELOG.md}"
+	if [[ -n "$RAWSET" ]]; then
+		args=("${RAW[@]+"${RAW[@]}"}")
+	else
+		args=(--site "$SITE" --repo "$repo" --head-sha "${HEADSHA:-$("$GIT_REAL" -C "$repo" rev-parse HEAD)}" --version "$VER")
+		[[ "$SITE" != preflight ]] || args+=(--changelog "$cl")
+		args+=("${EXTRA[@]+"${EXTRA[@]}"}")
+	fi
+	: >"$GH_LOG"
+	rm -f -- "$TMP/stderr"
+	before="$(snapshot "$repo" "$cl")"
+	run_script ${args[@]+"${args[@]}"}
+	after="$(snapshot "$repo" "$cl")"
+	EXTRA=() RAW=() RAWSET=''
+	CASES=$((CASES + 1))
+
+	[[ "$RC" == "$want_rc" ]] || bad "$name: exit $RC, want $want_rc (stderr: $ERR)"
+	if ! "$JQ_REAL" -e . >/dev/null 2>&1 <<<"$OUT" || [[ "$(wc -l <<<"$OUT" | tr -d ' ')" != 1 ]]; then
+		bad "$name: stdout is not exactly one JSON object: $OUT"
+		return
+	fi
+	[[ "$("$JQ_REAL" -r '.exit_code' <<<"$OUT")" == "$RC" && "$("$JQ_REAL" -r '.script' <<<"$OUT")" == release-preflight ]] ||
+		bad "$name: exit_code/script fields disagree with the process"
+	[[ "$("$JQ_REAL" -r 'keys_unsorted|join(",")' <<<"$OUT")" == case,decision,exit_code,failed_gate,rows,script,site ]] ||
+		bad "$name: unexpected key set"
+
+	if [[ "$want_rows" == "-" ]]; then
+		got_rows="$("$JQ_REAL" -c '.rows' <<<"$OUT")"
+		[[ "$got_rows" == null ]] || bad "$name: rows should be null, got $got_rows"
+		[[ -n "$ERR" && "$ERR" == "release-preflight.sh: "* ]] || bad "$name: abort must explain itself on stderr (got '$ERR')"
+		got_gate="$("$JQ_REAL" -r '.failed_gate // "null"' <<<"$OUT")"
+		[[ "$got_gate" == "${want_gate:-null}" ]] || bad "$name: failed_gate '$got_gate', want '${want_gate:-null}'"
+		[[ "$("$JQ_REAL" -r '.decision' <<<"$OUT")" != passed ]] || bad "$name: an aborted run must not say passed"
+	else
+		got_rows="$("$JQ_REAL" -r '[.rows[].status]|join(" ")' <<<"$OUT")"
+		got_names="$("$JQ_REAL" -r '[.rows[].check]|join(" ")' <<<"$OUT")"
+		[[ "$SITE" == preflight ]] && exp_names="$STD_CHECKS" || exp_names=manifest-versions
+		[[ "$got_rows" == "$want_rows" ]] || bad "$name: row statuses '$got_rows', want '$want_rows'"
+		[[ "$got_names" == "$exp_names" ]] || bad "$name: check order '$got_names', want '$exp_names'"
+		if [[ -z "$want_gate" ]]; then
+			want_gate="$("$JQ_REAL" -r '[.rows[]|select(.status=="fail")|.check][0] // "null"' <<<"$OUT")"
+		fi
+		got_gate="$("$JQ_REAL" -r '.failed_gate // "null"' <<<"$OUT")"
+		[[ "$got_gate" == "$want_gate" ]] || bad "$name: failed_gate '$got_gate', want '$want_gate'"
+		[[ "$want_rows" == *fail* ]] && want_rc_row=1 || want_rc_row=0
+		[[ "$want_rc_row" == "$RC" ]] || bad "$name: a fail row must exit 1 and nothing else may (rc=$RC rows=$want_rows)"
+		[[ -z "$ERR" ]] || bad "$name: stderr must be empty on a normal verdict (got '$ERR')"
+	fi
+
+	if [[ -f "$exp" ]]; then
+		[[ "$(jqc <<<"$OUT")" == "$(jqc <"$exp")" ]] || bad "$name: output differs from $exp: $OUT"
+	elif [[ -n "${RELEASE_PREFLIGHT_WRITE_EXPECTED:-}" ]]; then
+		"$JQ_REAL" -S . <<<"$OUT" >"$exp"
+	else
+		bad "$name: no expected file $exp"
+	fi
+
+	[[ "$before" == "$after" ]] || bad "$name: the repo (or the CHANGELOG) changed during the run"
+	[[ ! -s "$GH_LOG" ]] || bad "$name: gh was called: $(cat "$GH_LOG")"
+	[[ -z "$(ls -A "$SCR")" ]] || bad "$name: scratch space left behind in TMPDIR"
+	[[ "$case_bad" == 0 ]] && pass "$name"
+	return 0
+}
+
+# --- fixture builders --------------------------------------------------------
+# mk <name> <profile> [<path> <content>]... : build a profile repo, apply the
+# path/content overrides in one extra commit. Sets R.
+mk() {
+	local name="$1" profile="$2"
+	shift 2
+	R="$REPOS/$name"
+	release_build_preflight_repo "$profile" "$R" || {
+		bad "build $name"
+		return 1
+	}
+	if (($#)); then
+		while (($#)); do
+			release_pf_write "$R" "$1" "$2"
+			shift 2
+		done
+		release_pf_commit "$R" "variant $name" || bad "commit $name"
+	fi
+}
+
+# cl <name> <printf-format> : write $CLD/<name>.md.
+cl() {
+	# shellcheck disable=SC2059
+	printf -- "$2" >"$CLD/$1.md"
+}
+
+H='# Changelog\n\n'
+NEW='## [1.2.3] - 2026-01-01\n\n### Added\n\n- Thing.\n\n'
+OLD='## [1.2.2] - 2025-12-01\n\n- Old.\n'
+
+cl missing-section "$H$OLD"
+cl empty-section "$H"'## [1.2.3] - 2026-01-01\n\n'"$OLD"
+cl en-dash "$H"'## [1.2.3] \xe2\x80\x93 2026-01-01\n\n### Added\n\n- Thing.\n\n'"$OLD"
+cl spaces-in-brackets "$H"'## [ 1.2.3 ] - 2026-01-01\n\n### Added\n\n- Thing.\n\n'"$OLD"
+cl three-space-indent "$H"'   ## [1.2.3] - 2026-01-01\n\n### Added\n\n- Thing.\n\n'"$OLD"
+cl compare-only "$H"'## [1.2.3] - 2026-01-01\n\n**Full diff:** https://x.invalid/a\n**Full changelog:** https://x.invalid/b\n\n'"$OLD"
+cl nul "$H"'## [1.2.3] - 2026-01-01\n\n### Added\n\n- Th\000ing.\n\n'"$OLD"
+cl invalid-utf8 "$H"'## [1.2.3] - 2026-01-01\n\n### Added\n\n- Thing \xff.\n\n'"$OLD"
+cl four-space-indent "$H"'    ## [1.2.3] - 2026-01-01\n\n### Added\n\n- Thing.\n\n'"$OLD"
+cl link-heading "$H"'## [1.2.3](https://x.invalid/c) - 2026-01-01\n\n### Added\n\n- Thing.\n\n'"$OLD"
+cl prefix-version "$H"'## [1.2.30] - 2026-01-01\n\n### Added\n\n- Thing.\n\n'"$OLD"
+cl nul-in-other-release "$H$NEW"'## [1.2.2] - 2025-12-01\n\n- Ol\000d.\n'
+cl crlf-src "$H$NEW$OLD"
+awk '{printf "%s\r\n", $0}' "$CLD/crlf-src.md" >"$CLD/crlf.md" && mv "$CLD/crlf-src.md" "$TMP/crlf-src.md"
+cl only-internal "$H"'## [1.2.3] - 2026-01-01\n\n### Internal\n\n- Plumbing.\n\n'"$OLD"
+cl added-and-internal "$H"'## [1.2.3] - 2026-01-01\n\n### Added\n\n- Thing.\n\n### Internal\n\n- Plumbing.\n\n'"$OLD"
+cl nul-in-excluded "$H"'## [1.2.3] - 2026-01-01\n\n### Added\n\n- Thing.\n\n### Internal\n\n- Plumb\000ing.\n\n'"$OLD"
+cl compose "$H"'## [1.2.3] - 2026-01-01\n\nProse line.\n\n### Added\n\n- Thing.\n\n**Full diff:** https://x.invalid/a\n\n### Internal\n\n- Plumbing.\n\n'"$OLD"
+cl v130 "$H"'## [1.3.0] - 2026-02-01\n\n### Added\n\n- Newer.\n\n'"$NEW$OLD"
+cl ok "$H$NEW$OLD"
+
+M() { printf '{"name":"demo","version":"%s"}\n' "$1"; }
+CM=.claude-plugin/plugin.json PM=plugins/demo/.claude-plugin/plugin.json XM=plugins/demo/.codex-plugin/plugin.json
+
+# --- base: the happy path, and the harness proving itself --------------------
+mk ok ok
+R_OK="$R"
+mk bare bare
+R_BARE="$R"
+if in_group base; then
+	t ok-all-pass "$R_OK" 0 "ok ok skip deferred"
+	t ok-bare-repo "$R_BARE" 0 "ok skip skip deferred"
+fi
+
+# --- cl: CHANGELOG section ---------------------------------------------------
+if in_group cl; then
+	CL="$CLD/ok.md" t cl-ok "$R_OK" 0 "ok ok skip deferred"
+	CL="$FIX/CHANGELOG.md" t cl-fixture "$R_OK" 0 "ok ok skip deferred"
+	CL="$CLD/missing-section.md" t cl-missing-section "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/no-such-file.md" t cl-missing-file "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/empty-section.md" t cl-empty-section "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/en-dash.md" t cl-en-dash "$R_OK" 0 "ok ok skip deferred"
+	CL="$CLD/spaces-in-brackets.md" t cl-spaces-in-brackets "$R_OK" 0 "ok ok skip deferred"
+	CL="$CLD/three-space-indent.md" t cl-three-space-indent "$R_OK" 0 "ok ok skip deferred"
+	CL="$CLD/crlf.md" t cl-crlf "$R_OK" 0 "ok ok skip deferred"
+	CL="$CLD/compare-only.md" t cl-compare-only "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/nul.md" t cl-nul "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/invalid-utf8.md" t cl-invalid-utf8 "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/four-space-indent.md" t cl-four-space-indent "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/link-heading.md" t cl-link-heading "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/prefix-version.md" t cl-prefix-version "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/nul-in-other-release.md" t cl-nul-in-other-release "$R_OK" 0 "ok ok skip deferred"
+	# The CHANGELOG is read from the working tree, not the commit: a worktree
+	# edit that adds the section passes, even though HEAD's copy lacks it.
+	mk cl-worktree-section ok
+	cp "$CLD/missing-section.md" "$R/CHANGELOG.md"
+	release_pf_commit "$R" "changelog without 1.2.3" || bad "commit cl-worktree-section"
+	cp "$CLD/ok.md" "$R/CHANGELOG.md"
+	t cl-worktree-section "$R" 0 "ok ok skip deferred"
+
+	# Templates: committed .release-template.json (exclusions, validation).
+	mk cl-tpl-exclude ok .release-template.json '{"excluded_sections":["### Internal"]}'
+	R_EXCL="$R"
+	CL="$CLD/only-internal.md" t cl-tpl-only-excluded "$R_EXCL" 1 "fail ok skip deferred"
+	CL="$CLD/added-and-internal.md" t cl-tpl-excluded-with-other "$R_EXCL" 0 "ok ok skip deferred"
+	CL="$CLD/nul-in-excluded.md" t cl-tpl-nul-in-excluded "$R_EXCL" 0 "ok ok skip deferred"
+	CL="$CLD/nul.md" t cl-tpl-nul-published "$R_EXCL" 1 "fail ok skip deferred"
+	mk cl-tpl-plain ok .release-template.json '{"title_format":"bare"}'
+	t cl-tpl-valid-no-exclusions "$R" 0 "ok ok skip deferred"
+	mk cl-tpl-jq-empty ok .release-template.json '{'
+	t cl-tpl-invalid-jq-empty "$R" 1 "fail ok skip deferred"
+	mk cl-tpl-unknown-key ok .release-template.json '{"bogus":1}'
+	t cl-tpl-invalid-unknown-key "$R" 1 "fail ok skip deferred"
+	mk cl-tpl-shape ok .release-template.json '{"excluded_sections":"### Internal"}'
+	t cl-tpl-invalid-shape "$R" 1 "fail ok skip deferred"
+	mk cl-tpl-dup ok .release-template.json '{"title_format":"bare","title_format":"canonical"}'
+	t cl-tpl-invalid-duplicate-key "$R" 1 "fail ok skip deferred"
+	mk cl-tpl-enum ok .release-template.json '{"title_format":"loud"}'
+	t cl-tpl-invalid-enum "$R" 1 "fail ok skip deferred"
+	# A committed template that is a symlink is not a regular-file blob.
+	mk cl-tpl-symlink ok
+	ln -s CHANGELOG.md "$R/.release-template.json"
+	release_pf_commit "$R" "template symlink" || bad "commit cl-tpl-symlink"
+	t cl-tpl-symlink "$R" 1 "fail ok skip deferred"
+	# A worktree-only template is not seen (committed bytes only).
+	mk cl-tpl-worktree-only ok
+	printf '{"excluded_sections":["### Internal"]}' >"$R/.release-template.json"
+	CL="$CLD/only-internal.md" t cl-tpl-worktree-only-ignored "$R" 0 "ok ok skip deferred"
+	# An invalid template stops the changelog check without losing the other rows.
+fi
+
+# --- mf: manifest versions ---------------------------------------------------
+if in_group mf; then
+	mk mf-none bare
+	t mf-both-absent "$R" 0 "ok skip skip deferred"
+	mk mf-one-only bare "$CM" "$(M 1.2.3)"
+	t mf-one-absent "$R" 0 "ok ok skip deferred"
+	mk mf-one-behind ok "$XM" "$(M 1.2.2)"
+	t mf-one-behind "$R" 1 "ok fail skip deferred"
+	mk mf-disagree ok "$XM" "$(M 1.2.4)"
+	t mf-disagreeing "$R" 1 "ok fail skip deferred"
+	mk mf-all-behind ok "$CM" "$(M 1.2.2)" "$PM" "$(M 1.2.2)" "$XM" "$(M 1.2.2)"
+	t mf-all-behind "$R" 1 "ok fail skip deferred"
+	mk mf-malformed ok "$PM" '{"version": '
+	t mf-malformed-json "$R" 1 "ok fail skip deferred"
+	mk mf-trailing-garbage ok "$PM" '{"version":"1.2.3"} x'
+	t mf-trailing-garbage "$R" 1 "ok fail skip deferred"
+	mk mf-not-object ok "$PM" '["1.2.3"]'
+	t mf-not-an-object "$R" 1 "ok fail skip deferred"
+	mk mf-nul ok
+	printf '{"version":"1.2.3"}\0' >"$R/$PM"
+	release_pf_commit "$R" "nul manifest" || bad "commit mf-nul"
+	t mf-nul-byte "$R" 1 "ok fail skip deferred"
+	mk mf-invalid-utf8 ok
+	printf '{"name":"\xff","version":"1.2.3"}\n' >"$R/$PM"
+	release_pf_commit "$R" "invalid utf-8 manifest" || bad "commit mf-invalid-utf8"
+	t mf-invalid-utf8 "$R" 1 "ok fail skip deferred"
+	mk mf-version-missing ok "$PM" '{"name":"demo"}'
+	t mf-version-missing "$R" 1 "ok fail skip deferred"
+	mk mf-version-number ok "$PM" '{"version":123}'
+	t mf-version-non-string "$R" 1 "ok fail skip deferred"
+	mk mf-version-null ok "$PM" '{"version":null}'
+	t mf-version-null "$R" 1 "ok fail skip deferred"
+	mk mf-version-empty ok "$PM" '{"version":""}'
+	t mf-version-empty "$R" 1 "ok fail skip deferred"
+	mk mf-version-v ok "$PM" '{"version":"v1.2.3"}'
+	t mf-version-v-prefixed "$R" 1 "ok fail skip deferred"
+	mk mf-version-ws ok "$PM" '{"version":" 1.2.3"}'
+	t mf-version-whitespace "$R" 1 "ok fail skip deferred"
+	mk mf-dup ok "$PM" '{"version":"1.2.2","version":"1.2.3"}'
+	t mf-duplicate-key "$R" 1 "ok fail skip deferred"
+	mk mf-dup-same ok "$PM" '{"version":"1.2.3","version":"1.2.3"}'
+	t mf-duplicate-key-same-value "$R" 1 "ok fail skip deferred"
+	mk mf-dup-escaped ok "$PM" '{"version":"1.2.2","version":"1.2.3"}'
+	t mf-duplicate-key-escaped "$R" 1 "ok fail skip deferred"
+	mk mf-nested ok "$PM" '{"meta":{"version":"9.9.9"},"version":"1.2.3","list":[{"version":"0"}]}'
+	t mf-nested-version-not-counted "$R" 0 "ok ok skip deferred"
+	mk mf-unicode-escape ok "$PM" '{"version":"1.2.3"}'
+	t mf-escaped-version-value "$R" 0 "ok ok skip deferred"
+	mk mf-ignored-path ok "vendor/x/.claude-plugin/plugin.json" "$(M 0.0.1)" "plugins/demo/nested/.claude-plugin/plugin.json" "$(M 0.0.1)"
+	t mf-undiscoverable-paths-ignored "$R" 0 "ok ok skip deferred"
+	# A manifest that is a symlink is not a regular-file blob.
+	mk mf-symlink ok
+	ln -sf ../../../CHANGELOG.md "$R/$PM"
+	release_pf_commit "$R" "symlinked manifest" || bad "commit mf-symlink"
+	t mf-symlink "$R" 1 "ok fail skip deferred"
+	# Executable mode is still a regular file.
+	mk mf-exec-bit ok
+	chmod +x "$R/$PM"
+	release_pf_commit "$R" "exec bit" || bad "commit mf-exec-bit"
+	t mf-executable-manifest "$R" 0 "ok ok skip deferred"
+	# Committed bytes only: a worktree bump is not seen, a worktree regression is not either.
+	mk mf-wt-bump ok "$CM" "$(M 1.2.2)" "$PM" "$(M 1.2.2)" "$XM" "$(M 1.2.2)"
+	printf '%s\n' "$(M 1.2.3)" >"$R/$CM"
+	printf '%s\n' "$(M 1.2.3)" >"$R/$PM"
+	printf '%s\n' "$(M 1.2.3)" >"$R/$XM"
+	t mf-worktree-only-bump-not-seen "$R" 1 "ok fail skip deferred"
+	mk mf-wt-stale ok
+	printf '%s\n' "$(M 1.2.2)" >"$R/$CM"
+	t mf-worktree-regression-not-seen "$R" 0 "ok ok skip deferred"
+	# A local tag for the target version skips the check (standalone mode).
+	mk mf-tag-exists ok "$PM" "$(M 1.2.2)"
+	release_pf_tag "$R" v1.2.3
+	t mf-tag-already-exists-skips "$R" 0 "ok skip skip deferred"
+	mk mf-other-tag ok "$PM" "$(M 1.2.2)"
+	release_pf_tag "$R" v1.2.4
+	release_pf_tag "$R" v1.2.3-rc.1
+	t mf-other-tags-do-not-skip "$R" 1 "ok fail skip deferred"
+	# Root package.json: counted only with a version key.
+	mk mf-pkg-versionless bare package.json '{"name":"x"}'
+	t mf-root-package-versionless "$R" 0 "ok skip skip deferred"
+	E_JQ=UNSET t mf-root-package-versionless-no-jq "$R" 0 "ok skip skip deferred"
+	mk mf-pkg-ok bare package.json '{"name":"x","version":"1.2.3"}'
+	t mf-root-package-version-ok "$R" 0 "ok ok skip deferred"
+	mk mf-pkg-behind bare package.json '{"name":"x","version":"1.2.2"}'
+	t mf-root-package-version-behind "$R" 1 "ok fail skip deferred"
+	E_JQ=UNSET t mf-root-package-version-no-jq "$R" 2 - jq-unresolvable
+	mk mf-pkg-malformed bare package.json '{"name":'
+	E_JQ=UNSET t mf-root-package-malformed-no-jq "$R" 1 "ok fail skip deferred"
+	mk mf-pkg-dup bare package.json '{"version":"1.2.2","version":"1.2.3"}'
+	t mf-root-package-duplicate-key "$R" 1 "ok fail skip deferred"
+	mk mf-pkg-and-plugin ok package.json '{"name":"x","version":"1.2.2"}'
+	t mf-root-package-disagrees-with-plugins "$R" 1 "ok fail skip deferred"
+fi
+
+# --- lk: lockfile churn ------------------------------------------------------
+if in_group lk; then
+	mk lk-none ok
+	t lk-no-lockfile "$R" 0 "ok ok skip deferred"
+	mk lk-untracked ok
+	printf 'version = 1\n' >"$R/uv.lock"
+	t lk-untracked-lockfile "$R" 0 "ok ok skip deferred"
+	mk lk-dir ok uv.lock/inner 'x'
+	t lk-uv-lock-is-a-directory "$R" 0 "ok ok skip deferred"
+	mk lk-no-prev ok uv.lock $'version = 1\n'
+	t lk-no-prev-tag "$R" 0 "ok ok skip deferred"
+	mk lk-unchanged lock
+	t lk-unchanged "$R" 0 "ok ok ok deferred"
+	mk lk-changed-alone lock uv.lock $'version = 2\n'
+	t lk-changed-alone-warns "$R" 0 "ok ok warn deferred"
+	mk lk-changed-with-pyproject lock uv.lock $'version = 2\n' pyproject.toml $'[project]\nname = "demo"\nversion = "1.2.3"\n'
+	t lk-changed-with-pyproject "$R" 0 "ok ok ok deferred"
+	mk lk-pyproject-only lock pyproject.toml $'[project]\nname = "demo"\nversion = "1.2.3"\n'
+	t lk-pyproject-only-changed "$R" 0 "ok ok ok deferred"
+	mk lk-tag-on-head lock uv.lock $'version = 2\n'
+	release_pf_tag "$R" v1.2.3
+	t lk-target-tag-exists-still-checks-lockfile "$R" 0 "ok skip warn deferred"
+	# A non-ancestor PREV cannot be verified: skip, never warn.
+	mk lk-non-ancestor lock uv.lock $'version = 2\n'
+	side="$(
+		release_git_env
+		GIT_AUTHOR_DATE=2026-04-01T00:00:00Z GIT_COMMITTER_DATE=2026-04-01T00:00:00Z \
+			"$GIT_REAL" -C "$R" commit-tree "HEAD^{tree}" -m side
+	)"
+	(
+		release_git_env
+		"$GIT_REAL" -C "$R" tag -f v1.2.2 "$side" >/dev/null
+	)
+	t lk-non-ancestor-prev "$R" 0 "ok ok skip deferred"
+	# The highest SemVer tag below the target wins, by number not by text. Tags
+	# above the target, pre-releases and non-SemVer names are never PREV.
+	mk lk-highest lock
+	c1="$("$GIT_REAL" -C "$R" rev-parse v1.2.2)"
+	(
+		release_git_env
+		"$GIT_REAL" -C "$R" tag -d v1.2.2 >/dev/null
+	)
+	for tg in v1.2.1 v0.9.9 v1.2.10 v1.2.3-rc.1 vnext v01.2.2; do release_pf_tag "$R" "$tg" "$c1"; done
+	release_pf_write "$R" uv.lock $'version = 2\n'
+	release_pf_commit "$R" "lock 2" || bad "commit lk-highest"
+	release_pf_tag "$R" v1.2.2
+	release_pf_write "$R" README.md $'readme\n'
+	release_pf_commit "$R" "readme" || bad "commit lk-highest readme"
+	t lk-highest-semver-prev "$R" 0 "ok ok ok deferred"
+	[[ "$("$JQ_REAL" -r '.rows[2].detail' <<<"$OUT")" == *"since v1.2.2 (local tag"* ]] &&
+		pass "lk-highest: PREV is v1.2.2" || bad "lk-highest: PREV is not v1.2.2: $OUT"
+	mk lk-numeric lock uv.lock $'version = 2\n'
+	c1="$("$GIT_REAL" -C "$R" rev-parse v1.2.2)"
+	release_pf_set_versions "$R" 1.3.0
+	release_pf_commit "$R" "bump 1.3.0" || bad "commit lk-numeric"
+	for tg in v1.2.9 v1.2.10; do release_pf_tag "$R" "$tg" "$c1"; done
+	CL="$CLD/v130.md" VER=1.3.0 t lk-numeric-not-lexical-prev "$R" 0 "ok ok warn deferred"
+	[[ "$("$JQ_REAL" -r '.rows[2].detail' <<<"$OUT")" == *"since v1.2.10 (local tag"* ]] &&
+		pass "lk-numeric: PREV is v1.2.10, not v1.2.9" || bad "lk-numeric: PREV is not v1.2.10: $OUT"
+	# An annotated tag peels to its commit.
+	mk lk-annotated lock uv.lock $'version = 2\n'
+	(
+		release_git_env
+		"$GIT_REAL" -C "$R" tag -d v1.2.2 >/dev/null
+		"$GIT_REAL" -C "$R" tag -a -m annotated v1.2.2 "$("$GIT_REAL" -C "$R" rev-list --max-parents=0 HEAD)"
+	)
+	t lk-annotated-prev "$R" 0 "ok ok warn deferred"
+fi
+
+# --- ar: arguments -----------------------------------------------------------
+if in_group ar; then
+	ok_sha="$("$GIT_REAL" -C "$R_OK" rev-parse HEAD)"
+	raw
+	t ar-no-arguments "$R_OK" 1 - bad-arguments
+	VER=latest t ar-latest "$R_OK" 1 - bad-arguments
+	VER=01.2.3 t ar-leading-zero "$R_OK" 1 - bad-arguments
+	VER=1.2.3-rc.1 t ar-prerelease "$R_OK" 1 - bad-arguments
+	VER=v1.2.3 t ar-v-prefixed "$R_OK" 1 - bad-arguments
+	VER=1.2 t ar-two-components "$R_OK" 1 - bad-arguments
+	VER=1.2.3.4 t ar-four-components "$R_OK" 1 - bad-arguments
+	VER='' t ar-empty-version "$R_OK" 1 - bad-arguments
+	VER='1.2.3"' t ar-quote-in-version "$R_OK" 1 - bad-arguments
+	VER=$'1.2.3\\' t ar-backslash-in-version "$R_OK" 1 - bad-arguments
+	VER='1.2.3"},{"check":"x' t ar-json-injection-in-version "$R_OK" 1 - bad-arguments
+	VER=$'1.2.3\n' t ar-trailing-newline-version "$R_OK" 1 - bad-arguments
+	HEADSHA=abc123 t ar-short-head-sha "$R_OK" 1 - bad-arguments
+	HEADSHA=zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz t ar-non-hex-head-sha "$R_OK" 1 - bad-arguments
+	HEADSHA=HEAD t ar-head-ref-not-sha "$R_OK" 1 - bad-arguments
+	raw --site preflight --repo "$R_OK" --version 1.2.3 --changelog "$R_OK/CHANGELOG.md"
+	t ar-missing-head-sha "$R_OK" 1 - bad-arguments
+	raw --site preflight --head-sha "$ok_sha" --version 1.2.3 --changelog "$R_OK/CHANGELOG.md"
+	t ar-missing-repo "$R_OK" 1 - bad-arguments
+	raw --site preflight --repo "$R_OK" --head-sha "$ok_sha" --version 1.2.3
+	t ar-preflight-needs-changelog "$R_OK" 1 - bad-arguments
+	raw --repo "$R_OK" --head-sha "$ok_sha" --version 1.2.3
+	t ar-missing-site "$R_OK" 1 - bad-arguments
+	raw --site bogus --repo "$R_OK" --head-sha "$ok_sha" --version 1.2.3
+	t ar-unknown-site "$R_OK" 1 - bad-arguments
+	raw --site preflight --repo "$R_OK" --head-sha "$ok_sha" --version 1.2.3 --changelog "$R_OK/CHANGELOG.md" --bogus x
+	t ar-unknown-option "$R_OK" 1 - bad-arguments
+	raw --site preflight --repo "$R_OK" --head-sha "$ok_sha" --version 1.2.3 --version 1.2.4 --changelog "$R_OK/CHANGELOG.md"
+	t ar-repeated-option "$R_OK" 1 - bad-arguments
+	raw --site preflight --repo "$R_OK" --head-sha "$ok_sha" --version 1.2.3 --changelog
+	t ar-option-without-value "$R_OK" 1 - bad-arguments
+	raw --site preflight --repo "$R_OK" --head-sha "$ok_sha" --version 1.2.3 --changelog "$R_OK/CHANGELOG.md" --section-out ''
+	t ar-empty-section-out "$R_OK" 1 - bad-arguments
+	raw stray
+	t ar-positional-argument "$R_OK" 1 - bad-arguments
+	# Environment failures that are not a bad pinned exe.
+	raw --site preflight --repo "$TMP/no-such-repo" --head-sha "$ok_sha" --version 1.2.3 --changelog "$R_OK/CHANGELOG.md"
+	t ar-repo-not-a-directory "$R_OK" 2 - repo-unreadable
+	HEADSHA=0000000000000000000000000000000000000000 t ar-unknown-commit "$R_OK" 2 - target-unreadable
+	raw --site preflight --repo "$TMP/home" --head-sha "$ok_sha" --version 1.2.3 --changelog "$R_OK/CHANGELOG.md"
+	t ar-not-a-git-repo "$R_OK" 2 - target-unreadable
+	# Uppercase hex is accepted as a SHA (case is not a usage error); the commit still resolves.
+	HEADSHA="$(printf '%s' "$ok_sha" | tr 'a-f' 'A-F')" t ar-uppercase-head-sha "$R_OK" 0 "ok ok skip deferred"
+fi
+
+# --- ev: pinned executables --------------------------------------------------
+if in_group ev; then
+	E_GIT=UNSET t ev-git-unset "$R_OK" 2 - git-unresolvable
+	E_GIT=git t ev-git-relative "$R_OK" 2 - git-unresolvable
+	E_GIT="$TMP/no-such-dir/git" t ev-git-missing "$R_OK" 2 - git-unresolvable
+	E_GIT="$EXE/nonexec" t ev-git-not-executable "$R_OK" 2 - git-unresolvable
+	E_GIT="$EXE/git-link" t ev-git-symlink "$R_OK" 2 - git-unresolvable
+	E_GIT="$EXE" t ev-git-directory "$R_OK" 2 - git-unresolvable
+	# jq is resolved lazily: manifests discovered means a bad jq is exit 2.
+	E_JQ=UNSET t ev-jq-unset-with-manifests "$R_OK" 2 - jq-unresolvable
+	E_JQ=jq t ev-jq-relative-with-manifests "$R_OK" 2 - jq-unresolvable
+	E_JQ="$TMP/no-such-dir/jq" t ev-jq-missing-with-manifests "$R_OK" 2 - jq-unresolvable
+	E_JQ="$EXE/nonexec" t ev-jq-not-executable-with-manifests "$R_OK" 2 - jq-unresolvable
+	E_JQ="$EXE/jq-link" t ev-jq-symlink-with-manifests "$R_OK" 2 - jq-unresolvable
+	E_JQ="$EXE/jq127" t ev-jq-exit-127-with-manifests "$R_OK" 2 - jq-unresolvable
+	# No manifest and no template: jq is never needed, so a bad jq changes nothing.
+	E_JQ=UNSET t ev-jq-unset-no-manifest "$R_BARE" 0 "ok skip skip deferred"
+	E_JQ=jq t ev-jq-relative-no-manifest "$R_BARE" 0 "ok skip skip deferred"
+	E_JQ="$EXE/jq-link" t ev-jq-symlink-no-manifest "$R_BARE" 0 "ok skip skip deferred"
+	# A committed template needs jq too (validation, excluded_sections).
+	mk ev-tpl bare .release-template.json '{"title_format":"bare"}'
+	E_JQ=UNSET t ev-jq-unset-with-template "$R" 2 - jq-unresolvable
+	# A manifest-bearing repo whose only manifest is a versionless package.json
+	# discovers nothing, so it too needs no jq.
+	mk ev-pkg bare package.json '{"name":"x"}'
+	E_JQ=UNSET t ev-jq-unset-versionless-package "$R" 0 "ok skip skip deferred"
+fi
+
+# --- s4: the Step 4 manifest-only site ---------------------------------------
+if in_group s4; then
+	SITE=step4-manifest t s4-ok "$R_OK" 0 "ok"
+	SITE=step4-manifest t s4-bare-skips "$R_BARE" 0 "skip"
+	mk s4-behind ok "$PM" "$(M 1.2.2)"
+	SITE=step4-manifest t s4-behind "$R" 1 "fail"
+	# The tag skip belongs to the standalone mode only; Step 4 still checks.
+	mk s4-tag ok "$PM" "$(M 1.2.2)"
+	release_pf_tag "$R" v1.2.3
+	SITE=step4-manifest t s4-existing-tag-does-not-skip "$R" 1 "fail"
+	SITE=step4-manifest E_JQ=UNSET t s4-jq-unset-with-manifests "$R_OK" 2 - jq-unresolvable
+	SITE=step4-manifest E_JQ=UNSET t s4-jq-unset-no-manifest "$R_BARE" 0 "skip"
+	# Step 4 never reads the CHANGELOG or the lockfile, and rejects the preflight-only options.
+	extra --changelog "$R_OK/CHANGELOG.md"
+	SITE=step4-manifest t s4-rejects-changelog "$R_OK" 1 - bad-arguments
+	extra --section-out "$OUTD/s4-never.md"
+	SITE=step4-manifest t s4-rejects-section-out "$R_OK" 1 - bad-arguments
+	[[ ! -e "$OUTD/s4-never.md" ]] && pass "s4: no section file written" || bad "s4: section file written"
+	mk s4-lock lock uv.lock $'version = 2\n'
+	SITE=step4-manifest t s4-ignores-lockfile "$R" 0 "ok"
+fi
+
+# --- so: --section-out -------------------------------------------------------
+if in_group so; then
+	so_bytes() { # <file> <expected-bytes-printf-format>
+		# shellcheck disable=SC2059
+		printf -- "$2" >"$TMP/so-want"
+		cmp -s "$1" "$TMP/so-want"
+	}
+	extra --section-out "$OUTD/plain.md"
+	CL="$FIX/CHANGELOG.md" t so-plain "$R_OK" 0 "ok ok skip deferred"
+	so_bytes "$OUTD/plain.md" '### Added\n\n- Thing.\n' && pass "so-plain: exact bytes" || bad "so-plain: section bytes differ"
+	extra --section-out "$OUTD/crlf.md"
+	CL="$CLD/crlf.md" t so-crlf "$R_OK" 0 "ok ok skip deferred"
+	so_bytes "$OUTD/crlf.md" '### Added\r\n\r\n- Thing.\r\n' && pass "so-crlf: CRs preserved" || bad "so-crlf: section bytes differ"
+	extra --section-out "$OUTD/compose.md"
+	CL="$CLD/compose.md" t so-compose-no-template "$R_OK" 0 "ok ok skip deferred"
+	so_bytes "$OUTD/compose.md" 'Prose line.\n\n### Added\n\n- Thing.\n\n\n### Internal\n\n- Plumbing.\n' &&
+		pass "so-compose: compare line dropped, exclusions absent without a template" || bad "so-compose: section bytes differ"
+	mk so-tpl ok .release-template.json '{"excluded_sections":["### Internal"]}'
+	extra --section-out "$OUTD/excl.md"
+	CL="$CLD/compose.md" t so-templated-exclusions "$R" 0 "ok ok skip deferred"
+	so_bytes "$OUTD/excl.md" 'Prose line.\n\n### Added\n\n- Thing.\n' && pass "so-templated: exclusions and compare line dropped" || bad "so-templated: section bytes differ"
+	# NUL and invalid bytes never reach the output: the verdict is fail, nothing is written.
+	extra --section-out "$OUTD/nul.md"
+	CL="$CLD/nul.md" t so-nul-writes-nothing "$R_OK" 1 "fail ok skip deferred"
+	[[ ! -e "$OUTD/nul.md" ]] && pass "so-nul: no file" || bad "so-nul: a file was written"
+	extra --section-out "$OUTD/missing.md"
+	CL="$CLD/missing-section.md" t so-missing-section-writes-nothing "$R_OK" 1 "fail ok skip deferred"
+	[[ ! -e "$OUTD/missing.md" ]] && pass "so-missing: no file" || bad "so-missing: a file was written"
+	# A pre-existing path is refused and left untouched.
+	printf 'keep' >"$OUTD/existing.md"
+	extra --section-out "$OUTD/existing.md"
+	CL="$FIX/CHANGELOG.md" t so-refuses-existing-file "$R_OK" 1 - bad-arguments
+	[[ "$(cat "$OUTD/existing.md")" == keep ]] && pass "so-existing: untouched" || bad "so-existing: file was modified"
+	# A repo-local path (worktree, .git) is refused and nothing is created.
+	extra --section-out "$R_OK/section.md"
+	CL="$FIX/CHANGELOG.md" t so-refuses-repo-local-path "$R_OK" 1 - bad-arguments
+	[[ ! -e "$R_OK/section.md" ]] && pass "so-repo-local: nothing created" || bad "so-repo-local: file created in the repo"
+	extra --section-out "$R_OK/.git/section.md"
+	CL="$FIX/CHANGELOG.md" t so-refuses-git-dir-path "$R_OK" 1 - bad-arguments
+	[[ ! -e "$R_OK/.git/section.md" ]] && pass "so-git-dir: nothing created" || bad "so-git-dir: file created in .git"
+	mkdir -p "$R_OK/subdir"
+	extra --section-out "$R_OK/subdir/section.md"
+	CL="$FIX/CHANGELOG.md" t so-refuses-repo-subdir-path "$R_OK" 1 - bad-arguments
+	# A symlink at the destination (even dangling) is refused; its target is not created.
+	ln -s "$OUTD/dangling-target.md" "$OUTD/link.md"
+	extra --section-out "$OUTD/link.md"
+	CL="$FIX/CHANGELOG.md" t so-refuses-symlink-destination "$R_OK" 1 - bad-arguments
+	[[ ! -e "$OUTD/dangling-target.md" ]] && pass "so-symlink: target not created" || bad "so-symlink: wrote through the symlink"
+	# A symlinked parent that resolves into the repo is still repo-local.
+	ln -s "$R_OK" "$OUTD/repo-link"
+	extra --section-out "$OUTD/repo-link/via-link.md"
+	CL="$FIX/CHANGELOG.md" t so-refuses-symlinked-parent-into-repo "$R_OK" 1 - bad-arguments
+	[[ ! -e "$R_OK/via-link.md" ]] && pass "so-symlinked-parent: nothing created" || bad "so-symlinked-parent: file created in the repo"
+	# A parent that does not exist is an environment failure.
+	extra --section-out "$OUTD/no-such-dir/x.md"
+	CL="$FIX/CHANGELOG.md" t so-missing-parent-dir "$R_OK" 2 - section-out-unavailable
+fi
+
+# --- diff: the changelog-section verdict equals resync-gate's ----------------
+if in_group diff; then
+	mk diff-tpl ok .release-template.json '{"excluded_sections":["### Internal"]}'
+	R_DT="$R"
+	mk diff-tpl-bad ok .release-template.json '{"bogus":1}'
+	R_DB="$R"
+	n_cmp=0 n_ok=0 n_fail=0
+	for repo in "$R_OK" "$R_DT" "$R_DB"; do
+		for f in "$CLD"/*.md; do
+			base="${f##*/}"
+			# The invalid-template repo only needs a handful: every verdict there is a stop.
+			[[ "$repo" != "$R_DB" || "$base" == ok.md || "$base" == missing-section.md || "$base" == nul.md ]] || continue
+			sha="$("$GIT_REAL" -C "$repo" rev-parse HEAD)"
+			run_script --site preflight --repo "$repo" --head-sha "$sha" --version 1.2.3 --changelog "$f"
+			pf_status="$("$JQ_REAL" -r '.rows[0].status' <<<"$OUT")"
+			gate="$(RELEASE_JQ="$JQ_REAL" RELEASE_GIT="$GIT_REAL" "$LIB/resolve-template-marker.sh" --site resync-gate \
+				--repo "$repo" --head-sha "$sha" --changelog "$f" --version 1.2.3 2>/dev/null)"
+			stops="$("$JQ_REAL" -r '.rows.stops' <<<"$gate")"
+			reason="$("$JQ_REAL" -r '.rows.reason // ""' <<<"$gate")"
+			# resync-gate also stops on template drift of the composed body; only
+			# its section and template reasons are the changelog-section verdict.
+			gate_fail=false
+			if [[ "$stops" == true ]]; then
+				case "$reason" in
+				"body (missing CHANGELOG section)" | "body (CHANGELOG section not valid UTF-8 text)" | "template ("*) gate_fail=true ;;
+				esac
+			fi
+			pf_fail=false
+			[[ "$pf_status" == fail ]] && pf_fail=true
+			n_cmp=$((n_cmp + 1))
+			[[ "$pf_fail" == true ]] && n_fail=$((n_fail + 1)) || n_ok=$((n_ok + 1))
+			[[ "$pf_fail" == "$gate_fail" ]] ||
+				bad "diff: ${repo##*/} x $base: preflight fail=$pf_fail but resync-gate stops=$stops reason='$reason'"
+		done
+	done
+	[[ "$n_cmp" -ge 40 && "$n_ok" -ge 10 && "$n_fail" -ge 10 ]] &&
+		pass "diff: preflight changelog-section equals resync-gate on $n_cmp pairs ($n_ok ok, $n_fail fail)" ||
+		bad "diff: too few comparisons to be meaningful ($n_cmp pairs, $n_ok ok, $n_fail fail)"
+fi
+
+# --- mutations: one per check, each must be caught ---------------------------
+# Each mutation edits a scratch copy of lib/ and re-runs one group of this suite
+# against it (RELEASE_LIB_DIR); the child must exit non-zero with a FAIL line.
+# A mutation that does not change the script (a sed that no longer matches) is
+# itself a failure, so the proof cannot silently go vacuous.
+if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
+	mutate() { # <label> <group> <awk-program> <expected-FAIL-text> : mutate release-preflight.sh, re-run the group
+		local label="$1" group="$2" prog="$3" want="$4" mdir="$TMP/mut-$1" out rc
+		mkdir -p "$mdir"
+		cp "$LIB"/*.sh "$mdir/"
+		awk "$prog" "$LIB/release-preflight.sh" >"$mdir/release-preflight.sh.new" && mv "$mdir/release-preflight.sh.new" "$mdir/release-preflight.sh"
+		chmod +x "$mdir/release-preflight.sh"
+		if cmp -s "$LIB/release-preflight.sh" "$mdir/release-preflight.sh"; then
+			bad "mutation $label: the edit did not change the script"
+			return
+		fi
+		out="$(RELEASE_LIB_DIR="$mdir" PF_GROUP="$group" PF_NO_MUTATION=1 PF_FAIL_FAST=1 bash "${BASH_SOURCE[0]}" 2>&1)"
+		rc=$?
+		# The failure must be the one this mutation should cause, not an accident.
+		if [[ "$rc" -ne 0 && "$out" == *"$want"* ]]; then
+			pass "mutation $label: the $group group detects it ($(grep -m1 'FAIL: ' <<<"$out" | cut -c1-90))"
+		else
+			bad "mutation $label: the $group group did not fail as expected (rc=$rc, wanted FAIL text '$want'): $out"
+		fi
+	}
+	# changelog-section: a missing or empty section stops being a failure.
+	mutate changelog cl '{ sub(/1\) add_row changelog-section fail/, "1) add_row changelog-section ok") } { print }' 'FAIL: cl-'
+	# manifest-versions: any version string, not the target, is accepted.
+	mutate manifest mf '{ sub(/\.version == \$want/, ".version != null") } { print }' 'FAIL: mf-'
+	# lockfile-churn: the unrelated-churn warning is never raised.
+	mutate lockfile lk '{ sub(/\(\(lock_rc == 1 && project_rc == 0\)\)/, "((lock_rc == 9))") } { print }' 'FAIL: lk-'
+	# notes-size: the check stops reporting deferred.
+	mutate notes-size base '{ sub(/add_row notes-size deferred/, "add_row notes-size ok") } { print }' 'FAIL: ok-all-pass'
+	# read-only: the script writes into the checkout.
+	mutate writes-repo base '$0 == "check_manifests" { print ": >\"$repo/stray\"" } { print }' 'FAIL: ok-all-pass: the repo (or the CHANGELOG) changed during the run'
+	# unpinned tools: the script launches something outside the minimal PATH.
+	mutate calls-unpinned base '$0 == "check_manifests" { print "sort </dev/null >/dev/null" } { print }' 'FAIL: ok-all-pass: stderr must be empty'
+	# gh-free: the script shells out to gh.
+	mutate calls-gh base '$0 == "check_manifests" { print "gh release list >/dev/null 2>&1" } { print }' 'FAIL: ok-all-pass: gh was called'
+fi
+
+exit "$fail"

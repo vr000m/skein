@@ -52,4 +52,30 @@ recorded="$(jq -r '[.[]] | unique | join(" ")' "$HERE/fixtures/templated/peeled-
 built="$(release_peeled_commits "$TMP/templated.a" | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 check "templated: peeled-commits.json matches the builder" "$recorded" "$built"
 
+# Opt-in release-preflight profiles (release_build_preflight_repo), listed
+# explicitly like the cases above. These carry manifests, tags and a lockfile,
+# so they get their own loop and never touch release_build_repo's recorded SHAs.
+for profile in bare ok lock; do
+	release_build_preflight_repo "$profile" "$TMP/pf-$profile.a"
+	release_build_preflight_repo "$profile" "$TMP/pf-$profile.b"
+	head_a="$(git -C "$TMP/pf-$profile.a" rev-parse HEAD)"
+	head_b="$(git -C "$TMP/pf-$profile.b" rev-parse HEAD)"
+	check "preflight $profile: two builds yield the same HEAD SHA" "$head_a" "$head_b"
+	check "preflight $profile: SHA-1 object format" "${#head_a}" "40"
+	check "preflight $profile: tags are deterministic" \
+		"$(git -C "$TMP/pf-$profile.a" tag -l | tr '\n' ' ')" "$(git -C "$TMP/pf-$profile.b" tag -l | tr '\n' ' ')"
+done
+check "preflight bare: no manifest at HEAD" \
+	"$(git -C "$TMP/pf-bare.a" ls-tree -r --name-only HEAD | tr '\n' ' ')" "CHANGELOG.md "
+check "preflight ok: three manifests, pyproject.toml, no lockfile" \
+	"$(git -C "$TMP/pf-ok.a" ls-tree -r --name-only HEAD | tr '\n' ' ')" \
+	".claude-plugin/plugin.json CHANGELOG.md plugins/demo/.claude-plugin/plugin.json plugins/demo/.codex-plugin/plugin.json pyproject.toml "
+check "preflight lock: uv.lock tracked at HEAD" \
+	"$(git -C "$TMP/pf-lock.a" cat-file -t HEAD:uv.lock)" "blob"
+check "preflight lock: v1.2.2 tags the first commit, HEAD is the second" \
+	"$(git -C "$TMP/pf-lock.a" rev-parse v1.2.2) $(git -C "$TMP/pf-lock.a" rev-list --count HEAD)" \
+	"$(git -C "$TMP/pf-lock.a" rev-list --max-parents=0 HEAD) 2"
+check "preflight lock: HEAD manifests are at 1.2.3" \
+	"$(git -C "$TMP/pf-lock.a" show HEAD:.claude-plugin/plugin.json | jq -r .version)" "1.2.3"
+
 exit "$fail"

@@ -22,7 +22,7 @@ The `--notes-file` and `uv.lock` parts of the original request collide with the 
 
 ## Requirements
 
-### Decisions (grilled, all accepted 2026-12-06)
+### Decisions (grilled, 1-8 accepted 2026-12-06; 9 added during Phase 2)
 
 1. **Gate position and run kinds.** `/release preflight X.Y.Z` is standalone with its own bootstrap sentence (like Audit Mode): it reads `CHANGELOG.md` from the working tree (Step 1's contract) and manifests and lockfile from the HEAD commit, which the SKILL.md resolves once and passes as `--head-sha`. It runs on any checkout, a feature branch included; uncommitted changes are not seen and the row detail says so. In Single-Version Mode there is no gate "before Step 1b": Step 1's existing missing/empty-section stop is unchanged, and manifest-versions is a hard stop inside Step 4's New-tag branch, after the live-tip check, reading manifests at the confirmed target SHA. Re-sync, local-only-tag and historical-SHA runs never see it. In standalone mode, manifest-versions reports `skip` when `vX.Y.Z` already exists locally.
 2. **Manifest rule.** Convention-based discovery over tracked paths at the target commit: `.claude-plugin/plugin.json`, `plugins/*/.claude-plugin/plugin.json`, `plugins/*/.codex-plugin/plugin.json`, and root `package.json` only when it has a `version` key. Every discovered manifest must have `version` equal to X.Y.Z (exact string, no `v`) and the manifests must agree; none found is `skip`; malformed JSON or a non-string `version` is `fail`. Bytes come from the committed object via `RELEASE_GIT`. `RELEASE_JQ` is resolved only when a manifest is discovered; a discovered manifest with no usable jq is exit `2`. `pyproject.toml` is out of scope. skein's own "both plugin manifests must exist" rule is a repo test under `tests/plugin`, not script logic.
@@ -32,6 +32,8 @@ The `--notes-file` and `uv.lock` parts of the original request collide with the 
 6. **CHANGELOG extraction reuse.** Move `section_exact`, `section_tolerant`, `section_publishable` and what they need, verbatim, from `resolve-template-marker.sh` into `release-common.sh`; `resolve-template-marker.sh` sources them; `release-preflight.sh` calls the same functions. Proof: every existing `tests/release` suite and golden passes unchanged before and after the move, and a differential test shows preflight's changelog-section verdict equals the `resync-gate` verdict on the same fixtures.
 7. **notes-size.** The script does not run the editorial checker. It emits the filtered section bytes (exclusions applied, compare-shaped lines dropped) and reports notes-size as `deferred`. In Preflight Mode, SKILL.md runs the existing Step 3 editorial transport unchanged over those bytes and labels the result "lower bound: summary, trailer and marker are added in Step 3; Step 4 stays the authoritative size verdict". Always advisory (`warn`); an unavailable checker shows the existing text `Editorial preflight unavailable`. Single-Version Mode does not repeat it.
 8. **Target argument.** `/release preflight` requires an explicit strict-SemVer `X.Y.Z` (Step 1 item 2's regex). `latest` or no argument is a usage error (exit `1`). Single-Version Mode keeps its `latest` behaviour.
+9. **PATH rule (grilled during Phase 2).** Decision 6's verbatim helpers need `awk`, `cmp`, `tr` and `mktemp`, so the read-only and `gh`-free tests run under a fixed minimal `PATH` (coreutils plus `awk`) with a deny-shim for `gh`, not `PATH=/definitely-missing`. Rewriting the helpers Bash-only and pinning `awk`/`cmp`/`tr` were considered and not taken.
+   `RELEASE_JQ` is resolved lazily when a version manifest is discovered or the target commit holds a `.release-template.json` (needed to validate the template and apply `excluded_sections`, exactly as `resync-gate` does); an untemplated repo with no manifest needs no jq.
 
 ### Checks and output contract
 
@@ -41,6 +43,7 @@ Four runtime checks, in this order: `changelog-section`, `manifest-versions`, `l
 - Output: one JSON object through `release_emit` (keys `case, decision, exit_code, failed_gate, rows, script, site`), rows built with `release_json_escape` so jq is not needed to emit them. `failed_gate` is the first failing check name. Exit `0` for any mix of `ok`/`warn`/`skip`/`deferred`, `1` for any `fail` or a usage error, `2` for an environment failure (bad pinned exe, discovered manifest with no usable jq).
 - Expected JSON lives under `tests/release/fixtures/preflight/`, outside `tests/release/golden/`, so the frozen golden `row_keys` (`note, prev, status, version`) are untouched.
 - Pinned executables: `RELEASE_GIT` always; `RELEASE_JQ` lazily (Decision 2). `gh` is never used.
+- The reused section helpers launch `awk`, `cmp`, `tr` and `mktemp` from `PATH`, as `resolve-template-marker.sh` does today (Decision 9). The script itself launches only `RELEASE_GIT` and, lazily, `RELEASE_JQ`.
 
 ### Constraints
 
@@ -128,7 +131,7 @@ Precondition: this plan and its `docs/dev_plans/README.md` row are committed tog
 
 - Add an opt-in builder function (for example `release_build_preflight_repo`) with manifests, tags and an optional `uv.lock`; leave `release_build_repo` and the recorded SHAs in `test-lib.sh` untouched; add the new fixture names to `test-lib.sh`'s list.
 - Cases: ok; missing, empty, en-dash, spaces-in-brackets, CRLF, compare-only, NUL, invalid-UTF-8, four-space-indent and link-heading sections; section emptied by `excluded_sections`; invalid template; manifests: both absent, one absent, one behind, disagreeing, malformed JSON, `version` missing / non-string / empty / `v`-prefixed / duplicated key, symlink, worktree-only bump (not seen), tag already exists (skip); lockfile: untracked, unchanged, changed with `pyproject.toml` changed (ok), changed alone (warn), no PREV, non-ancestor PREV; arguments: no argument, `latest`, `01.2.3`, `1.2.3-rc.1`, `v1.2.3`, `1.2`, quote and backslash; env: `RELEASE_GIT` unset / relative / missing / non-executable / symlink, `RELEASE_JQ` the same, jq absent with and without a discovered manifest.
-- Read-only and `gh`-free: every case runs under `env -i PATH=/definitely-missing` (precedent: `test-editorial-preflight.sh:38`) and snapshots `git status --porcelain`, HEAD, `git for-each-ref` and file hashes before and after.
+- Read-only and `gh`-free: every case runs under `env -i` with a fixed minimal `PATH` and a `gh` deny-shim (Decision 9) and snapshots `git status --porcelain`, HEAD, `git for-each-ref` and file hashes before and after.
 - Differential test against `resync-gate` (model: `test-presence-differential.sh`); one mutation per check to prove the test can fail; honour `RELEASE_LIB_DIR`.
 - Register: `RELEASE_LIB_PARITY_FILES` (`tests/parity/test-applier-bundle-parity.sh:471`), `justfile` `parity-tests-release` and `release-script-tests`, `timings.txt`, `pre-split-parity-tests.txt`.
 - Codex half first via `codex:rescue`, then the byte-identical Claude copy.
@@ -238,14 +241,14 @@ Precondition: this plan and its `docs/dev_plans/README.md` row are committed tog
 - AGENTS.md, README, CHANGELOG, `site/graph.json` and the plan index mention the preflight; skein's two manifests are pinned equal by a repo test.
 - `just ci` green on every commit; no push, `main` untouched; stopped at "awaiting /code-review".
 
-<!-- reviewed: 2026-12-07 @ 82ac0ca9655091aed9b97aa67ec208223d0c829c -->
+<!-- reviewed: 2026-12-07 @ 86371b4e3be3b415ca63374eb6b19eca904df965 -->
 
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
 
 ## Progress
 
-- [ ] Phase 1: Move the section helpers into `release-common.sh` (behaviour-preserving)
-- [ ] Phase 2: `release-preflight.sh`, fixtures, tests and registrations
+- [x] Phase 1: Move the section helpers into `release-common.sh` (behaviour-preserving)
+- [x] Phase 2: `release-preflight.sh`, fixtures, tests and registrations
 - [ ] Phase 3: SKILL.md mirrors, reference and parity machinery
 - [ ] Phase 4: Pi prose
 - [ ] Phase 5: Docs, changelog and repo pins
@@ -255,6 +258,13 @@ Precondition: this plan and its `docs/dev_plans/README.md` row are committed tog
 ### Review Waivers
 
 None. Review-plan run `20261206T151811-47484` (57 findings: 6 Critical, 35 Important, 16 Minor) was resolved by the eight grilled decisions plus mechanical plan fixes; findings JSON at `.review-plan/latest-claude.json`.
+
+### Conduct findings
+
+- Phase 1: `tests/parity/test_release_skill_contract.py` pins text of the moved helpers in `resolve-template-marker.sh`; the plan's Phase 1 test list omitted it. Two pins now read the resolver plus `release-common.sh`. Phase 3 edits the same file.
+- Phase 2: `release-preflight.sh` adds an optional `--section-out <path>` argument (not in the plan's argv). The frozen `release_emit` keys have no room for the filtered section bytes the notes-size check needs, so the script writes them only to a caller-supplied new file outside the repo; it refuses existing and repo-local paths. Phase 3's Preflight Mode passes a `mktemp` path.
+- Phase 2: Decision 9 (PATH rule, lazy jq for a committed template) was grilled during implementation; it replaces the `PATH=/definitely-missing` wording.
+- Phase 2: the repo's pinned shfmt 4.2.0 formats `))"` where a newer local shfmt wrote `) )"`; lint the Claude mirror through pre-commit and copy it to the Codex mirror.
 
 ## Promoted Decisions
 
