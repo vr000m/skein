@@ -5,9 +5,15 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 ## [Unreleased]
 
 ### Added
-- `/release preflight X.Y.Z`: a read-only readiness report for a release, covering the changelog section, both plugin manifest versions, lockfile churn and release-notes size. Each check reports ok, fail, warn, skip or deferred; it writes nothing and is user-invoked only.
+- `/release preflight X.Y.Z`: a read-only readiness report for a release, covering the changelog section, both plugin manifest versions, lockfile churn and release-notes size. Each check reports ok, fail, warn, skip or deferred; it writes nothing and is user-invoked only on Claude (the Codex mirror's whole `release` skill stays model-invocable).
 - `/release X.Y.Z` now stops in Step 4 when the tag is new and the plugin manifest versions are not bumped to X.Y.Z.
 - `tests/plugin/test-release-manifests.sh` asserts both plugin manifests carry the same version and that the docs mention the release preflight.
+- `release-preflight.sh` and `references/preflight.md` ship in both the Claude and Codex mirrors, with a `tests/release/test-release-preflight.sh` suite (148 fixture cases) and an opt-in `release_build_preflight_repo` builder in `tests/release/lib.sh`.
+
+### Changed
+- `release`: the changelog section helpers `section_exact`, `section_tolerant` and `section_publishable` moved from `resolve-template-marker.sh` into `release-common.sh`, so `release-preflight.sh` and the resolver share one definition. Behaviour is unchanged.
+- `release` (Pi): the Pi mirror describes `preflight` and the Step 4 manifest stop in prose only.
+- `check-prompt-parity.sh` and the release region-length baseline now cover the `preflight` and `step4-manifest` call sites.
 
 ## [0.15.0] - 2026-12-05
 

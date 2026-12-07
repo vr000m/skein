@@ -269,6 +269,8 @@ None. Review-plan run `20261206T151811-47484` (57 findings: 6 Critical, 35 Impor
 
 ## Promoted Decisions
 
+- `docs/decisions/20261207-release-preflight-report-only.md`: Release preflight is a read-only mode of skein:release
+
 ## Issues & Solutions
 
 ## Final Results
