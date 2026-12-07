@@ -302,13 +302,14 @@ RELEASE_CODEX_AI_SIGNS_PATH='"$SKILL_DIR"/../content-review/references/ai-writin
 # gated to occur exactly once per mirror below. The Codex half of the mirror
 # lands in Phase 3.5 (RELEASE_LAGGING_MIRROR_OK plane release-skill-md).
 # BEGIN release-call-lines (sourced by tests/parity/test-prompt-parity-extended.sh)
-RELEASE_CALL_SITES=(step1b-precondition step1b-validate step3-recovery step3-editorial step5-reverify step6-reverify a2-classify resync-summary resync-gate body-check)
+RELEASE_CALL_SITES=(step1b-precondition step1b-validate step3-recovery step3-editorial step5-reverify step6-reverify a2-classify resync-summary resync-gate body-check preflight step4-manifest)
 
 release_call_script() {
 	case "$1" in
 	step1b-* | step5-reverify | step6-reverify) echo "read-release-template" ;;
 	step3-recovery | a2-classify | resync-summary | resync-gate | body-check) echo "resolve-template-marker" ;;
 	step3-editorial) echo "editorial-preflight" ;;
+	preflight | step4-manifest) echo "release-preflight" ;;
 	esac
 }
 
@@ -369,6 +370,14 @@ release_call_line() {
 	body-check)
 		args='--repo <source top-level> --head-sha <TEMPLATE_HEAD_COMMIT> --changelog <file> --tag <vX.Y.Z> --body-file <file> --web-base-url <WEB_BASE_URL> [--prev <vPREV>]'
 		tail=" \`--body-file\` holds the exact composed body; \`--prev\` is Step 2's PREV tag, omitted when there is none; \`--head-sha\` is the same already-resolved \`TEMPLATE_HEAD_COMMIT\`, never a fresh resolution."
+		;;
+	preflight)
+		args='--repo <source top-level> --head-sha <PREFLIGHT_HEAD_COMMIT> --version X.Y.Z --changelog <file> [--section-out <file>]'
+		tail=" \`--head-sha\` is mandatory: the script never self-resolves \`HEAD\`, so pass the HEAD commit this mode resolved once. \`--section-out\` takes a new \`mktemp\` path outside the repository; the script writes the filtered notes-size bytes there and nothing else."
+		;;
+	step4-manifest)
+		args='--repo <source top-level> --head-sha <confirmed target SHA> --version X.Y.Z'
+		tail=" \`--head-sha\` is the confirmed target SHA from Step 4's live-tip check, never a fresh resolution."
 		;;
 	a2-classify)
 		args='--repo <source top-level> --release-list <file> --bodies-dir <dir> --peeled <file> --tags <file> --changelog <file> --web-base-url <url> --head-sha <A2_HEAD_COMMIT>'
@@ -814,8 +823,8 @@ fi
 # --- release references parity (Phase 3 of the release-skill restructure) --
 #
 # The release skill's progressive-disclosure `references/` files must be
-# byte-identical across mirrors: one arm per file (template-subsystem.md and
-# audit-inference.md), each modeled on the content-review block above. Neither
+# byte-identical across mirrors: one arm per file (template-subsystem.md,
+# audit-inference.md and preflight.md), each modeled on the content-review block above. Neither
 # file carries a path anchor, so plain byte identity suffices and no normalizer
 # is needed. A file missing on either side (or any extra file) is drift too. Acknowledgeable via the
 # `release-references` plane of RELEASE_LAGGING_MIRROR_OK until the Codex copies
@@ -832,7 +841,7 @@ if [[ -d "$rr_claude" || -d "$rr_codex" ]]; then
 		fi
 	fi
 fi
-for rr_name in template-subsystem.md audit-inference.md; do
+for rr_name in template-subsystem.md audit-inference.md preflight.md; do
 	if [[ -f "$rr_claude/$rr_name" || -f "$rr_codex/$rr_name" ]]; then
 		if ! cmp -s "$rr_claude/$rr_name" "$rr_codex/$rr_name" 2>/dev/null; then
 			if release_plane_acknowledged release-references; then

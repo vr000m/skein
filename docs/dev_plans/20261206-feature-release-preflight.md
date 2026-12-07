@@ -249,7 +249,7 @@ Precondition: this plan and its `docs/dev_plans/README.md` row are committed tog
 
 - [x] Phase 1: Move the section helpers into `release-common.sh` (behaviour-preserving)
 - [x] Phase 2: `release-preflight.sh`, fixtures, tests and registrations
-- [ ] Phase 3: SKILL.md mirrors, reference and parity machinery
+- [x] Phase 3: SKILL.md mirrors, reference and parity machinery
 - [ ] Phase 4: Pi prose
 - [ ] Phase 5: Docs, changelog and repo pins
 
@@ -265,6 +265,7 @@ None. Review-plan run `20261206T151811-47484` (57 findings: 6 Critical, 35 Impor
 - Phase 2: `release-preflight.sh` adds an optional `--section-out <path>` argument (not in the plan's argv). The frozen `release_emit` keys have no room for the filtered section bytes the notes-size check needs, so the script writes them only to a caller-supplied new file outside the repo; it refuses existing and repo-local paths. Phase 3's Preflight Mode passes a `mktemp` path.
 - Phase 2: Decision 9 (PATH rule, lazy jq for a committed template) was grilled during implementation; it replaces the `PATH=/definitely-missing` wording.
 - Phase 2: the repo's pinned shfmt 4.2.0 formats `))"` where a newer local shfmt wrote `) )"`; lint the Claude mirror through pre-commit and copy it to the Codex mirror.
+- Phase 3: Step 4's new manifest stop splits the `step-4` region into three anchored spans (`step-4`, `step4-manifest`, `step4-manifest-end`), so the `step-4` baseline row shrank from 13179 to 4215 with no prose removed; Preflight Mode adds `preflight-mode` and `audit-mode-end` rows. The contract pin for `argument-hint` (`test_release_frontmatter_advertises_audit_mode`) needed the new hint string.
 
 ## Promoted Decisions
 

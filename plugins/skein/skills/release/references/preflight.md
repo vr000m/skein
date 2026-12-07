@@ -1,0 +1,28 @@
+# Release Preflight
+
+Release preflight reports on an explicit version in the current checkout. It reads the working-tree `CHANGELOG.md` and uses the resolved HEAD commit for manifests, the release template and the lockfile. The report identifies that commit. Uncommitted edits to committed-input files are ignored. The mode writes no repository files, drafts no section and prints no Git or GitHub mutation commands. Temporary section bytes live outside the repository and are cleaned up.
+
+## Checks
+
+| Check | What the row means |
+| --- | --- |
+| `changelog-section` | Checks that the target section has publishable content after the committed template's exclusions and removal of compare-shaped lines. It uses the same section rules as the re-sync gate. A missing or empty section is `fail`. The detail names `/update-docs` as the owner of the CHANGELOG shape. |
+| `manifest-versions` | Discovers tracked `.claude-plugin/plugin.json`, `plugins/*/.claude-plugin/plugin.json`, `plugins/*/.codex-plugin/plugin.json` and root `package.json` when it has a top-level `version` key. Each discovered manifest must have a string `version` equal to `X.Y.Z`, with no `v` prefix. Malformed JSON, an invalid version field or a mismatch is `fail`. No version manifests yields `skip`. An existing local `vX.Y.Z` also yields `skip` in standalone mode. |
+| `lockfile-churn` | Reports `warn` when tracked `uv.lock` changed from PREV to the target commit while `pyproject.toml` did not. PREV is the highest strict SemVer local `vX.Y.Z` tag below the target version. The row describes it as “local tag, unverified against origin”. No tracked `uv.lock`, no PREV, or a PREV that cannot be verified as an ancestor of the target gives `skip`. The skein repository always reports `skip` for this row. |
+| `notes-size` | The script returns `deferred` and supplies the filtered section bytes when available. The skill measures those bytes using Step 3's editorial transport and reports the result as an advisory `warn`. “Lower bound” means the summary, trailer and marker are added in Step 3. Step 4 stays the authoritative size verdict. If the checker is unavailable, the detail reads `Editorial preflight unavailable`. |
+
+Git is always required. The committed release template and discovered version manifests can require jq. A valid root `package.json` without a version key and no other version manifest or template needs no jq. `pyproject.toml` only participates in the lockfile comparison.
+
+Single-Version Mode runs only `manifest-versions` through this script. The check runs at Step 4 for a new tag on the verified live tip, using the recorded target SHA. A validation or environment failure stops the run before tag confirmation.
+
+## Read the report
+
+Read the status with its detail for each check.
+
+- `ok` means the check passed.
+- `fail` means a validation check failed. `failed_gate` names the first failed check.
+- `warn` means an advisory result.
+- `skip` means the check did not apply or lacked a usable comparison.
+- `deferred` means the script left the editorial measurement to the skill.
+
+Exit `0` covers completed checks with any mix of `ok`, `warn`, `skip` and `deferred`. Exit `1` means a check failed or the request was invalid. Exit `2` means an environment failure, such as an unreadable target commit or an unusable required executable. When no rows are returned, read `failed_gate` and the script diagnostic.

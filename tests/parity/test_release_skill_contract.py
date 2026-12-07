@@ -438,9 +438,23 @@ release create v9.9.9 \\
 
 @pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
 def test_release_frontmatter_advertises_audit_mode(skill_path: Path) -> None:
-    text = _release_text(skill_path)
+    frontmatter = skill_path.read_text().split("\n---\n", 1)[0]
 
-    assert 'argument-hint: "[X.Y.Z|latest|unreleased|audit [--infer-template]]"' in text
+    assert _line_with(frontmatter, "argument-hint:") == (
+        'argument-hint: "[X.Y.Z|latest|unreleased|preflight X.Y.Z|audit [--infer-template]]"'
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_frontmatter_advertises_preflight_mode(skill_path: Path) -> None:
+    frontmatter = skill_path.read_text().split("\n---\n", 1)[0]
+
+    assert "/release preflight X.Y.Z" in _line_with(frontmatter, "description:")
+    if skill_path == RELEASE_SKILLS[0]:
+        assert (
+            _line_with(frontmatter, "disable-model-invocation:")
+            == "disable-model-invocation: true"
+        )
 
 
 @pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
@@ -4906,6 +4920,211 @@ def test_release_lagging_window_is_closed() -> None:
         if path.is_file() and "RELEASE_LAGGING_MIRROR_OK" in path.read_text():
             hits.append(path.relative_to(ROOT).as_posix())
     assert not hits, f"RELEASE_LAGGING_MIRROR_OK set/mentioned in: {hits}"
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_step4_manifest_stop_is_scoped_to_the_new_tag_branch(
+    skill_path: Path,
+) -> None:
+    step4 = _region_between(skill_path.read_text(), "step-4", "step-5")
+    new_tag = step4.index("\n- **New tag**")
+    live_tip = step4.index(
+        "only when `HEAD` equals that live remote default-branch tip"
+    )
+    manifest = _anchor_at(step4, "step4-manifest")
+    manifest_end = _anchor_at(step4, "step4-manifest-end", manifest)
+    local_only = step4.index("\n- **Local-only tag**")
+    resync = step4.index("\n- **Existing tag on origin**")
+    confirmation = step4.index("\nPer this repo's own hard-to-reverse-action policy")
+    assert (
+        new_tag
+        < live_tip
+        < manifest
+        < manifest_end
+        < local_only
+        < resync
+        < confirmation
+    )
+
+    scope = _line_with(step4[manifest:manifest_end], "**New-tag manifest stop.**")
+    assert "only for the ordinary live-tip case" in scope
+    assert (
+        "after the New-tag branch's live-tip check and before asking for confirmation"
+        in scope
+    )
+    assert (
+        "Re-sync, local-only-tag and explicit historical-SHA runs skip this check."
+        in scope
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_step4_manifest_failures_stop_before_confirmation(
+    skill_path: Path,
+) -> None:
+    manifest = _region_between(
+        skill_path.read_text(), "step4-manifest", "step4-manifest-end"
+    )
+    failure = _line_with(manifest, "On exit ")
+    assert (
+        "On exit `1` or `2`, stop before confirmation and never offer to create the tag."
+        in failure
+    )
+    assert "Continue to confirmation on exit `0`." in failure
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_requires_an_explicit_strict_semver(skill_path: Path) -> None:
+    preflight = _region_between(
+        skill_path.read_text(), "preflight-mode", "preflight-mode-end"
+    )
+    invocation = _line_with(preflight, "`/release preflight X.Y.Z`")
+    assert (
+        "Require an explicit `X.Y.Z` that matches Step 1 item 2's strict SemVer regex"
+        in invocation
+    )
+    assert r"`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`" in invocation
+    assert (
+        "Reject `latest` or a missing argument as a usage error (exit `1`)."
+        in invocation
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_reports_four_checks_in_script_order(
+    skill_path: Path,
+) -> None:
+    preflight = _region_between(
+        skill_path.read_text(), "preflight-mode", "preflight-mode-end"
+    )
+    rows = _line_with(
+        preflight, "Render each check's status and detail in script order"
+    )
+    assert (
+        "(`changelog-section`, `manifest-versions`, `lockfile-churn`, `notes-size`)."
+        in rows
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_notes_size_is_advisory(skill_path: Path) -> None:
+    preflight = _region_between(
+        skill_path.read_text(), "preflight-mode", "preflight-mode-end"
+    )
+    editorial = _line_with(preflight, "run the existing Step 3 editorial transport")
+    assert "`notes-size` row as advisory `warn`" in editorial
+    assert (
+        "lower bound: summary, trailer and marker are added in Step 3; "
+        "Step 4 stays the authoritative size verdict" in editorial
+    )
+    assert (
+        "If the checker is unavailable, show `Editorial preflight unavailable`."
+        in editorial
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_is_report_only(skill_path: Path) -> None:
+    preflight = _region_between(
+        skill_path.read_text(), "preflight-mode", "preflight-mode-end"
+    )
+    report = _line_with(preflight, "Release preflight is report-only.")
+    for phrase in (
+        "writes no repository files",
+        "drafts no CHANGELOG section",
+        "prints no `gh` or `git` mutation command",
+        "For a missing or empty section, report the failure and name `/update-docs`",
+    ):
+        assert phrase in report
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+@pytest.mark.parametrize(
+    ("site", "region", "args"),
+    [
+        (
+            "preflight",
+            "preflight-mode",
+            (
+                "--head-sha <PREFLIGHT_HEAD_COMMIT> --version X.Y.Z "
+                "--changelog <file> [--section-out <file>]"
+            ),
+        ),
+        (
+            "step4-manifest",
+            "step4-manifest",
+            "--head-sha <confirmed target SHA> --version X.Y.Z",
+        ),
+    ],
+)
+def test_release_preflight_call_site_appears_once_in_its_region(
+    skill_path: Path, site: str, region: str, args: str
+) -> None:
+    text = skill_path.read_text()
+    site_flag = f"--site {site} "
+    assert text.count(site_flag) == 1
+    call = _line_with(_region_between(text, region, f"{region}-end"), site_flag)
+    script = (
+        '"${CLAUDE_PLUGIN_ROOT}/skills/release/lib/release-preflight.sh"'
+        if skill_path == RELEASE_SKILLS[0]
+        else '"$SKILL_DIR"/lib/release-preflight.sh'
+    )
+    assert f"then `{script} {site_flag}--repo <source top-level> {args}`" in call
+
+
+def _assert_no_unbraced_refspec(text: str) -> None:
+    match = re.search(r"\$[a-zA-Z_][a-zA-Z0-9_]*:refs/", text)
+    assert match is None, "unbraced zsh refspec"
+
+
+def test_release_preflight_refspec_guard_rejects_unbraced_and_accepts_braced() -> None:
+    sigil = "$"
+    with pytest.raises(AssertionError, match="unbraced zsh refspec"):
+        _assert_no_unbraced_refspec('refspec "' + sigil + 'ver:refs/tags/v"')
+    _assert_no_unbraced_refspec('refspec "${sha}:refs/tags/v${ver}"')
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_prose_avoids_notes_file_and_unbraced_refspecs(
+    skill_path: Path,
+) -> None:
+    text = skill_path.read_text()
+    reference = skill_path.parent / "references/preflight.md"
+    for body in (
+        _region_between(text, "step4-manifest", "step4-manifest-end"),
+        _region_between(text, "preflight-mode", "preflight-mode-end"),
+        reference.read_text(),
+    ):
+        assert "--notes-file" not in body
+        _assert_no_unbraced_refspec(body)
+
+
+def test_release_preflight_reference_is_byte_identical() -> None:
+    claude, codex = (path.parent / "references/preflight.md" for path in RELEASE_SKILLS)
+    assert claude.read_bytes() == codex.read_bytes()
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_reference_carries_no_anchors(skill_path: Path) -> None:
+    reference = (skill_path.parent / "references/preflight.md").read_text()
+    assert "CLAUDE_PLUGIN_ROOT" not in reference
+    assert "SKILL_DIR" not in reference
+    assert not re.search(r"<!--\s*skein:ref-", reference)
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_leaves_steps_5_and_6_unchanged(skill_path: Path) -> None:
+    baseline = subprocess.run(
+        [_real_exe("git"), "show", f"HEAD:{skill_path.relative_to(ROOT).as_posix()}"],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+    ).stdout.decode("utf-8")
+    text = skill_path.read_bytes().decode("utf-8")
+    for start, end in (("step-5", "step-6"), ("step-6", "audit-mode")):
+        assert _region_between(text, start, end) == _region_between(
+            baseline, start, end
+        )
 
 
 @pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
