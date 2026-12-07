@@ -16,8 +16,7 @@ _(none)_
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
-
-_(none)_
+| 2026-12-06 | feature | release-preflight | meta | — | feature/release-preflight | [plan](20261206-feature-release-preflight.md) |
 
 ## Shipped
 
