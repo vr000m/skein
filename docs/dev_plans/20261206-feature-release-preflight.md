@@ -250,7 +250,7 @@ Precondition: this plan and its `docs/dev_plans/README.md` row are committed tog
 - [x] Phase 1: Move the section helpers into `release-common.sh` (behaviour-preserving)
 - [x] Phase 2: `release-preflight.sh`, fixtures, tests and registrations
 - [x] Phase 3: SKILL.md mirrors, reference and parity machinery
-- [ ] Phase 4: Pi prose
+- [x] Phase 4: Pi prose
 - [ ] Phase 5: Docs, changelog and repo pins
 
 ## Findings
