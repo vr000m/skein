@@ -364,11 +364,11 @@ if in_group mf; then
 	t mf-duplicate-key "$R" 1 "ok fail skip deferred"
 	mk mf-dup-same ok "$PM" '{"version":"1.2.3","version":"1.2.3"}'
 	t mf-duplicate-key-same-value "$R" 1 "ok fail skip deferred"
-	mk mf-dup-escaped ok "$PM" '{"version":"1.2.2","version":"1.2.3"}'
+	mk mf-dup-escaped ok "$PM" '{"version":"1.2.2","vers\u0069on":"1.2.3"}'
 	t mf-duplicate-key-escaped "$R" 1 "ok fail skip deferred"
 	mk mf-nested ok "$PM" '{"meta":{"version":"9.9.9"},"version":"1.2.3","list":[{"version":"0"}]}'
 	t mf-nested-version-not-counted "$R" 0 "ok ok skip deferred"
-	mk mf-unicode-escape ok "$PM" '{"version":"1.2.3"}'
+	mk mf-unicode-escape ok "$PM" '{"\u0076ersion":"1.2.\u0033"}'
 	t mf-escaped-version-value "$R" 0 "ok ok skip deferred"
 	mk mf-ignored-path ok "vendor/x/.claude-plugin/plugin.json" "$(M 0.0.1)" "plugins/demo/nested/.claude-plugin/plugin.json" "$(M 0.0.1)"
 	t mf-undiscoverable-paths-ignored "$R" 0 "ok ok skip deferred"
