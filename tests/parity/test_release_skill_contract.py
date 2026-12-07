@@ -1409,6 +1409,19 @@ def _resolve_template_marker_script(skill_path: Path) -> Path:
     return _release_lib_script(skill_path, "resolve-template-marker")
 
 
+def _resolver_text_with_section_helpers(skill_path: Path) -> str:
+    """Resolver source plus release-common.sh, where the section helpers live.
+
+    The pins below grep function bodies and call shapes; those bodies moved
+    verbatim from the resolver into the sourced common library.
+    """
+    resolver = _resolve_template_marker_script(skill_path).read_text(encoding="utf-8")
+    common = (skill_path.parent / "lib" / "release-common.sh").read_text(
+        encoding="utf-8"
+    )
+    return resolver + "\n" + common
+
+
 def _resolve_template_marker_recovery(
     skill_path: Path, tag: str, body: str, *, peeled: str = "{}"
 ) -> dict:
@@ -2658,9 +2671,7 @@ def test_release_section_boundary_and_publishable_bytes_contract(
     publishes from a section must be NUL-free valid UTF-8.
     """
     text = skill_path.read_text(encoding="utf-8")
-    script = (skill_path.parent / "lib/resolve-template-marker.sh").read_text(
-        encoding="utf-8"
-    )
+    script = _resolver_text_with_section_helpers(skill_path)
     item3 = _line_with(text, "3. Extract everything between that header")
     assert "the next release header line (or EOF)" in item3
     assert (
@@ -2838,7 +2849,7 @@ def test_release_resync_decisions_are_script_output(skill_path: Path) -> None:
         "--headingless-summary <file>` so the summary-discard rule runs over it"
         in step3
     )
-    script = _resolve_template_marker_script(skill_path).read_text()
+    script = _resolver_text_with_section_helpers(skill_path)
     assert (
         "a2-classify | step3-recovery | resync-gate | resync-summary | body-check)"
         in script

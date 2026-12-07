@@ -133,3 +133,145 @@ release_validate_gates() {
 	}
 	return 0
 }
+
+# section <version> — the CHANGELOG section body (header stripped), edges
+# trimmed. SKILL.md's A2 `ok`/`drifted` bullet extracts with "Step 1's exact
+# extraction+tolerant-matching logic", so a strict miss retries tolerating
+# whitespace/punctuation drift in the header (Step 1 item 5) before giving up.
+section() {
+	local out
+	out="$(section_exact "$1")"
+	[[ -n "$out" ]] || out="$(section_tolerant "$1")"
+	[[ -n "$out" ]] && printf '%s\n' "$out"
+	return 0
+}
+# Complete-header-shape match (round-3 Codex finding): require the exact
+# canonical `## [X.Y.Z] - ` prefix (with its single trailing space before the
+# date), never a bare `## [X.Y.Z]` prefix. A bare prefix let a malformed line
+# such as `## [0.1.0]bogus` — not even whitespace/punctuation drift, just
+# unrelated trailing text — match here and start extraction from the wrong
+# place; the documented tolerant retry below (whitespace/punctuation drift
+# only, SKILL.md Step 1 item 5) is the sole sanctioned fallback for anything
+# looser than this exact shape. The section ENDS at any section boundary
+# (is_boundary, the one predicate section_tolerant also uses), not only a
+# single-space `## [`: a strict start with a narrower end let an empty section
+# swallow a following `##  [1.0.0]  –  date` release's header and notes.
+section_exact() {
+	awk -v want="## [$1] - " "${VH_AWK_ARGS[@]}" "$VH_AWK"'
+		index($0, want) == 1 { on = 1; next }
+		is_boundary($0) { on = 0 }
+		on { print }
+	' "${SECTION_SRC:-$CHANGELOG_LF}" | trim_edges
+}
+# Tolerant retry: compare the header with all whitespace removed, so `##  [1.0.0]`
+# and `## [ 1.0.0 ] – date` match `## [1.0.0]` the way Step 1 item 5 requires.
+# Still requires a hyphen or en dash immediately after the squashed brackets
+# (the documented drift is whitespace/punctuation-style ONLY — hyphen vs. en
+# dash — never arbitrary trailing content): a bare prefix match here would
+# reopen the same "## [0.1.0]bogus" hole section_exact's fix above closes,
+# just one fallback stage later.
+section_tolerant() {
+	awk -v h="##[$1]-" -v e="##[$1]$(printf '\xe2\x80\x93')" "${VH_AWK_ARGS[@]}" "$VH_AWK"'
+		is_boundary($0) {
+			s = squash($0)
+			on = (index(s, h) == 1) || (index(s, e) == 1)
+			next
+		}
+		on { print }
+	' "${SECTION_SRC:-$CHANGELOG_LF}" | trim_edges
+}
+trim_edges() {
+	awk '{ l[NR] = $0 } END {
+		s = 1; while (s <= NR && l[s] ~ /^[[:space:]]*$/) s++
+		e = NR; while (e >= s && l[e] ~ /^[[:space:]]*$/) e--
+		for (i = s; i <= e; i++) print l[i]
+	}'
+}
+
+# drop_excluded <excluded-headings-file> — filters the section on stdin by the
+# list excluded_headings built: a `###` heading (is_h3) whose trimmed text
+# equals an entry starts a skipped subsection (Step 3 item 3's cut-time rule).
+drop_excluded() {
+	awk -v exfile="$1" "$EXCL_AWK"'
+		BEGIN { load_excl(exfile) }
+		{ t = trim($0) }
+		is_h3(t) { skip = (t in ex) }
+		!skip { print }
+	' | trim_edges
+}
+
+# has_content <file> — does the file carry a non-whitespace line other than a
+# compare-shaped one? Clause (a) (composition drops compare-shaped CHANGELOG
+# lines, so a section of only those has nothing to publish) and clause (b) (a
+# stale trailer must not mask an empty body). Single awk pass: no SIGPIPE.
+has_content() {
+	awk -v cre="$COMPARE_SHAPED_RE" '$0 ~ cre { next } /[^[:space:]]/ { f = 1; exit } END { exit !f }' "$1"
+}
+
+utf8_line_ok() {
+	local v="$1"
+	# shellcheck disable=SC2053
+	[[ "$v" == *$UTF8_HIGH* ]] || return 0
+	v=${v//$'\xe0'[$'\xa0'-$'\xbf'][$'\x80'-$'\xbf']/x}
+	v=${v//$'\xed'[$'\x80'-$'\x9f'][$'\x80'-$'\xbf']/x}
+	v=${v//[$'\xe1'-$'\xec'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']/x}
+	v=${v//[$'\xee'-$'\xef'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']/x}
+	v=${v//$'\xf0'[$'\x90'-$'\xbf'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']/x}
+	v=${v//$'\xf4'[$'\x80'-$'\x8f'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']/x}
+	v=${v//[$'\xf1'-$'\xf3'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']/x}
+	v=${v//[$'\xc2'-$'\xdf'][$'\x80'-$'\xbf']/x}
+	# shellcheck disable=SC2053
+	[[ "$v" != *$UTF8_HIGH* ]]
+}
+# bytes_safe <file> — THE byte-safety predicate for bytes this skill
+# PUBLISHES: NUL-free, valid UTF-8 (the scalar ranges editorial-preflight.sh,
+# Step 4's checker, accepts: no overlong form, no surrogate, nothing past
+# U+10FFFF). jq-free on purpose: resync-gate and body-check run in an
+# untemplated repo without jq. Every step reads a file (tr/cmp, then bash
+# `read` only after NUL is ruled out), never a pipe into an early-exiting
+# reader. A file of only ASCII bytes takes the tr/cmp fast path.
+# shellcheck disable=SC2154 # tmp is initialized by the caller.
+bytes_safe() {
+	local line
+	tr -d '\000' <"$1" >"$tmp/safe-nonul"
+	cmp -s "$tmp/safe-nonul" "$1" || return 1
+	tr -d '\200-\377' <"$1" >"$tmp/safe-ascii"
+	cmp -s "$tmp/safe-ascii" "$1" && return 0
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		utf8_line_ok "$line" || return 1
+	done <"$1"
+	return 0
+}
+# section_block <version> <excluded-headings-file> — THE bytes Step 3 item 3
+# publishes from the section: the RAW section bytes (SECTION_SRC=CHANGELOG_RAW,
+# CRs kept, NUL as \377), the exclusions dropped (drop_excluded, the cut-time
+# rule), every compare-shaped line dropped, edges trimmed. regen_block and
+# section_publishable's byte test both read it, so the bytes validated are the
+# bytes published.
+section_block() {
+	SECTION_SRC="$CHANGELOG_RAW" section "$1" | drop_excluded "$2" |
+		awk -v cre="$COMPARE_SHAPED_RE" '$0 !~ cre' | trim_edges
+}
+# section_publishable <version> <excluded-headings-file> — Canonical Format
+# item 2 clause (a), the skill's ONE publishable-content test: the CHANGELOG
+# section (Step 1's exact+tolerant extraction) after drop_excluded, ignoring
+# compare-shaped lines (has_content), is non-empty (else returns 1), AND the
+# bytes Step 3 would publish from it (section_block) are NUL-free valid UTF-8
+# (bytes_safe; else returns 2). A missing section and one emptied by
+# exclusions both return 1. The byte test reads the publishable bytes only: a
+# NUL in an excluded subsection, a dropped compare-shaped line, a header line
+# or another release's section never reaches it. Contrast the OLD release
+# body, which is classified with NUL mapped (normalise_body) and is never
+# republished verbatim from a NUL-carrying copy. The single function behind
+# the decisions that must agree: a2-classify's clause (a) (via
+# body_invalid_reason), the resync-gate site (Step A4's offer gate and Step 3
+# item 3's hard stop), resync-summary's both branches and body-check (again via
+# body_invalid_reason).
+section_publishable() {
+	local f="$tmp/section-after-excl.txt"
+	section "$1" | drop_excluded "$2" >"$f"
+	has_content "$f" || return 1
+	section_block "$1" "$2" >"$f.bytes"
+	bytes_safe "$f.bytes" || return 2
+	return 0
+}
