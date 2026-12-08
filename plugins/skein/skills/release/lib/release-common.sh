@@ -142,15 +142,19 @@ release_validate_gates() {
 	release_template_gate "${probe[@]}" excluded-sections-shape -e '(has("excluded_sections")|not) or (.excluded_sections as $es | ($es|type) == "array" and ($es|length) <= 20 and ($es|all(.[]; (type == "string") and (length >= 1) and (length <= 200) and test("^### [^\\n]+$") and ((test("[\\x00-\\x1F\\x7F]"))|not))) and (($es|unique|length) == ($es|length)))'
 }
 
-# section <version> — the CHANGELOG section body (header stripped), edges
+# section <version> [strict] — the CHANGELOG section body (header stripped), edges
 # trimmed. SKILL.md's A2 `ok`/`drifted` bullet extracts with "Step 1's exact
 # extraction+tolerant-matching logic", so a strict miss retries tolerating
 # whitespace/punctuation drift in the header (Step 1 item 5) before giving up.
 section() {
 	local out
-	out="$(section_exact "$1")"
-	[[ -n "$out" ]] || out="$(section_tolerant "$1")"
-	[[ -n "$out" ]] && printf '%s\n' "$out"
+	out="$(section_exact "$1")" || { [[ "${2-}" != strict ]] || return 3; }
+	if [[ -z "$out" ]]; then
+		out="$(section_tolerant "$1")" || { [[ "${2-}" != strict ]] || return 3; }
+	fi
+	if [[ -n "$out" ]]; then
+		printf '%s\n' "$out" || { [[ "${2-}" != strict ]] || return 3; }
+	fi
 	return 0
 }
 # Complete-header-shape match (round-3 Codex finding): require the exact
@@ -208,12 +212,26 @@ drop_excluded() {
 	' | trim_edges
 }
 
-# has_content <file> — does the file carry a non-whitespace line other than a
+# has_content <file> [strict] — does the file carry a non-whitespace line other than a
 # compare-shaped one? Clause (a) (composition drops compare-shaped CHANGELOG
 # lines, so a section of only those has nothing to publish) and clause (b) (a
 # stale trailer must not mask an empty body). Single awk pass: no SIGPIPE.
 has_content() {
-	awk -v cre="$COMPARE_SHAPED_RE" '$0 ~ cre { next } /[^[:space:]]/ { f = 1; exit } END { exit !f }' "$1"
+	# shellcheck disable=SC2016 # $0 belongs to awk.
+	local mode="${2-}" verdict program='
+		$0 ~ cre { next }
+		/[^[:space:]]/ { f = 1; if (!strict) exit }
+		END { if (strict) print f + 0; else exit !f }'
+	if [[ "$mode" == strict ]]; then
+		verdict="$(awk -v cre="$COMPARE_SHAPED_RE" -v strict=1 "$program" "$1")" || return 3
+		case "$verdict" in
+		1) return 0 ;;
+		0) return 1 ;;
+		*) return 3 ;;
+		esac
+	else
+		awk -v cre="$COMPARE_SHAPED_RE" "$program" "$1"
+	fi
 }
 
 utf8_line_ok() {
@@ -231,7 +249,7 @@ utf8_line_ok() {
 	# shellcheck disable=SC2053
 	[[ "$v" != *$UTF8_HIGH* ]]
 }
-# bytes_safe <file> — THE byte-safety predicate for bytes this skill
+# bytes_safe <file> [strict] — THE byte-safety predicate for bytes this skill
 # PUBLISHES: NUL-free, valid UTF-8 (the scalar ranges editorial-preflight.sh,
 # Step 4's checker, accepts: no overlong form, no surrogate, nothing past
 # U+10FFFF). jq-free on purpose: resync-gate and body-check run in an
@@ -240,27 +258,33 @@ utf8_line_ok() {
 # reader. A file of only ASCII bytes takes the tr/cmp fast path.
 # shellcheck disable=SC2154 # tmp is initialized by the caller.
 bytes_safe() {
-	local line
-	tr -d '\000' <"$1" >"$tmp/safe-nonul"
-	cmp -s "$tmp/safe-nonul" "$1" || return 1
-	tr -d '\200-\377' <"$1" >"$tmp/safe-ascii"
+	local line mode="${2-}" rc
+	tr -d '\000' <"$1" >"$tmp/safe-nonul" || { [[ "$mode" != strict ]] || return 3; }
+	cmp -s "$tmp/safe-nonul" "$1" || {
+		rc=$?
+		[[ "$mode" != strict || "$rc" == 1 ]] || return 3
+		return 1
+	}
+	tr -d '\200-\377' <"$1" >"$tmp/safe-ascii" || { [[ "$mode" != strict ]] || return 3; }
 	cmp -s "$tmp/safe-ascii" "$1" && return 0
+	rc=$?
+	[[ "$mode" != strict || "$rc" == 1 ]] || return 3
 	while IFS= read -r line || [[ -n "$line" ]]; do
 		utf8_line_ok "$line" || return 1
-	done <"$1"
+	done <"$1" || { [[ "$mode" != strict ]] || return 3; }
 	return 0
 }
-# section_block <version> <excluded-headings-file> — THE bytes Step 3 item 3
+# section_block <version> <excluded-headings-file> [strict] — THE bytes Step 3 item 3
 # publishes from the section: the RAW section bytes (SECTION_SRC=CHANGELOG_RAW,
 # CRs kept, NUL as \377), the exclusions dropped (drop_excluded, the cut-time
 # rule), every compare-shaped line dropped, edges trimmed. regen_block and
 # section_publishable's byte test both read it, so the bytes validated are the
 # bytes published.
 section_block() {
-	SECTION_SRC="$CHANGELOG_RAW" section "$1" | drop_excluded "$2" |
+	SECTION_SRC="$CHANGELOG_RAW" section "$1" "${3-}" | drop_excluded "$2" |
 		awk -v cre="$COMPARE_SHAPED_RE" '$0 !~ cre' | trim_edges
 }
-# section_publishable <version> <excluded-headings-file> — Canonical Format
+# section_publishable <version> <excluded-headings-file> [strict] — Canonical Format
 # item 2 clause (a), the skill's ONE publishable-content test: the CHANGELOG
 # section (Step 1's exact+tolerant extraction) after drop_excluded, ignoring
 # compare-shaped lines (has_content), is non-empty (else returns 1), AND the
@@ -275,11 +299,20 @@ section_block() {
 # body_invalid_reason), the resync-gate site (Step A4's offer gate and Step 3
 # item 3's hard stop), resync-summary's both branches and body-check (again via
 # body_invalid_reason).
+# Strict callers also get 3 when evaluation fails before a content verdict.
 section_publishable() {
-	local f="$tmp/section-after-excl.txt"
-	section "$1" | drop_excluded "$2" >"$f"
-	has_content "$f" || return 1
-	section_block "$1" "$2" >"$f.bytes"
-	bytes_safe "$f.bytes" || return 2
+	local f="$tmp/section-after-excl.txt" mode="${3-}" rc
+	section "$1" "$mode" | drop_excluded "$2" >"$f" || { [[ "$mode" != strict ]] || return 3; }
+	has_content "$f" "$mode" || {
+		rc=$?
+		[[ "$mode" == strict ]] && return "$rc"
+		return 1
+	}
+	section_block "$1" "$2" "$mode" >"$f.bytes" || { [[ "$mode" != strict ]] || return 3; }
+	bytes_safe "$f.bytes" "$mode" || {
+		rc=$?
+		[[ "$rc" == 3 ]] && return 3
+		return 2
+	}
 	return 0
 }

@@ -2679,6 +2679,22 @@ def test_release_summary_discard_rule_is_defined_once(skill_path: Path) -> None:
         assert stale not in text, stale
 
 
+_SECTION_PUBLISHABLE_BYTES_CHECK = (
+    '\n\tbytes_safe "$f.bytes" "$mode" || {\n'
+    "\t\trc=$?\n"
+    '\t\t[[ "$rc" == 3 ]] && return 3\n'
+    "\t\treturn 2\n"
+    "\t}"
+)
+
+
+def _section_publishable_body(script: str) -> str:
+    _, opening, tail = script.partition("\nsection_publishable() {\n")
+    body, closing, _ = tail.partition("\n}\n")
+    assert opening and closing, "missing section_publishable function body"
+    return body
+
+
 @pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
 def test_release_section_boundary_and_publishable_bytes_contract(
     skill_path: Path,
@@ -2721,7 +2737,9 @@ def test_release_section_boundary_and_publishable_bytes_contract(
     # Publishable bytes: NUL maps to a never-valid byte in the publish view,
     # and one predicate validates the published block and the composed body.
     assert "tr '\\000' '\\377' <\"$changelog\" >\"$CHANGELOG_RAW\"" in script
-    assert 'bytes_safe "$f.bytes" || return 2' in script
+    assert _SECTION_PUBLISHABLE_BYTES_CHECK in _section_publishable_body(script), (
+        "section_publishable must return 2 on byte validation failure"
+    )
     assert 'if ! bytes_safe "$body_file"; then' in script
     assert 'bytes_safe "$1" || return 1' in script
 
@@ -2894,7 +2912,12 @@ def test_release_resync_decisions_are_script_output(skill_path: Path) -> None:
     # cut of the publishable bytes that clause (a)'s byte test also validates.
     assert 'SECTION_SRC="$CHANGELOG_RAW" section "$1"' in script
     assert 'section_block "$ver" "$excl_list" >"$1"' in script
-    assert 'section_block "$1" "$2" >"$f.bytes"' in script
+    assert (
+        '\n\tsection_block "$1" "$2" "$mode" >"$f.bytes" || '
+        '{ [[ "$mode" != strict ]] || return 3; }' + _SECTION_PUBLISHABLE_BYTES_CHECK
+    ) in _section_publishable_body(script), (
+        "section_publishable must compose the section before validating its bytes"
+    )
     assert 'regenerate_safe: ($rr == "")' in script
     # failed_gate stays exit-1-only: resync-summary's exit-0 emit passes "".
     assert 'release_emit "$SCRIPT" "$site" "resync-summary" 0 "" ' in script

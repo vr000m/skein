@@ -34,6 +34,13 @@ LIB="${RELEASE_LIB_DIR:-$ROOT/plugins/skein/skills/release/lib}"
 FIX="$HERE/fixtures/preflight"
 EXPECTED="$FIX/expected"
 PF_GROUP="${PF_GROUP:-}"
+case "$PF_GROUP" in
+'' | base | cl | mf | lk | ar | ev | s4 | verdict | so | diff) ;;
+*)
+	printf "test-release-preflight.sh: unknown group '%s'\n" "$PF_GROUP" >&2
+	exit 2
+	;;
+esac
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
 
@@ -104,6 +111,7 @@ snapshot() {
 # the arrays and RAWSET are cleared by `t` after every case.
 SITE=preflight VER=1.2.3 CL='' HEADSHA='' E_GIT="$GIT_REAL" E_JQ="$JQ_REAL"
 EXTRA=() RAW=() RAWSET=''
+INJECT=()
 OUT='' ERR='' RC=0
 CASES=0
 STD_CHECKS='changelog-section manifest-versions lockfile-churn notes-size'
@@ -121,7 +129,7 @@ run_script() {
 	local -a envv=(PATH="$MINBIN" HOME="$TMP/home" TMPDIR="$SCR" LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1)
 	[[ "$E_GIT" == UNSET ]] || envv+=(RELEASE_GIT="$E_GIT")
 	[[ "$E_JQ" == UNSET ]] || envv+=(RELEASE_JQ="$E_JQ")
-	OUT="$(env -i "${envv[@]}" "$LIB/release-preflight.sh" "$@" 2>"$TMP/stderr")"
+	OUT="$(env -i "${envv[@]}" ${INJECT[@]+"${INJECT[@]}"} "$LIB/release-preflight.sh" "$@" 2>"$TMP/stderr")"
 	RC=$?
 	ERR="$(cat "$TMP/stderr")"
 }
@@ -150,7 +158,7 @@ t() {
 	before="$(snapshot "$repo" "$cl")"
 	run_script ${args[@]+"${args[@]}"}
 	after="$(snapshot "$repo" "$cl")"
-	EXTRA=() RAW=() RAWSET=''
+	EXTRA=() RAW=() RAWSET='' INJECT=()
 	CASES=$((CASES + 1))
 
 	[[ "$RC" == "$want_rc" ]] || bad "$name: exit $RC, want $want_rc (stderr: $ERR)"
@@ -165,7 +173,7 @@ t() {
 
 	if [[ "$want_rc" == 2 || "$want_gate" == bad-arguments ]]; then
 		aborted=1
-		[[ -n "$ERR" && "$ERR" == "release-preflight.sh: "* ]] || bad "${name}: abort must explain itself on stderr (got '$ERR')"
+		[[ $'\n'"$ERR" == *$'\n'"release-preflight.sh: "* ]] || bad "${name}: abort must explain itself on stderr (got '$ERR')"
 		[[ "$("$JQ_REAL" -r '.decision' <<<"$OUT")" != passed ]] || bad "${name}: an aborted run must not say passed"
 	else
 		[[ "$want_rows" == *fail* ]] && want_rc_row=1 || want_rc_row=0
@@ -271,6 +279,10 @@ R_BARE="$R"
 if in_group base; then
 	t ok-all-pass "$R_OK" 0 "ok ok skip deferred"
 	t ok-bare-repo "$R_BARE" 0 "ok skip skip deferred"
+	unknown_out="$(PF_GROUP=unknown bash "${BASH_SOURCE[0]}" 2>&1)"
+	unknown_rc=$?
+	[[ "$unknown_rc" == 2 && "$unknown_out" == *"unknown group 'unknown'"* ]] &&
+		pass "base: unknown group rejected" || bad "base: unknown group exited $unknown_rc: $unknown_out"
 fi
 
 # --- cl: CHANGELOG section ---------------------------------------------------
@@ -279,6 +291,7 @@ if in_group cl; then
 	CL="$FIX/CHANGELOG.md" t cl-fixture "$R_OK" 0 "ok ok skip deferred"
 	CL="$CLD/missing-section.md" t cl-missing-section "$R_OK" 1 "fail ok skip deferred"
 	CL="$CLD/no-such-file.md" t cl-missing-file "$R_OK" 1 "fail ok skip deferred"
+	CL="$CLD/absent/nested/CHANGELOG.md" t cl-missing-parent "$R_OK" 1 "fail ok skip deferred" '' cl-missing-file
 	CL="$CLD/empty-section.md" t cl-empty-section "$R_OK" 1 "fail ok skip deferred"
 	CL="$CLD/en-dash.md" t cl-en-dash "$R_OK" 0 "ok ok skip deferred"
 	CL="$CLD/spaces-in-brackets.md" t cl-spaces-in-brackets "$R_OK" 0 "ok ok skip deferred"
@@ -345,8 +358,8 @@ if in_group mf; then
 	t mf-all-behind "$R" 1 "ok fail skip deferred"
 	mk mf-malformed ok "$PM" '{"version": '
 	t mf-malformed-json "$R" 1 "ok fail skip deferred"
-	mk mf-jq-parse-error ok "$XM" '{"name":"\uD800","version":"1.2.3"}'
-	t mf-jq-parse-error "$R" 1 "ok fail skip deferred" '' mf-one-behind
+	mk mf-unpaired-surrogate ok "$XM" '{"name":"\uD800","version":"1.2.3"}'
+	t mf-unpaired-surrogate "$R" 1 "ok fail skip deferred"
 	mk mf-trailing-garbage ok "$PM" '{"version":"1.2.3"} x'
 	t mf-trailing-garbage "$R" 1 "ok fail skip deferred"
 	mk mf-not-object ok "$PM" '["1.2.3"]'
@@ -617,11 +630,35 @@ if in_group s4; then
 	SITE=step4-manifest t s4-ignores-lockfile "$R" 0 "ok"
 	mk s4-tpl bare .release-template.json '{"title_format":"bare"}'
 	SITE=step4-manifest E_JQ=UNSET t s4-template-case-without-jq "$R" 0 "skip"
+	while IFS='|' read -r sample bytes pkg_rc pkg_status; do
+		mk "s4-package-$sample" bare package.json "$bytes"
+		pkg_fixture=s4-package-fail
+		[[ "$pkg_status" != skip ]] || pkg_fixture=s4-bare-skips
+		for jq_exe in "$JQ_REAL" UNSET; do
+			SITE=step4-manifest E_JQ="$jq_exe" t "s4-package-$sample (${jq_exe##*/})" "$R" \
+				"$pkg_rc" "$pkg_status" '' "$pkg_fixture"
+		done
+		mk "s4-plugin-$sample" bare "$PM" "$bytes"
+		plugin_fixture=s4-plugin-fail
+		case "$sample" in versionless | surrogate-pair | escaped-backslash) plugin_fixture=s4-behind ;; esac
+		SITE=step4-manifest t "s4-plugin-$sample" "$R" 1 fail '' "$plugin_fixture"
+		SITE=step4-manifest E_JQ=UNSET t "s4-plugin-$sample-no-jq" "$R" 2 - jq-unresolvable s4-jq-unset-with-manifests
+	done <<'EOF'
+versionless|{"name":"x"}|0|skip
+malformed-versionless|{"name":|1|fail
+malformed-version-looking|{"version":"1.2.3",}|1|fail
+empty-file||1|fail
+trailing-garbage|{"name":"x"} x|1|fail
+unpaired-high|{"name":"\uD800"}|1|fail
+unpaired-low|{"name":"\udfff"}|1|fail
+surrogate-pair|{"name":"\uD800\udfff"}|0|skip
+escaped-backslash|{"name":"\\uD800"}|0|skip
+EOF
 fi
 
 # --- verdict: tool results are distinct from content failures ----------------
 if in_group verdict; then
-	for status in 0 4 5; do
+	for status in 0 1 4 5; do
 		printf '#!/bin/sh\nexit %s\n' "$status" >"$EXE/jq$status"
 		chmod +x "$EXE/jq$status"
 	done
@@ -633,6 +670,44 @@ if in_group verdict; then
 	good_template="$R"
 	mk verdict-bad-template ok .release-template.json '{"bogus":1}'
 	bad_template="$R"
+	REAL_AWK="$(command -v awk)"
+	mkdir -p "$TMP/awk-fault-path"
+	ln -s "$MINBIN"/{tr,mktemp,rm,gh} "$TMP/awk-fault-path/"
+	cat >"$TMP/awk-fault-path/awk" <<'EOF'
+#!/bin/bash
+case "$AWK_FAULT:$*" in
+exact:*'want='* | tolerant:*'h=##'* | trim:*'l[NR]'* | filter:*'load_excl('* | content:*'f = 1'*) exit 127 ;;
+raw:*'want='*changelog-raw.txt) exit 127 ;;
+partial:*'want='*) printf '%s\n' '- partial output'; exit 1 ;;
+read:*'want='*) "$REAL_AWK" '{print}' "$TMPDIR/nonexistent"; exit $? ;;
+esac
+exec "$REAL_AWK" "$@"
+EOF
+	printf '#!/bin/sh\nif [ "$AWK_FAULT" = cmp ]; then exit 2; fi\nexec "%s" "$@"\n' "$MINBIN/cmp" >"$TMP/awk-fault-path/cmp"
+	chmod +x "$TMP/awk-fault-path/"{awk,cmp}
+	for fault in exact tolerant trim filter content raw cmp partial read; do
+		CL_PATH="$CLD/ok.md"
+		[[ "$fault" != tolerant ]] || CL_PATH="$CLD/en-dash.md"
+		INJECT=(PATH="$TMP/awk-fault-path" REAL_AWK="$REAL_AWK" AWK_FAULT="$fault")
+		CL="$CL_PATH" t "verdict-changelog-$fault" "$R_OK" 2 - changelog-unreadable verdict-changelog-unreadable
+	done
+	CL="$CLD" t verdict-changelog-directory "$R_OK" 2 - changelog-unreadable verdict-changelog-unreadable
+	mkdir "$CLD/unsearchable"
+	chmod 000 "$CLD/unsearchable"
+	if [[ ! -x "$CLD/unsearchable" ]]; then
+		CL="$CLD/unsearchable/nested/CHANGELOG.md" t verdict-changelog-unsearchable-parent "$R_OK" 2 - changelog-unreadable verdict-changelog-unreadable
+	fi
+	chmod 700 "$CLD/unsearchable"
+	INJECT=(GIT_DIR="$R_BARE/.git")
+	t verdict-git-dir-keeps-requested-repo "$R_OK" 0 "ok ok skip deferred" '' ok-all-pass
+	for git_status in 0 127; do
+		printf '#!/bin/sh\nexit %s\n' "$git_status" >"$EXE/git$git_status"
+		chmod +x "$EXE/git$git_status"
+		SITE=step4-manifest E_GIT="$EXE/git$git_status" t "verdict-target-git-$git_status" "$R_OK" 2 - target-unreadable verdict-target-unreadable
+	done
+	printf '#!/bin/sh\nif [ "$5" = ls-tree ]; then exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-tree-error"
+	chmod +x "$EXE/git-tree-error"
+	SITE=step4-manifest E_GIT="$EXE/git-tree-error" t verdict-target-tree-error "$R_OK" 2 - target-unreadable verdict-target-unreadable
 	while read -r outcome manifest_rc manifest_rows template_rc template_rows template_fixture jq_exe git_exe; do
 		manifest_repo="$R_OK" template_repo="$good_template"
 		if [[ "$jq_exe" == - ]]; then jq_exe="$JQ_REAL"; else jq_exe="$EXE/$jq_exe"; fi
@@ -657,6 +732,7 @@ if in_group verdict; then
 ok 0 ok 0 ok,ok,skip,deferred cl-tpl-valid-no-exclusions - -
 bad 1 fail 1 fail,ok,skip,deferred cl-tpl-invalid-unknown-key - -
 empty 2 - 2 - verdict-template-jq-abort jq0 -
+failure-without-verdict 2 - 2 - verdict-template-jq-abort jq1 -
 no-result 2 - 2 - verdict-template-jq-abort jq4 -
 exec-failure 2 - 2 - verdict-template-jq-abort jq127 -
 unexpected-exit 2 - 2 - verdict-template-jq-abort jq5 -
@@ -794,13 +870,13 @@ fi
 # A mutation that does not change the script (a sed that no longer matches) is
 # itself a failure, so the proof cannot silently go vacuous.
 if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
-	mutate() { # <label> <group> <awk-program> <expected-FAIL-text> : mutate release-preflight.sh, re-run the group
-		local label="$1" group="$2" prog="$3" want="$4" mdir="$TMP/mut-$1" out rc
+	mutate() { # <label> <group> <awk-program> <expected-FAIL-text> [lib-script]
+		local label="$1" group="$2" prog="$3" want="$4" mdir="$TMP/mut-$1" out rc target="${5:-release-preflight.sh}"
 		mkdir -p "$mdir"
 		cp "$LIB"/*.sh "$mdir/"
-		awk "$prog" "$LIB/release-preflight.sh" >"$mdir/release-preflight.sh.new" && mv "$mdir/release-preflight.sh.new" "$mdir/release-preflight.sh"
-		chmod +x "$mdir/release-preflight.sh"
-		if cmp -s "$LIB/release-preflight.sh" "$mdir/release-preflight.sh"; then
+		awk "$prog" "$LIB/$target" >"$mdir/$target.new" && mv "$mdir/$target.new" "$mdir/$target"
+		chmod +x "$mdir/$target"
+		if cmp -s "$LIB/$target" "$mdir/$target"; then
 			bad "mutation $label: the edit did not change the script"
 			return
 		fi
@@ -820,6 +896,9 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate empty-manifest-verdict verdict '/case "\$rc:\$verdict" in/ { print "\t\t[[ -n \"$verdict\" || \"$rc\" != 0 ]] || verdict=true" } { print }' 'FAIL: verdict-manifest-empty:'
 	mutate template-tool-failure verdict '/gate=.*release_validate_gates/ { print; print "\tif ((rc == 2)); then rc=1; gate=jq-empty; fi"; next } { print }' 'FAIL: verdict-template-empty:'
 	mutate manifest-blob-failure verdict '!/environment_failure manifest-unreadable/' 'FAIL: verdict-manifest-unreadable-blob:'
+	mutate changelog-extractor-failure verdict '/out="\$\(section_exact/ { sub(/ \|\| .*/, "") } { print }' 'FAIL: verdict-changelog-exact:' release-common.sh
+	mutate manifest-unpaired-surrogate s4 '/local unicode=/ { $0 = "\tlocal unicode=\047u[0-9a-fA-F]{4}\047" } { print }' 'FAIL: s4-package-unpaired-high ('
+	mutate inherited-git-dir verdict '!/^unset GIT_DIR/ && !/^[[:space:]]+GIT_ALTERNATE_OBJECT_DIRECTORIES/' 'FAIL: verdict-git-dir-keeps-requested-repo:'
 	# lockfile-churn: the unrelated-churn warning is never raised.
 	mutate lockfile lk '{ sub(/\(\(lock_rc == 1 && project_rc == 0\)\)/, "((lock_rc == 9))") } { print }' 'FAIL: lk-'
 	# notes-size: the check stops reporting deferred.

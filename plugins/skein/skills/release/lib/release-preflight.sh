@@ -81,6 +81,10 @@ need_jq() {
 	jq_path="$RELEASE_JQ"
 }
 
+# Git gives inherited repository locations precedence over -C.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM
+
 g() {
 	GIT_NO_LAZY_FETCH=1 "$RELEASE_GIT" --no-replace-objects --no-optional-locks -C "$repo" "$@"
 }
@@ -141,7 +145,7 @@ function is_boundary(l,   s, j, rest) {
 }'
 TRIM_AWK='function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }'
 EXCL_AWK="$TRIM_AWK"'
-function load_excl(f, l) { while ((getline l < f) > 0) ex[l] = 1 }
+function load_excl(f, l, rc) { while ((rc = getline l < f) > 0) ex[l] = 1; if (rc < 0) exit 2 }
 function is_h3(t) { return t ~ /^###([[:space:]]|$)/ }'
 COMPARE_SHAPED_RE='^[*][*]Full (diff|changelog):[*][*]'
 UTF8_HIGH=$'[\x80-\xff]'
@@ -185,9 +189,10 @@ prepare_section() {
 	tr '\000' '\377' <"$changelog" >"$CHANGELOG_RAW" ||
 		environment_failure changelog-unreadable 'Could not read the CHANGELOG'
 	while IFS= read -r line || [[ -n "$line" ]]; do
-		printf '%s\n' "${line%$'\r'}"
-	done <"$CHANGELOG_RAW" >"$CHANGELOG_LF"
-	: >"$exclusions"
+		printf '%s\n' "${line%$'\r'}" || environment_failure scratch-unavailable 'Could not write the normalized CHANGELOG'
+	done <"$CHANGELOG_RAW" >"$CHANGELOG_LF" ||
+		environment_failure scratch-unavailable 'Could not prepare the normalized CHANGELOG'
+	: >"$exclusions" || environment_failure scratch-unavailable 'Could not initialize the exclusion list'
 }
 
 read_exclusions() {
@@ -234,7 +239,7 @@ write_section() {
 	section_out="$dir/$leaf"
 	[[ -n "$leaf" && ! -e "$section_out" && ! -L "$section_out" ]] ||
 		usage '--section-out requires a new file path'
-	content="$(section_block "$version" "$exclusions" && printf '\001')" ||
+	content="$(section_block "$version" "$exclusions" strict && printf '\001')" ||
 		environment_failure section-out-unavailable 'Could not extract the filtered section'
 	(
 		set -o noclobber
@@ -244,17 +249,31 @@ write_section() {
 }
 
 check_changelog() {
-	local section_rc=0
+	local section_rc=0 parent="$changelog"
 	if [[ -n "$template_entry" ]]; then
 		need_jq
 	fi
-	if [[ ! -f "$changelog" ]]; then
+	if [[ ! -e "$changelog" && ! -L "$changelog" ]]; then
+		# A failed existence test also covers paths hidden by an unsearchable directory.
+		while [[ "$parent" != . && "$parent" != / && ! -e "$parent" && ! -L "$parent" ]]; do
+			case "$parent" in
+			*/*)
+				parent="${parent%/*}"
+				parent="${parent:-/}"
+				;;
+			*) parent=. ;;
+			esac
+		done
+		[[ -d "$parent" && -x "$parent" ]] ||
+			environment_failure changelog-unreadable 'Could not resolve the CHANGELOG path'
 		add_row changelog-section fail "Missing CHANGELOG section for $version. Run /update-docs."
 		return 0
 	fi
+	[[ -f "$changelog" && -r "$changelog" ]] ||
+		environment_failure changelog-unreadable 'Could not read the CHANGELOG'
 	prepare_section
 	read_exclusions || return 0
-	section_publishable "$version" "$exclusions" || section_rc=$?
+	section_publishable "$version" "$exclusions" strict || section_rc=$?
 	case "$section_rc" in
 	0)
 		add_row changelog-section ok "Publishable CHANGELOG section for $version"
@@ -263,7 +282,8 @@ check_changelog() {
 		fi
 		;;
 	1) add_row changelog-section fail "Missing or empty CHANGELOG section for $version. Run /update-docs." ;;
-	*) add_row changelog-section fail "CHANGELOG section for $version is not NUL-free UTF-8. Run /update-docs." ;;
+	2) add_row changelog-section fail "CHANGELOG section for $version is not NUL-free UTF-8. Run /update-docs." ;;
+	*) environment_failure changelog-unreadable 'Could not evaluate the CHANGELOG section' ;;
 	esac
 }
 
@@ -272,7 +292,9 @@ check_changelog() {
 scan_manifest() {
 	local text="$1" token state=value stack=''
 	local space=$'^[ \t\r\n]*'
-	local string='"([^"\\]|\\(["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+	# Validate surrogate pairs before the versionless package path can skip jq.
+	local unicode='u([0-9a-cA-Ce-fE-F][0-9a-fA-F]{3}|[dD][0-7][0-9a-fA-F]{2}|[dD][89aAbB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2})'
+	local string='"([^"\\]|\\(["\\/bfnrt]|'"$unicode"'))*"'
 	local number='-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?'
 	local token_pattern="$space($string|$number|true|false|null|[][{},:])"
 	local version_key='^"(v|\\u0076)(e|\\u0065)(r|\\u0072)(s|\\u0073)(i|\\u0069)(o|\\u006[fF])(n|\\u006[eE])"$'
