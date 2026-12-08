@@ -135,7 +135,7 @@ jqc() { "$JQ_REAL" -cS . 2>/dev/null; }
 t() {
 	local name="$1" repo="$2" want_rc="$3" want_rows="$4" want_gate="${5-}"
 	local -a args
-	local before after cl got_rows got_names got_gate exp_names want_rc_row exp="$EXPECTED/$name.json"
+	local before after cl got_rows got_names got_gate exp_names want_rc_row exp="$EXPECTED/$name.json" aborted=''
 	case_bad=0
 	cl="${CL:-$repo/CHANGELOG.md}"
 	if [[ -n "$RAWSET" ]]; then
@@ -163,28 +163,36 @@ t() {
 	[[ "$("$JQ_REAL" -r 'keys_unsorted|join(",")' <<<"$OUT")" == case,decision,exit_code,failed_gate,rows,script,site ]] ||
 		bad "$name: unexpected key set"
 
+	if [[ "$want_rc" == 2 || "$want_gate" == bad-arguments ]]; then
+		aborted=1
+		[[ -n "$ERR" && "$ERR" == "release-preflight.sh: "* ]] || bad "${name}: abort must explain itself on stderr (got '$ERR')"
+		[[ "$("$JQ_REAL" -r '.decision' <<<"$OUT")" != passed ]] || bad "${name}: an aborted run must not say passed"
+	else
+		[[ "$want_rows" == *fail* ]] && want_rc_row=1 || want_rc_row=0
+		[[ "$want_rc_row" == "$RC" ]] || bad "${name}: a fail row must exit 1 and nothing else may (rc=$RC rows=$want_rows)"
+		[[ -z "$ERR" ]] || bad "${name}: stderr must be empty on a normal verdict (got '$ERR')"
+	fi
 	if [[ "$want_rows" == "-" ]]; then
 		got_rows="$("$JQ_REAL" -c '.rows' <<<"$OUT")"
 		[[ "$got_rows" == null ]] || bad "$name: rows should be null, got $got_rows"
-		[[ -n "$ERR" && "$ERR" == "release-preflight.sh: "* ]] || bad "$name: abort must explain itself on stderr (got '$ERR')"
-		got_gate="$("$JQ_REAL" -r '.failed_gate // "null"' <<<"$OUT")"
-		[[ "$got_gate" == "${want_gate:-null}" ]] || bad "$name: failed_gate '$got_gate', want '${want_gate:-null}'"
-		[[ "$("$JQ_REAL" -r '.decision' <<<"$OUT")" != passed ]] || bad "$name: an aborted run must not say passed"
 	else
 		got_rows="$("$JQ_REAL" -r '[.rows[].status]|join(" ")' <<<"$OUT")"
 		got_names="$("$JQ_REAL" -r '[.rows[].check]|join(" ")' <<<"$OUT")"
-		[[ "$SITE" == preflight ]] && exp_names="$STD_CHECKS" || exp_names=manifest-versions
+		if [[ "$SITE" == step4-manifest ]]; then
+			exp_names=manifest-versions
+		elif [[ -n "$aborted" ]]; then
+			exp_names=changelog-section
+		else
+			exp_names="$STD_CHECKS"
+		fi
 		[[ "$got_rows" == "$want_rows" ]] || bad "$name: row statuses '$got_rows', want '$want_rows'"
 		[[ "$got_names" == "$exp_names" ]] || bad "$name: check order '$got_names', want '$exp_names'"
 		if [[ -z "$want_gate" ]]; then
 			want_gate="$("$JQ_REAL" -r '[.rows[]|select(.status=="fail")|.check][0] // "null"' <<<"$OUT")"
 		fi
-		got_gate="$("$JQ_REAL" -r '.failed_gate // "null"' <<<"$OUT")"
-		[[ "$got_gate" == "$want_gate" ]] || bad "$name: failed_gate '$got_gate', want '$want_gate'"
-		[[ "$want_rows" == *fail* ]] && want_rc_row=1 || want_rc_row=0
-		[[ "$want_rc_row" == "$RC" ]] || bad "$name: a fail row must exit 1 and nothing else may (rc=$RC rows=$want_rows)"
-		[[ -z "$ERR" ]] || bad "$name: stderr must be empty on a normal verdict (got '$ERR')"
 	fi
+	got_gate="$("$JQ_REAL" -r '.failed_gate // "null"' <<<"$OUT")"
+	[[ "$got_gate" == "${want_gate:-null}" ]] || bad "${name}: failed_gate '$got_gate', want '${want_gate:-null}'"
 
 	if [[ -f "$exp" ]]; then
 		[[ "$(jqc <<<"$OUT")" == "$(jqc <"$exp")" ]] || bad "$name: output differs from $exp: $OUT"
@@ -300,6 +308,7 @@ if in_group cl; then
 	CL="$CLD/nul.md" t cl-tpl-nul-published "$R_EXCL" 1 "fail ok skip deferred"
 	mk cl-tpl-plain ok .release-template.json '{"title_format":"bare"}'
 	t cl-tpl-valid-no-exclusions "$R" 0 "ok ok skip deferred"
+	CL="$CLD/no-such-file.md" t cl-tpl-missing-file "$R" 1 "fail ok skip deferred"
 	mk cl-tpl-jq-empty ok .release-template.json '{'
 	t cl-tpl-invalid-jq-empty "$R" 1 "fail ok skip deferred"
 	mk cl-tpl-unknown-key ok .release-template.json '{"bogus":1}'
@@ -406,14 +415,22 @@ if in_group mf; then
 	mk mf-pkg-ok bare package.json '{"name":"x","version":"1.2.3"}'
 	t mf-root-package-version-ok "$R" 0 "ok ok skip deferred"
 	mk mf-pkg-behind bare package.json '{"name":"x","version":"1.2.2"}'
-	t mf-root-package-version-behind "$R" 1 "ok fail skip deferred"
-	E_JQ=UNSET t mf-root-package-version-no-jq "$R" 2 - jq-unresolvable
+	t mf-root-package-version-behind "$R" 0 "ok warn skip deferred"
+	E_JQ=UNSET t mf-root-package-version-no-jq "$R" 2 "ok" jq-unresolvable
 	mk mf-pkg-malformed bare package.json '{"name":'
 	E_JQ=UNSET t mf-root-package-malformed-no-jq "$R" 1 "ok fail skip deferred"
 	mk mf-pkg-dup bare package.json '{"version":"1.2.2","version":"1.2.3"}'
 	t mf-root-package-duplicate-key "$R" 1 "ok fail skip deferred"
-	mk mf-pkg-and-plugin ok package.json '{"name":"x","version":"1.2.2"}'
-	t mf-root-package-disagrees-with-plugins "$R" 1 "ok fail skip deferred"
+	mk mf-pkg-non-string bare package.json '{"version":123}'
+	t mf-root-package-version-non-string "$R" 1 "ok fail skip deferred"
+	mk mf-pkg-and-plugin ok package.json "$(M 0.0.0-development)"
+	t mf-root-package-disagrees-with-plugins "$R" 0 "ok warn skip deferred"
+	mk mf-pkg-escaped ok package.json '{"vers\u0069on":"0.0.0\u0000\n"}'
+	t mf-root-package-escaped-version-warning "$R" 0 "ok warn skip deferred"
+	mk mf-pkg-match-plugin-behind ok package.json "$(M 1.2.3)" "$XM" "$(M 1.2.2)"
+	t mf-root-package-matches-plugin-behind "$R" 1 "ok fail skip deferred"
+	mk mf-pkg-and-plugin-behind ok package.json "$(M 0.0.0-development)" "$XM" "$(M 1.2.2)"
+	t mf-root-package-warning-plugin-behind "$R" 1 "ok fail skip deferred"
 fi
 
 # --- lk: lockfile churn ------------------------------------------------------
@@ -543,12 +560,13 @@ if in_group ev; then
 	E_GIT="$EXE/git-link" t ev-git-symlink "$R_OK" 2 - git-unresolvable
 	E_GIT="$EXE" t ev-git-directory "$R_OK" 2 - git-unresolvable
 	# jq is resolved lazily: manifests discovered means a bad jq is exit 2.
-	E_JQ=UNSET t ev-jq-unset-with-manifests "$R_OK" 2 - jq-unresolvable
-	E_JQ=jq t ev-jq-relative-with-manifests "$R_OK" 2 - jq-unresolvable
-	E_JQ="$TMP/no-such-dir/jq" t ev-jq-missing-with-manifests "$R_OK" 2 - jq-unresolvable
-	E_JQ="$EXE/nonexec" t ev-jq-not-executable-with-manifests "$R_OK" 2 - jq-unresolvable
-	E_JQ="$EXE/jq-link" t ev-jq-symlink-with-manifests "$R_OK" 2 - jq-unresolvable
-	E_JQ="$EXE/jq127" t ev-jq-exit-127-with-manifests "$R_OK" 2 - jq-unresolvable
+	E_JQ=UNSET t ev-jq-unset-with-manifests "$R_OK" 2 "ok" jq-unresolvable
+	CL="$CLD/missing-section.md" E_JQ=UNSET t ev-jq-unset-after-changelog-failure "$R_OK" 2 "fail" jq-unresolvable
+	E_JQ=jq t ev-jq-relative-with-manifests "$R_OK" 2 "ok" jq-unresolvable
+	E_JQ="$TMP/no-such-dir/jq" t ev-jq-missing-with-manifests "$R_OK" 2 "ok" jq-unresolvable
+	E_JQ="$EXE/nonexec" t ev-jq-not-executable-with-manifests "$R_OK" 2 "ok" jq-unresolvable
+	E_JQ="$EXE/jq-link" t ev-jq-symlink-with-manifests "$R_OK" 2 "ok" jq-unresolvable
+	E_JQ="$EXE/jq127" t ev-jq-exit-127-with-manifests "$R_OK" 2 "ok" jq-unresolvable
 	# No manifest and no template: jq is never needed, so a bad jq changes nothing.
 	E_JQ=UNSET t ev-jq-unset-no-manifest "$R_BARE" 0 "ok skip skip deferred"
 	E_JQ=jq t ev-jq-relative-no-manifest "$R_BARE" 0 "ok skip skip deferred"
@@ -568,6 +586,12 @@ if in_group s4; then
 	SITE=step4-manifest t s4-bare-skips "$R_BARE" 0 "skip"
 	mk s4-behind ok "$PM" "$(M 1.2.2)"
 	SITE=step4-manifest t s4-behind "$R" 1 "fail"
+	mk s4-pkg-placeholder ok package.json "$(M 0.0.0-development)"
+	SITE=step4-manifest t s4-root-package-version-warning "$R" 0 "warn"
+	mk s4-pkg-match-plugin-behind ok package.json "$(M 1.2.3)" "$XM" "$(M 1.2.2)"
+	SITE=step4-manifest t s4-root-package-matches-plugin-behind "$R" 1 "fail"
+	mk s4-pkg-and-plugin-behind ok package.json "$(M 0.0.0-development)" "$XM" "$(M 1.2.2)"
+	SITE=step4-manifest t s4-root-package-warning-plugin-behind "$R" 1 "fail"
 	# The tag skip belongs to the standalone mode only; Step 4 still checks.
 	mk s4-tag ok "$PM" "$(M 1.2.2)"
 	release_pf_tag "$R" v1.2.3
@@ -582,6 +606,8 @@ if in_group s4; then
 	[[ ! -e "$OUTD/s4-never.md" ]] && pass "s4: no section file written" || bad "s4: section file written"
 	mk s4-lock lock uv.lock $'version = 2\n'
 	SITE=step4-manifest t s4-ignores-lockfile "$R" 0 "ok"
+	mk s4-tpl bare .release-template.json '{"title_format":"bare"}'
+	SITE=step4-manifest E_JQ=UNSET t s4-template-case-without-jq "$R" 0 "skip"
 fi
 
 # --- so: --section-out -------------------------------------------------------
@@ -639,7 +665,7 @@ if in_group so; then
 	[[ ! -e "$R_OK/via-link.md" ]] && pass "so-symlinked-parent: nothing created" || bad "so-symlinked-parent: file created in the repo"
 	# A parent that does not exist is an environment failure.
 	extra --section-out "$OUTD/no-such-dir/x.md"
-	CL="$FIX/CHANGELOG.md" t so-missing-parent-dir "$R_OK" 2 - section-out-unavailable
+	CL="$FIX/CHANGELOG.md" t so-missing-parent-dir "$R_OK" 2 "ok" section-out-unavailable
 fi
 
 # --- diff: the changelog-section verdict equals resync-gate's ----------------

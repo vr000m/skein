@@ -1,5 +1,5 @@
 {
-  "case": "untemplated",
+  "case": "templated",
   "decision": "environment-failure",
   "exit_code": 2,
   "failed_gate": "jq-unresolvable",

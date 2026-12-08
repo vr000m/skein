@@ -3,7 +3,13 @@
   "decision": "environment-failure",
   "exit_code": 2,
   "failed_gate": "jq-unresolvable",
-  "rows": null,
+  "rows": [
+    {
+      "check": "changelog-section",
+      "detail": "Publishable CHANGELOG section for 1.2.3",
+      "status": "ok"
+    }
+  ],
   "script": "release-preflight",
   "site": "preflight"
 }

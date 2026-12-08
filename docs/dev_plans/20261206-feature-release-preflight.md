@@ -266,6 +266,7 @@ None. Review-plan run `20261206T151811-47484` (57 findings: 6 Critical, 35 Impor
 - Phase 2: Decision 9 (PATH rule, lazy jq for a committed template) was grilled during implementation; it replaces the `PATH=/definitely-missing` wording.
 - Phase 2: the repo's pinned shfmt 4.2.0 formats `))"` where a newer local shfmt wrote `) )"`; lint the Claude mirror through pre-commit and copy it to the Codex mirror.
 - Phase 3: Step 4's new manifest stop splits the `step-4` region into three anchored spans (`step-4`, `step4-manifest`, `step4-manifest-end`), so the `step-4` baseline row shrank from 13179 to 4215 with no prose removed; Preflight Mode adds `preflight-mode` and `audit-mode-end` rows. The contract pin for `argument-hint` (`test_release_frontmatter_advertises_audit_mode`) needed the new hint string.
+- Fix round after `/code-review`: a root `package.json` version mismatch is now `warn`, not `fail`, so Step 4's stop triggers only on plugin manifests (supersedes the plan's "every discovered manifest must equal X.Y.Z" wording in Decision 2); `abort` reports the environment gate and keeps collected rows; `case` is `templated` as soon as a template is committed; the vacuous Step 5/6 `HEAD` comparison pin was deleted in favour of the region-length baseline rows.
 
 ## Promoted Decisions
 

@@ -1,8 +1,8 @@
 {
   "case": "untemplated",
-  "decision": "gate-failed",
-  "exit_code": 1,
-  "failed_gate": "manifest-versions",
+  "decision": "passed",
+  "exit_code": 0,
+  "failed_gate": null,
   "rows": [
     {
       "check": "changelog-section",
@@ -11,8 +11,8 @@
     },
     {
       "check": "manifest-versions",
-      "detail": "package.json must have a version string equal to 1.2.3. Only committed files were checked.",
-      "status": "fail"
+      "detail": "package.json has version \"0.0.0-development\", expected \"1.2.3\". Only committed files were checked.",
+      "status": "warn"
     },
     {
       "check": "lockfile-churn",

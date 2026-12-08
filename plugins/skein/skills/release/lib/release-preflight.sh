@@ -1,4 +1,5 @@
 #!/bin/bash
+# Use system Bash directly because the fixed minimal PATH need not contain bash.
 # Check an explicit release target without changing the checkout or its refs.
 set -uo pipefail
 export LC_ALL=C
@@ -13,10 +14,15 @@ site='' repo='' head_sha='' version='' changelog='' section_out=''
 case_name=untemplated rows='' failed_gate='' jq_path=''
 
 abort() {
-	local code="$1" decision="$2" gate="$3" detail="$4"
+	local code="$1" decision="$2" gate="$3" detail="$4" report_rows=null
 	case "$site" in preflight | step4-manifest) ;; *) site=unknown ;; esac
+	if [[ "$decision" == environment-failure ]]; then
+		[[ -z "$rows" ]] || report_rows="[$rows]"
+	else
+		gate="${failed_gate:-$gate}"
+	fi
 	printf '%s.sh: %s\n' "$script" "$detail" >&2
-	release_emit "$script" "${site:-unknown}" "$decision" "$code" "${failed_gate:-$gate}" null "$case_name"
+	release_emit "$script" "${site:-unknown}" "$decision" "$code" "$gate" "$report_rows" "$case_name"
 	exit "$code"
 }
 
@@ -92,7 +98,10 @@ while IFS= read -r -d '' entry; do
 	path="${entry#*$'\t'}"
 	case "$path" in
 	.claude-plugin/plugin.json | package.json) manifest_entries+=("$entry") ;;
-	.release-template.json) template_entry="$entry" ;;
+	.release-template.json)
+		template_entry="$entry"
+		case_name=templated
+		;;
 	uv.lock) lock_entry="$entry" ;;
 	*)
 		if [[ "$path" =~ $plugin_path ]]; then
@@ -176,7 +185,6 @@ prepare_section() {
 read_exclusions() {
 	local template_file="$tmp/template.json" gate
 	[[ -n "$template_entry" ]] || return 0
-	case_name=templated
 	need_jq
 	read_entry "$template_entry"
 	if [[ "$entry_mode" != 100644 && "$entry_mode" != 100755 ]]; then
@@ -300,7 +308,7 @@ scan_manifest() {
 }
 
 check_manifests() {
-	local entry bytes path_display problems='' count=0 rc
+	local entry bytes path_display verdict package_detail='' package_warning='' problems='' count=0 rc
 	local scope='Only committed files were checked.'
 	if [[ "$site" == preflight ]]; then
 		g show-ref --verify --quiet "refs/tags/v${version}"
@@ -341,17 +349,34 @@ check_manifests() {
 			problems+="${problems:+; }$path_display has a duplicate version key"
 			continue
 		fi
-		# shellcheck disable=SC2016 # $want is a jq variable.
-		printf '%s' "$bytes" | "$jq_path" -e --arg want "$version" '.version == $want' >/dev/null 2>&1
+		# Keep a differing package version JSON-quoted so control bytes survive the shell.
+		# shellcheck disable=SC2016 # $want and $path are jq variables.
+		verdict="$(printf '%s' "$bytes" | "$jq_path" -ce --arg want "$version" --arg path "$entry_path" '
+			if .version == $want then true
+			elif $path == "package.json" and (.version | type) == "string" then .version
+			else false end
+		' 2>/dev/null)"
 		rc=$?
 		case "$rc" in
-		0) ;;
+		0)
+			if [[ "$entry_path" == package.json ]]; then
+				if [[ "$verdict" == true ]]; then
+					package_detail="${path_display} has version \"$version\""
+				else
+					package_warning="${path_display} has version $verdict, expected \"$version\""
+					package_detail="$package_warning"
+				fi
+			fi
+			;;
 		126 | 127) environment_failure jq-unresolvable 'Could not execute RELEASE_JQ' ;;
 		*) problems+="${problems:+; }$path_display must have a version string equal to $version" ;;
 		esac
 	done
 	if [[ -n "$problems" ]]; then
+		problems+="${package_detail:+; $package_detail}"
 		add_row manifest-versions fail "$problems. $scope"
+	elif [[ -n "$package_warning" ]]; then
+		add_row manifest-versions warn "$package_warning. $scope"
 	elif ((count == 0)); then
 		add_row manifest-versions skip "No version manifests found. $scope"
 	else

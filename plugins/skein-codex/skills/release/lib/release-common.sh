@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # release-common.sh — shared helpers for the release skill's extracted lib/
-# scripts (read-release-template.sh, resolve-template-marker.sh). Sourced,
-# never executed; no top-level side effects. Harness-neutral: no plugin-root
-# anchor, so both mirrors carry a byte-identical copy (RELEASE_LIB_PARITY_FILES
+# scripts (read-release-template.sh, resolve-template-marker.sh and
+# release-preflight.sh). Sourcing this file loads function definitions only.
+# Both mirrors use the same plugin-root-independent file (RELEASE_LIB_PARITY_FILES
 # in tests/parity/test-applier-bundle-parity.sh).
+#
+# Section callers supply VH_AWK and VH_AWK_ARGS for version headings, EXCL_AWK
+# (which includes their TRIM_AWK) for exclusions, COMPARE_SHAPED_RE for compare
+# lines and UTF8_HIGH for UTF-8 checks. CHANGELOG_LF and CHANGELOG_RAW supply
+# the section inputs, with optional SECTION_SRC overriding CHANGELOG_LF.
+# The caller provides its scratch directory as tmp.
 #
 # Exit-code vocabulary (grilled decision 20): 0 ok, 1 validation failure,
 # 2 environment failure.

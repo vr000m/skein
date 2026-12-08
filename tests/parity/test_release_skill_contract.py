@@ -5113,21 +5113,6 @@ def test_release_preflight_reference_carries_no_anchors(skill_path: Path) -> Non
 
 
 @pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
-def test_release_preflight_leaves_steps_5_and_6_unchanged(skill_path: Path) -> None:
-    baseline = subprocess.run(
-        [_real_exe("git"), "show", f"HEAD:{skill_path.relative_to(ROOT).as_posix()}"],
-        cwd=ROOT,
-        capture_output=True,
-        check=True,
-    ).stdout.decode("utf-8")
-    text = skill_path.read_bytes().decode("utf-8")
-    for start, end in (("step-5", "step-6"), ("step-6", "audit-mode")):
-        assert _region_between(text, start, end) == _region_between(
-            baseline, start, end
-        )
-
-
-@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
 def test_editorial_preflight_runs_before_confirmation(skill_path: Path) -> None:
     text = skill_path.read_text()
     editorial = text.index(
