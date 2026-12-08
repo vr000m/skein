@@ -9,7 +9,7 @@ parser can pick up the slug.
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
-| 2026-12-06 | feature | release-preflight | meta | — | feature/release-preflight | [plan](20261206-feature-release-preflight.md) |
+| 2026-12-06 | feature | release-preflight | meta | #79 | feature/release-preflight | [plan](20261206-feature-release-preflight.md) |
 
 ## Planned
 
