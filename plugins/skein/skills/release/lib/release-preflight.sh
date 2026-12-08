@@ -134,10 +134,10 @@ list_tag_refs() {
 	[[ "$diagnostics" == $'\001' ]] && printf '\001'
 }
 
-read_target_type() {
+read_target_oid() {
 	local diagnostics
 	{
-		diagnostics="$(g cat-file -t "$head_sha" 2>&1 >&3)"
+		diagnostics="$(g rev-parse --verify --end-of-options "${head_sha}^{commit}" 2>&1 >&3)"
 	} 3>&1 && return 0
 	case $'\n'"$diagnostics" in
 	*$'\n''fatal: detected dubious ownership in repository '* | *$'\n''fatal: unsafe repository ('*)
@@ -147,8 +147,13 @@ read_target_type() {
 	return 1
 }
 
-target_type="$(read_target_type)" && [[ "$target_type" == commit ]] ||
+if ! target_oid="$(read_target_oid)" || ! (
+	shopt -s nocasematch
+	[[ "$target_oid" == "$head_sha" ]]
+); then
 	environment_failure target-unreadable 'Could not read the target commit'
+fi
+head_sha="$target_oid"
 
 plugin_path='^plugins/[^/]+/\.(claude|codex)-plugin/plugin\.json$'
 manifest_entries=()
@@ -604,9 +609,9 @@ check_lockfile() {
 		;;
 	*) environment_failure tags-unreadable "Could not check the ancestry of $label" ;;
 	esac
-	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- uv.lock >/dev/null 2>&1
+	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- ':(top,literal)uv.lock' >/dev/null 2>&1
 	lock_rc=$?
-	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- pyproject.toml >/dev/null 2>&1
+	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- ':(top,literal)pyproject.toml' >/dev/null 2>&1
 	project_rc=$?
 	((lock_rc <= 1 && project_rc <= 1)) ||
 		environment_failure lockfile-unreadable "Could not compare tracked files with $label"

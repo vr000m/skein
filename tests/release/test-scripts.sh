@@ -31,7 +31,7 @@ GIT_REAL="$(real git)"
 # --head-sha is mandatory (SKILL.md Scope / Step 1b single-HEAD resolution), so
 # every read-release-template.sh call in this suite supplies a valid SHA-1.
 FAKE_HEAD_SHA="$(printf '0%.0s' {1..40})"
-TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-release-scripts.XXXXXX")" || exit 2
+TMP="$(test_scratch "${TMPDIR:-/tmp}/skein-release-scripts.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 # A symlink-free scratch root: release_require_exe rejects symlinked PARENT
 # components too, and $TMPDIR itself is symlinked on macOS (/var -> /private/var).
@@ -1910,7 +1910,7 @@ printf '[{"tagName":"v0.1.0","name":"%s v0.1.0 — Highlight"}]\n' "${WEB##*/}" 
 printf '["v0.1.0"]\n' >"$TMP/r1-tags-un.json"
 r1_a2() { # repo-case body-file changelog -> a2's status|note for the one version
 	local d v=0.1.0
-	d="$(release_test_scratch "$TMP/r1-a2.XXXXXX")" || exit 2
+	d="$(test_scratch "$TMP/r1-a2.XXXXXX")" || exit 2
 	if [[ "$1" == untemplated ]]; then
 		cp "$2" "$d/v0.1.0.md"
 		note_of "$(a2_run untemplated "$TMP/r1-list-un.json" "$d" "$FIX/untemplated/peeled-commits.json" "$3" "" "$TMP/r1-tags-un.json")" "$v"

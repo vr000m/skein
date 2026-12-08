@@ -168,7 +168,8 @@ inputs are ignored. Report four checks in this order, each as
    local SemVer tag to the commit while `pyproject.toml` did not, labelled
    "local tag, unverified against origin"; `ok` when it is unchanged or
    `pyproject.toml` changed with it; `skip` when there is no tracked `uv.lock`,
-   no previous local tag, or that tag is not an ancestor of the commit.
+   no previous local tag, that tag is not an ancestor of the commit, or it
+   resolves to a tree or blob rather than a commit.
 4. `notes-size`: advisory only and an estimate, since release composition may
    condense the section and add a summary, compare line or template marker. Report `warn` only when the section plainly looks over the release editorial
    size guidance and `deferred` otherwise,

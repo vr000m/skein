@@ -11,8 +11,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-# shellcheck source=tests/release/lib.sh disable=SC1091
-. "$ROOT_DIR/tests/release/lib.sh"
+# shellcheck source=tests/lib/scratch.sh
+. "$ROOT_DIR/tests/lib/scratch.sh"
 
 CLAUDE_PLUGIN="plugins/skein/.claude-plugin/plugin.json"
 CODEX_PLUGIN="plugins/skein-codex/.codex-plugin/plugin.json"
@@ -64,7 +64,7 @@ else
 fi
 
 # --- 3. Negative self-check --------------------------------------------------
-scratch="$(release_test_scratch "${TMPDIR:-/tmp}/skein-manifests.XXXXXX")" || exit 2
+scratch="$(test_scratch "${TMPDIR:-/tmp}/skein-manifests.XXXXXX")" || exit 2
 trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/$(dirname "$CLAUDE_PLUGIN")" "$scratch/$(dirname "$CODEX_PLUGIN")" || exit 2
 cp "$ROOT_DIR/$CLAUDE_PLUGIN" "$scratch/$CLAUDE_PLUGIN"

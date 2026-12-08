@@ -10,7 +10,7 @@ export RELEASE_FIXTURES_DIR="${RELEASE_FIXTURES_DIR:-$HERE/fixtures}"
 . "${RELEASE_TEST_LIB:-$HERE/lib.sh}"
 test_clean_git_env
 
-TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-release-lib.XXXXXX")" || exit 2
+TMP="$(test_scratch "${TMPDIR:-/tmp}/skein-release-lib.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 physical_tmp="$(cd -P "$TMP" && pwd -P)" && [[ "$physical_tmp" == /* && -d "$physical_tmp" ]] || exit 2
 TMP="$physical_tmp"
@@ -139,9 +139,7 @@ git_settings=(GIT_DIR GIT_PREFIX GIT_INDEX_FILE GIT_CEILING_DIRECTORIES GIT_NAME
 	GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 	GIT_SHALLOW_FILE GIT_ATTR_SOURCE GIT_TRACE2_EVENT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 	GIT_SSH_COMMAND GIT_ASKPASS GIT_FUTURE_READ_SETTING)
-git_injections=()
 for setting in "${git_settings[@]}"; do
-	git_injections+=("$setting=inherited")
 	scrubbed="$(
 		printf -v "$setting" '%s' inherited
 		export "${setting?}"
@@ -150,28 +148,6 @@ for setting in "${git_settings[@]}"; do
 	)"
 	check "fixture Git environment scrub ($setting)" "$scrubbed" unset
 done
-product="$HERE/../../plugins/skein-codex/skills/release/lib/release-preflight.sh"
-cat >"$TMP/git-probe" <<'EOF'
-#!/bin/bash
-for name in $TEST_GIT_SETTINGS; do
-	if [[ "$name" == GIT_TRACE2_EVENT ]]; then
-		[[ "${!name}" == 0 ]] || exit 91
-	else
-		[[ -z "${!name+x}" ]] || exit 91
-	fi
-done
-exec "$TEST_REAL_GIT" "$@"
-EOF
-chmod +x "$TMP/git-probe"
-product_rc=0
-env -i HOME="$TMP" PATH="$PATH" RELEASE_GIT="$TMP/git-probe" \
-	TEST_GIT_SETTINGS="${git_settings[*]}" TEST_REAL_GIT="$(command -v git)" "${git_injections[@]}" \
-	"$product" --site step4-manifest --repo "$TMP/pf-bare.a" --head-sha "$(git -C "$TMP/pf-bare.a" rev-parse HEAD)" --version 1.2.3 \
-	>"$TMP/product.json" 2>"$TMP/product.stderr" || product_rc=$?
-check 'product scrubs the Git namespace at the pinned executable' "$product_rc" 0
-if ((product_rc != 0)); then
-	cat "$TMP/product.stderr" >&2
-fi
 config_scrubbed="$(
 	export GIT_CONFIG_GLOBAL="$hostile_config" GIT_CONFIG_SYSTEM="$hostile_config" GIT_CONFIG_NOSYSTEM=0
 	export GIT_CONFIG_COUNT=1 GIT_CONFIG_PARAMETERS=hostile
@@ -189,11 +165,11 @@ check 'fixture Git scrub preserves unexported variables' "$local_pin" fixture
 neutral_rc=0
 # shellcheck disable=SC2016 # The child shell expands the library path.
 env -u RELEASE_FIXTURES_DIR bash -c '
-	. "$1"
+	. "$1" && . "$2" &&
 	[[ -z "${RELEASE_FIXTURES_DIR+x}" ]] && ! declare -F release_build_repo &&
-		declare -F test_clean_git_env test_git >/dev/null
-' bash "$HERE/../lib/git-env.sh" || neutral_rc=$?
-check 'Git helper loads without release fixtures' "$neutral_rc" 0
+		declare -F test_clean_git_env test_git test_scratch >/dev/null
+' bash "$HERE/../lib/git-env.sh" "$HERE/../lib/scratch.sh" || neutral_rc=$?
+check 'Git and scratch helpers load without release fixtures' "$neutral_rc" 0
 
 # Simulate hook Git state with a disposable caller and an alternate index.
 caller="$TMP/untemplated.a"
@@ -242,6 +218,7 @@ if [[ -z "${RELEASE_TEST_LIB:-}" ]]; then
 		mutated_lib="$TMP/$mutation/release/lib.sh"
 		mkdir -p "$TMP/$mutation/release" "$TMP/$mutation/lib"
 		cp "$HERE/lib.sh" "$mutated_lib"
+		cp "$HERE/../lib/scratch.sh" "$TMP/$mutation/lib/scratch.sh"
 		awk "$program" "$HERE/../lib/git-env.sh" >"$TMP/$mutation/lib/git-env.sh"
 		test_rc=0
 		RELEASE_TEST_LIB="$mutated_lib" bash "${BASH_SOURCE[0]}" >"$TMP/$mutation.log" 2>&1 || test_rc=$?

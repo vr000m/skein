@@ -2,8 +2,8 @@
 # Behaviour tests for lib/release-preflight.sh (Phase 2 of
 # docs/dev_plans/20261206-feature-release-preflight.md).
 #
-# The script's verdicts must be a pure function of its injected inputs, so every
-# case runs under `env -i` with a fixed minimal PATH (a directory holding only
+# Git honours protected system and global config. The suite pins fixture config
+# and runs under `env -i` with a fixed minimal PATH (a directory holding only
 # the tools the reused section helpers launch: awk, cmp, tr, mktemp and rm, plus
 # a `gh` deny-shim that records any call; Decision 9) and pinned RELEASE_GIT /
 # RELEASE_JQ. Around each run the harness snapshots `git status --porcelain`,
@@ -31,7 +31,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-LIB="${RELEASE_LIB_DIR:-$ROOT/plugins/skein/skills/release/lib}"
+LIB="${RELEASE_LIB_DIR:-$ROOT/plugins/skein-codex/skills/release/lib}"
 FIX="$HERE/fixtures/preflight"
 EXPECTED="$FIX/expected"
 PF_GROUP="${PF_GROUP:-}"
@@ -59,7 +59,7 @@ in_group() { [[ -z "$PF_GROUP" || "$PF_GROUP" == "$1" ]]; }
 real() { python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$(command -v "$1")"; }
 JQ_REAL="$(real jq)"
 GIT_REAL="$(real git)"
-TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-preflight.XXXXXX")" || exit 2
+TMP="$(test_scratch "${TMPDIR:-/tmp}/skein-preflight.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 physical_tmp="$(cd -P "$TMP" && pwd -P)" && [[ "$physical_tmp" == /* && -d "$physical_tmp" ]] || exit 2
 TMP="$physical_tmp"
@@ -81,6 +81,12 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 99\n' "$GH_LOG" >"$MINBIN/g
 chmod +x "$MINBIN/gh"
 
 # --- pinned-executable stand-ins ---------------------------------------------
+GIT_FIXTURE="$EXE/git-fixture"
+# Stand in for Git's installed system config. Leave inherited Git overrides
+# visible here so the tests can catch a regression in the product's scrubbing.
+printf '#!/bin/sh\nGIT_CONFIG_SYSTEM="${GIT_CONFIG_SYSTEM:-${SYSTEM_CONFIG:-/dev/null}}" GIT_TEST_ASSUME_DIFFERENT_OWNER="${ASSUME_OTHER_OWNER:-0}" exec "%s" "$@"\n' \
+	"$GIT_REAL" >"$GIT_FIXTURE"
+chmod +x "$GIT_FIXTURE" || exit 2
 printf '#!/bin/sh\nexit 0\n' >"$EXE/nonexec"
 chmod 644 "$EXE/nonexec"
 ln -s "$GIT_REAL" "$EXE/git-link"
@@ -90,32 +96,57 @@ chmod +x "$EXE/jq127"
 
 # --- harness -----------------------------------------------------------------
 if command -v sha256sum >/dev/null 2>&1; then SHA256=(sha256sum); else SHA256=(shasum -a 256); fi
-if stat -c '%a' . >/dev/null 2>&1; then DIR_STAT=(-c 'D %a %n'); else DIR_STAT=(-f 'D %Op %N'); fi
 sum256() { "${SHA256[@]}" | awk '{print $1}'; }
 
 # snapshot <repo> [extra-file...] includes Git state, file contents, symlink
-# targets and directory modes under the repo (.git included).
+# targets and entry modes under the repo (.git included).
 snapshot() {
-	local r="$1" f
+	local r="$1"
 	shift
 	{
 		"$GIT_REAL" --no-optional-locks -C "$r" status --porcelain 2>&1
 		"$GIT_REAL" --no-optional-locks -C "$r" rev-parse HEAD 2>&1
 		"$GIT_REAL" --no-optional-locks -C "$r" for-each-ref 2>&1
-		(cd "$r" 2>/dev/null && {
-			find . -type f -exec "${SHA256[@]}" {} + | LC_ALL=C sort -k2
-			find . -type l | LC_ALL=C sort | while IFS= read -r f; do printf 'L %s %s\n' "$f" "$(readlink "$f")"; done
-			find . -type d -exec stat "${DIR_STAT[@]}" {} + | LC_ALL=C sort
-		})
-		for f in "$@"; do
-			[[ -f "$f" ]] && "${SHA256[@]}" "$f"
-		done
+		python3 - "$r" "$@" <<'PY'
+import hashlib
+import json
+import os
+import stat
+import sys
+
+root, *extra = sys.argv[1:]
+
+def entry(path):
+    mode = os.lstat(path).st_mode
+    data = None
+    if stat.S_ISLNK(mode):
+        data = os.readlink(path)
+    elif stat.S_ISREG(mode):
+        digest = hashlib.sha256()
+        with open(path, 'rb') as file:
+            for block in iter(lambda: file.read(65536), b''):
+                digest.update(block)
+        data = digest.hexdigest()
+    print(json.dumps((path, mode, data)))
+
+def walk_error(error):
+    raise error
+
+entry(root)
+for parent, dirs, files in os.walk(root, onerror=walk_error):
+    dirs.sort()
+    for name in sorted(dirs + files):
+        entry(os.path.join(parent, name))
+for path in extra:
+    if os.path.lexists(path):
+        entry(path)
+PY
 	} | sum256
 }
 
 # Per-call knobs. Scalars may be set with a command prefix (`VER=1.2.4 t ...`);
 # the arrays and RAWSET are cleared by `t` after every case.
-SITE=preflight VER=1.2.3 CL='' HEADSHA='' E_GIT="$GIT_REAL" E_JQ="$JQ_REAL"
+SITE=preflight VER=1.2.3 CL='' HEADSHA='' E_GIT="$GIT_FIXTURE" E_JQ="$JQ_REAL"
 EXTRA=() RAW=() RAWSET=''
 INJECT=() RUNNER=()
 OUT='' ERR='' RC=0
@@ -132,7 +163,7 @@ extra() { EXTRA=("$@"); }
 
 # run_script <args...> : the script under env -i. Sets OUT, ERR, RC.
 run_script() {
-	local -a envv=(PATH="$MINBIN" HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config" TMPDIR="$SCR" LC_ALL=C GIT_CONFIG_NOSYSTEM=1)
+	local -a envv=(PATH="$MINBIN" HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config" TMPDIR="$SCR" LC_ALL=C)
 	[[ "$E_GIT" == UNSET ]] || envv+=(RELEASE_GIT="$E_GIT")
 	[[ "$E_JQ" == UNSET ]] || envv+=(RELEASE_JQ="$E_JQ")
 	OUT="$(env -i "${envv[@]}" ${INJECT[@]+"${INJECT[@]}"} ${RUNNER[@]+"${RUNNER[@]}"} "$LIB/release-preflight.sh" "$@" 2>"$TMP/stderr")"
@@ -169,15 +200,21 @@ t() {
 	if [[ -n "$RAWSET" ]]; then
 		args=("${RAW[@]+"${RAW[@]}"}")
 	else
-		args=(--site "$SITE" --repo "$repo" --head-sha "${HEADSHA:-$("$GIT_REAL" -C "$repo" rev-parse HEAD)}" --version "$VER")
+		args=(--site "$SITE" --repo "${REPO_ARG:-$repo}" --head-sha "${HEADSHA:-$("$GIT_REAL" -C "$repo" rev-parse HEAD)}" --version "$VER")
 		[[ "$SITE" != preflight ]] || args+=(--changelog "$cl")
 		args+=("${EXTRA[@]+"${EXTRA[@]}"}")
 	fi
 	: >"$GH_LOG"
 	rm -f -- "$TMP/stderr"
-	before="$(snapshot "$repo" "$cl")"
+	before="$(snapshot "$repo" "$cl")" || {
+		bad "$name: could not read the initial snapshot"
+		return
+	}
 	run_script ${args[@]+"${args[@]}"}
-	after="$(snapshot "$repo" "$cl")"
+	after="$(snapshot "$repo" "$cl")" || {
+		bad "$name: could not read the final snapshot"
+		return
+	}
 	EXTRA=() RAW=() RAWSET='' INJECT=() RUNNER=()
 	CASES=$((CASES + 1))
 
@@ -321,6 +358,7 @@ exec-fails) exit 127 ;;
 empty) exit 0 ;;
 relative) printf 'relative\n' ;;
 missing) printf '%s/missing\n' "$TMPDIR" ;;
+root) printf '/\n' ;;
 file) printf '%s/setup-bin/mktemp\n' "$TMPDIR" ;;
 esac
 EOF
@@ -347,9 +385,11 @@ exec-fails 2 no
 empty 2 no
 relative 2 no
 missing 2 no
+root 2 no
 file 2 no
 mkdir-fails 2 yes
 EOF
+	chmod 600 "$R_OK/.git/config" || exit 2
 	t ok-all-pass "$R_OK" 0 "ok ok skip deferred"
 	t ok-bare-repo "$R_BARE" 0 "ok skip skip deferred"
 	unknown_out="$(PF_GROUP=unknown bash "${BASH_SOURCE[0]}" 2>&1)"
@@ -592,8 +632,12 @@ if in_group lk; then
 	t lk-no-prev-tag "$R" 0 "ok ok skip deferred"
 	mk lk-unchanged lock
 	t lk-unchanged "$R" 0 "ok ok ok deferred"
+	REPO_ARG="$R/plugins/demo" t lk-subdir-unchanged "$R" 0 "ok ok ok deferred" '' lk-unchanged
 	mk lk-changed-alone lock uv.lock $'version = 2\n'
 	t lk-changed-alone-warns "$R" 0 "ok ok warn deferred"
+	REPO_ARG="$R/plugins/demo" t lk-subdir-changed-alone "$R" 0 "ok ok warn deferred" '' lk-changed-alone-warns
+	"$GIT_REAL" -C "$R" config diff.relative true || exit 2
+	REPO_ARG="$R/plugins/demo" t lk-subdir-relative-config "$R" 0 "ok ok warn deferred" '' lk-changed-alone-warns
 	# Git starts configured pagers only on a terminal. The harness captures stdout.
 	# Check the global flag separately so the marker check cannot pass just because of that.
 	pager_marker="$OUTD/pager-called"
@@ -606,8 +650,10 @@ if in_group lk; then
 		bad 'lk-local-pagers: Git wrapper must pass --no-pager'
 	mk lk-changed-with-pyproject lock uv.lock $'version = 2\n' pyproject.toml $'[project]\nname = "demo"\nversion = "1.2.3"\n'
 	t lk-changed-with-pyproject "$R" 0 "ok ok ok deferred"
+	REPO_ARG="$R/plugins/demo" t lk-subdir-changed-with-pyproject "$R" 0 "ok ok ok deferred" '' lk-changed-with-pyproject
 	mk lk-pyproject-only lock pyproject.toml $'[project]\nname = "demo"\nversion = "1.2.3"\n'
 	t lk-pyproject-only-changed "$R" 0 "ok ok ok deferred"
+	REPO_ARG="$R/plugins/demo" t lk-subdir-pyproject-only "$R" 0 "ok ok ok deferred" '' lk-pyproject-only-changed
 	mk lk-tag-on-head lock uv.lock $'version = 2\n'
 	release_pf_tag "$R" v1.2.3
 	t lk-target-tag-exists-still-checks-lockfile "$R" 0 "ok skip warn deferred"
@@ -725,6 +771,24 @@ if in_group ar; then
 	raw --site preflight --repo "$TMP/no-such-repo" --head-sha "$ok_sha" --version 1.2.3 --changelog "$R_OK/CHANGELOG.md"
 	t ar-repo-not-a-directory "$R_OK" 2 - repo-unreadable
 	HEADSHA=0000000000000000000000000000000000000000 t ar-unknown-commit "$R_OK" 2 - target-unreadable
+	sha256_repo="$REPOS/sha256"
+	SHA256_SUPPORTED=no
+	if "$GIT_REAL" init -q --object-format=sha256 -b main "$sha256_repo" 2>/dev/null; then
+		SHA256_SUPPORTED=yes
+		cp "$FIX/CHANGELOG.md" "$sha256_repo/CHANGELOG.md" || exit 2
+		release_pf_commit "$sha256_repo" 'SHA-256 fixture' || exit 2
+		sha256_head="$("$GIT_REAL" -C "$sha256_repo" rev-parse HEAD)" || exit 2
+		[[ ${#sha256_head} == 64 ]] || exit 2
+		while read -r target_site unknown_fixture usage_fixture; do
+			SITE="$target_site" HEADSHA="${sha256_head:0:40}" t "ar-sha256-prefix-$target_site" "$sha256_repo" 2 - target-unreadable "$unknown_fixture"
+			SITE="$target_site" HEADSHA="$sha256_head" t "ar-sha256-full-$target_site" "$sha256_repo" 1 - bad-arguments "$usage_fixture"
+		done <<'EOF'
+preflight ar-unknown-commit ar-short-head-sha
+step4-manifest verdict-target-unreadable s4-rejects-section-out
+EOF
+	else
+		printf 'SKIP: ar-sha256-prefix (Git does not support SHA-256 repositories)\n'
+	fi
 	raw --site preflight --repo "$TMP/home" --head-sha "$ok_sha" --version 1.2.3 --changelog "$R_OK/CHANGELOG.md"
 	t ar-not-a-git-repo "$R_OK" 2 - target-unreadable
 	# Uppercase hex is accepted as a SHA (case is not a usage error); the commit still resolves.
@@ -873,7 +937,7 @@ EOF
 	printf '#!/bin/sh\nprintf "false\\n"\nexit 0\n' >"$EXE/jq-false-on-success"
 	printf '#!/bin/sh\nprintf "true\\n"\nexit 1\n' >"$EXE/jq-true-on-failure"
 	chmod +x "$EXE/"{jq-false-on-success,jq-true-on-failure}
-	printf '#!/bin/sh\nif [ "$6:$7" = cat-file:blob ]; then printf "%%s" '\''{"version":"1.2.3"}'\''; exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-blob-error"
+	printf '#!/bin/sh\nif [ "$6:$7" = cat-file:blob ]; then printf "%%s" '\''{"version":"1.2.3"}'\''; exit 128; fi\nexec "%s" "$@"\n' "$GIT_FIXTURE" >"$EXE/git-blob-error"
 	chmod +x "$EXE/git-blob-error"
 	mk verdict-bad-manifest ok "$PM" "$(M 1.2.2)"
 	bad_manifest="$R"
@@ -990,7 +1054,7 @@ EOF
 		signal_before="$(snapshot "$R_OK")"
 		if python3 - "$signal_name" "$signal_stage" "$signal_tmp" "$LIB/release-preflight.sh" "$R_OK" \
 			"$("$GIT_REAL" -C "$R_OK" rev-parse HEAD)" "$TMP/signal-path" "$EXE/git-signal" \
-			"$GIT_REAL" "$JQ_REAL" "$MINBIN/rm" "$MINBIN/mktemp" "$(command -v sleep)" <<'EOF'
+			"$GIT_FIXTURE" "$TMP/home" "$JQ_REAL" "$MINBIN/rm" "$MINBIN/mktemp" "$(command -v sleep)" <<'EOF'
 import os
 from pathlib import Path
 import signal
@@ -998,7 +1062,7 @@ import subprocess
 import sys
 import time
 
-name, stage, tmp, script, repo, sha, path, git_shim, git, jq, rm, mktemp, sleep = sys.argv[1:]
+name, stage, tmp, script, repo, sha, path, git_shim, git, home, jq, rm, mktemp, sleep = sys.argv[1:]
 control = Path(tmp)
 scratch = control / "scratch"
 scratch.mkdir()
@@ -1008,8 +1072,7 @@ sig = getattr(signal, name)
 env = dict(
     PATH=path, TMPDIR=str(scratch), REAL_GIT=git, REAL_RM=rm, REAL_MKTEMP=mktemp, REAL_SLEEP=sleep,
     RELEASE_GIT=git_shim, RELEASE_JQ=jq, SIGNAL_READY=str(ready),
-    SIGNAL_STAGE=stage, CLEANUP_LOG=str(cleanup), GIT_CONFIG_GLOBAL=os.devnull,
-    GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+    SIGNAL_STAGE=stage, CLEANUP_LOG=str(cleanup), HOME=home, XDG_CONFIG_HOME=home + "/.config",
 )
 with subprocess.Popen(
     [script, "--site", "preflight", "--repo", repo, "--head-sha", sha,
@@ -1068,15 +1131,15 @@ EOF
 	done
 	cat >"$EXE/git-target-diagnostic" <<'EOF'
 #!/bin/sh
-if [ "$6:$7" = cat-file:-t ]; then
+if [ "$6:$7:$8" = rev-parse:--verify:--end-of-options ]; then
 	printf '%s\n' 'fatal: detected dubious ownership in repository fake-path' >&2
 fi
 exec "$REAL_GIT" "$@"
 EOF
 	chmod +x "$EXE/git-target-diagnostic" || exit 2
-	INJECT=(REAL_GIT="$GIT_REAL")
+	INJECT=(REAL_GIT="$GIT_FIXTURE")
 	SITE=step4-manifest E_GIT="$EXE/git-target-diagnostic" t verdict-target-stderr-is-diagnostic-only "$R_OK" 0 ok '' s4-ok
-	printf '#!/bin/sh\nif [ "$6" = ls-tree ]; then exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-tree-error"
+	printf '#!/bin/sh\nif [ "$6" = ls-tree ]; then exit 128; fi\nexec "%s" "$@"\n' "$GIT_FIXTURE" >"$EXE/git-tree-error"
 	chmod +x "$EXE/git-tree-error"
 	SITE=step4-manifest E_GIT="$EXE/git-tree-error" t verdict-target-tree-error "$R_OK" 2 - target-unreadable verdict-target-unreadable
 
@@ -1115,10 +1178,10 @@ ancestry:merge-base:--is-ancestor)
 	fault
 	;;
 lock:diff-tree:*)
-	[[ "${!#}" != uv.lock ]] || fault
+	[[ "${!#}" != ':(top,literal)uv.lock' ]] || fault
 	;;
 project:diff-tree:*)
-	[[ "${!#}" != pyproject.toml ]] || fault
+	[[ "${!#}" != ':(top,literal)pyproject.toml' ]] || fault
 	;;
 esac
 exec "$REAL_GIT" "$@"
@@ -1127,9 +1190,15 @@ EOF
 	mk verdict-tags lock
 	tag_repo="$R"
 	while read -r probe status rc rows gate fixture output; do
-		INJECT=(REAL_GIT="$GIT_REAL" PF_GIT_PROBE="$probe" PF_GIT_STATUS="$status" PF_GIT_OUTPUT="$output")
 		[[ "$gate" != - ]] || gate=''
-		E_GIT="$EXE/git-tag-fault" t "verdict-git-$probe-$status${output:+-$output}" "$tag_repo" "$rc" "${rows//,/ }" "$gate" "$fixture"
+		probe_repos=("$tag_repo")
+		case "$probe" in lock | project) probe_repos+=("$tag_repo/plugins/demo") ;; esac
+		for probe_repo in "${probe_repos[@]}"; do
+			probe_case="verdict-git-$probe-$status${output:+-$output}"
+			[[ "$probe_repo" == "$tag_repo" ]] || probe_case+=-subdir
+			INJECT=(REAL_GIT="$GIT_FIXTURE" PF_GIT_PROBE="$probe" PF_GIT_STATUS="$status" PF_GIT_OUTPUT="$output")
+			REPO_ARG="$probe_repo" E_GIT="$EXE/git-tag-fault" t "$probe_case" "$tag_repo" "$rc" "${rows//,/ }" "$gate" "$fixture"
+		done
 	done <<'EOF'
 target 0 0 ok,ok,ok,deferred - lk-unchanged
 target 0 2 ok tags-unreadable verdict-target-tag-unreadable blank-line
@@ -1159,7 +1228,13 @@ ancestry 0 0 ok,ok,ok,deferred - lk-unchanged
 ancestry 1 0 ok,ok,skip,deferred - lk-non-ancestor-prev
 ancestry 127 2 ok,ok tags-unreadable verdict-tag-ancestry-unreadable
 ancestry 128 2 ok,ok tags-unreadable verdict-tag-ancestry-unreadable
+lock 0 0 ok,ok,ok,deferred - lk-unchanged
+lock 1 0 ok,ok,warn,deferred - lk-changed-alone-warns
+lock 127 2 ok,ok lockfile-unreadable verdict-lockfile-unreadable
 lock 128 2 ok,ok lockfile-unreadable verdict-lockfile-unreadable
+project 0 0 ok,ok,ok,deferred - lk-unchanged
+project 1 0 ok,ok,ok,deferred - lk-unchanged
+project 127 2 ok,ok lockfile-unreadable verdict-lockfile-unreadable
 project 128 2 ok,ok lockfile-unreadable verdict-lockfile-unreadable
 EOF
 	trace_file="$OUTD/git-trace.log"
@@ -1185,15 +1260,15 @@ fi
 exec "$REAL_GIT" "$@"
 EOF
 	chmod +x "$EXE/git-scratch-lost" || exit 2
-	INJECT=(REAL_GIT="$GIT_REAL")
+	INJECT=(REAL_GIT="$GIT_FIXTURE")
 	E_GIT="$EXE/git-scratch-lost" t verdict-strict-template-scratch-lost "$good_template" 2 - scratch-unavailable
-	# At both sites, readable blobs and matching jq status/output pairs yield
-	# content verdicts. Empty or inconsistent output, tool errors and unreadable
-	# blobs exit 2. An unreadable blob takes precedence over partial output.
+	# Both manifest sites and the standalone template check need readable blobs
+	# and matching jq status/output pairs. Empty output, tool errors and
+	# unreadable blobs exit 2 even when a tool emitted a partial result.
 	while read -r outcome manifest_rc manifest_rows template_rc template_rows template_fixture jq_exe git_exe; do
 		manifest_repo="$R_OK" template_repo="$good_template"
 		if [[ "$jq_exe" == - ]]; then jq_exe="$JQ_REAL"; else jq_exe="$EXE/$jq_exe"; fi
-		if [[ "$git_exe" == - ]]; then git_exe="$GIT_REAL"; else git_exe="$EXE/$git_exe"; fi
+		if [[ "$git_exe" == - ]]; then git_exe="$GIT_FIXTURE"; else git_exe="$EXE/$git_exe"; fi
 		manifest_gate='' manifest_fixture="s4-$outcome" template_gate=''
 		case "$outcome" in
 		ok) ;;
@@ -1215,6 +1290,14 @@ EOF
 		esac
 		INJECT=(GIT_ICASE_PATHSPECS=1)
 		SITE=step4-manifest E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-manifest-$outcome" "$manifest_repo" "$manifest_rc" "$manifest_rows" "$manifest_gate" "$manifest_fixture"
+		case "$outcome" in
+		ok) standalone_rows='ok ok skip deferred' standalone_fixture=ok-all-pass ;;
+		bad) standalone_rows='ok fail skip deferred' standalone_fixture=verdict-manifest-mismatch-preflight ;;
+		unreadable-blob) standalone_rows=ok standalone_fixture=verdict-manifest-unreadable-blob-preflight ;;
+		*) standalone_rows=ok standalone_fixture=ev-jq-unset-with-manifests ;;
+		esac
+		INJECT=(GIT_ICASE_PATHSPECS=1)
+		E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-manifest-preflight-$outcome" "$manifest_repo" "$manifest_rc" "$standalone_rows" "$manifest_gate" "$standalone_fixture"
 		if [[ "$template_rc" != - ]]; then
 			INJECT=(GIT_ICASE_PATHSPECS=1)
 			E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-template-$outcome" "$template_repo" "$template_rc" "${template_rows//,/ }" "$template_gate" "$template_fixture"
@@ -1284,14 +1367,8 @@ if in_group git-env; then
 	SITE=step4-manifest t git-env-trace2-global-override "$R" 0 ok '' s4-ok
 	INJECT=(GIT_CONFIG_SYSTEM="$trace_home/.gitconfig" GIT_CONFIG_NOSYSTEM=0)
 	SITE=step4-manifest t git-env-trace2-system-override "$R" 0 ok '' s4-ok
-	cat >"$EXE/git-ownership" <<'EOF'
-#!/bin/sh
-# Simulate a foreign owner and the system config location without touching either on the host.
-GIT_TEST_ASSUME_DIFFERENT_OWNER="${ASSUME_OTHER_OWNER:-0}" GIT_CONFIG_SYSTEM="${GIT_CONFIG_SYSTEM:-$SYSTEM_CONFIG}" exec "$REAL_GIT" "$@"
-EOF
-	chmod +x "$EXE/git-ownership" || exit 2
-	INJECT=(SYSTEM_CONFIG="$trace_home/.gitconfig" REAL_GIT="$GIT_REAL")
-	E_GIT="$EXE/git-ownership" t git-env-trace2-system "$R" 0 'ok ok ok deferred' '' lk-unchanged
+	INJECT=(SYSTEM_CONFIG="$trace_home/.gitconfig")
+	t git-env-trace2-system "$R" 0 'ok ok ok deferred' '' lk-unchanged
 
 	for trace_target in normal perf event; do
 		[[ ! -e "$R/trace-$trace_target" ]] || bad "git-env-trace2: Git created the $trace_target trace file"
@@ -1312,7 +1389,7 @@ EOF
 			;;
 		esac
 		for owner_site in preflight step4-manifest; do
-			INJECT=(HOME="$owner_home" SYSTEM_CONFIG="$owner_config" REAL_GIT="$GIT_REAL" ASSUME_OTHER_OWNER=1)
+			INJECT=(HOME="$owner_home" SYSTEM_CONFIG="$owner_config" ASSUME_OTHER_OWNER=1)
 			if [[ "$owner_scope" == inherited ]]; then
 				INJECT+=(GIT_CONFIG_GLOBAL="$TMP/global-owner-home/.gitconfig" GIT_CONFIG_SYSTEM="$TMP/owner-system-config"
 					GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$R")
@@ -1322,12 +1399,32 @@ EOF
 				owner_rows="$step4_rows" owner_fixture="$step4_fixture"
 			fi
 			owner_case="git-env-owner-$owner_scope-$owner_site"
-			SITE="$owner_site" E_GIT="$EXE/git-ownership" t "$owner_case" "$R" "$owner_rc" "$owner_rows" "$owner_gate" "$owner_fixture"
+			SITE="$owner_site" t "$owner_case" "$R" "$owner_rc" "$owner_rows" "$owner_gate" "$owner_fixture"
 			if [[ "$owner_rc" == 2 && "$ERR" != *ownership*safe.directory* ]]; then
 				bad "$owner_case: missing ownership/safe.directory diagnostic (stderr: $ERR)"
 			fi
 		done
 	done
+
+	cat >"$EXE/git-env-probe" <<'EOF'
+#!/bin/bash
+for name in $TEST_GIT_SETTINGS; do
+	[[ -z "${!name+x}" ]] || exit 91
+done
+exec "$REAL_GIT" "$@"
+EOF
+	chmod +x "$EXE/git-env-probe" || exit 2
+	git_settings=(GIT_DIR GIT_PREFIX GIT_INDEX_FILE GIT_CEILING_DIRECTORIES GIT_NAMESPACE
+		GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+		GIT_SHALLOW_FILE GIT_ATTR_SOURCE GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+		GIT_SSH_COMMAND GIT_ASKPASS GIT_FUTURE_READ_SETTING)
+	trace_file="$OUTD/product-env-trace"
+	INJECT=(REAL_GIT="$GIT_FIXTURE" TEST_GIT_SETTINGS="${git_settings[*]}" GIT_TRACE2_EVENT="$trace_file")
+	for setting in "${git_settings[@]}"; do
+		INJECT+=("$setting=inherited")
+	done
+	SITE=step4-manifest E_GIT="$EXE/git-env-probe" t git-env-pinned-executable "$R_BARE" 0 skip '' s4-bare-skips
+	[[ ! -e "$trace_file" ]] || bad 'git-env-pinned-executable: Git wrote inherited trace output'
 fi
 
 # --- so: --section-out -------------------------------------------------------
@@ -1414,7 +1511,7 @@ EOF
 	chmod +x "$EXE/git-dir-fault" || exit 2
 	for probe in --show-toplevel --absolute-git-dir --git-common-dir; do
 		for git_probe_rc in 0 128; do
-			INJECT=(PF_GIT_DIR_PROBE="$probe" PF_GIT_PROBE_RC="$git_probe_rc" REAL_GIT="$GIT_REAL")
+			INJECT=(PF_GIT_DIR_PROBE="$probe" PF_GIT_PROBE_RC="$git_probe_rc" REAL_GIT="$GIT_FIXTURE")
 			extra --section-out "$OUTD/unresolved-repo.md"
 			E_GIT="$EXE/git-dir-fault" t "so-unresolved-repo ($probe, $git_probe_rc)" "$R_OK" 2 - repo-unreadable ar-repo-not-a-directory
 		done
@@ -1423,7 +1520,25 @@ EOF
 	"$GIT_REAL" clone -q --bare --no-hardlinks "$R_OK" "$REPOS/bare-git" || exit 2
 	extra --section-out "$OUTD/bare-git.md"
 	CL="$CLD/ok.md" t so-bare-git-repo "$REPOS/bare-git" 0 "ok ok skip deferred" '' so-plain
-	INJECT=(PF_GIT_DIR_PROBE=--is-bare-repository PF_GIT_PROBE_RC=128 REAL_GIT="$GIT_REAL")
+	bare_system_config="$TMP/bare-system-config"
+	"$GIT_REAL" config --file "$bare_system_config" safe.bareRepository explicit || exit 2
+	BARE_POLICY_SUPPORTED=no
+	if bare_probe="$(SYSTEM_CONFIG="$bare_system_config" GIT_CONFIG_SYSTEM='' GIT_CONFIG_NOSYSTEM=0 \
+		"$GIT_FIXTURE" -C "$REPOS/bare-git" rev-parse HEAD 2>&1)"; then
+		printf 'SKIP: so-bare-system-config (Git does not enforce safe.bareRepository)\n'
+	else
+		[[ "$bare_probe" == *safe.bareRepository* ]] || {
+			bad "so-bare-system-config: $bare_probe"
+			exit 1
+		}
+		BARE_POLICY_SUPPORTED=yes
+		INJECT=(GIT_CONFIG_SYSTEM="$bare_system_config")
+		CL="$CLD/ok.md" t so-bare-ignores-system-override "$REPOS/bare-git" 0 "ok ok skip deferred" '' so-plain
+		INJECT=(SYSTEM_CONFIG="$bare_system_config")
+		CL="$CLD/ok.md" t so-bare-honours-protected-system-config "$REPOS/bare-git" 2 - target-unreadable ar-unknown-commit
+	fi
+
+	INJECT=(PF_GIT_DIR_PROBE=--is-bare-repository PF_GIT_PROBE_RC=128 REAL_GIT="$GIT_FIXTURE")
 	extra --section-out "$OUTD/unresolved-repo.md"
 	CL="$CLD/ok.md" E_GIT="$EXE/git-dir-fault" t so-bare-git-probe-failed "$REPOS/bare-git" 2 - repo-unreadable ar-repo-not-a-directory
 	[[ ! -e "$OUTD/unresolved-repo.md" ]] || bad 'so-bare-git-probe-failed: output path was created'
@@ -1454,6 +1569,8 @@ if in_group diff; then
 	R_DB="$R"
 	n_cmp=0 n_ok=0 n_fail=0
 	for repo in "$R_OK" "$R_DT" "$R_DB"; do
+		before_diff="$(snapshot "$repo")" || exit 2
+		: >"$GH_LOG"
 		for f in "$CLD"/*.md; do
 			base="${f##*/}"
 			# The invalid-template repo only needs a handful: every verdict there is a stop.
@@ -1485,6 +1602,8 @@ if in_group diff; then
 			[[ "$pf_fail" == "$gate_fail" ]] ||
 				bad "diff: ${repo##*/} x $base: preflight fail=$pf_fail but resync-gate stops=$stops reason='$reason'"
 		done
+		[[ "$(snapshot "$repo")" == "$before_diff" && ! -s "$GH_LOG" && -z "$(ls -A "$SCR")" ]] ||
+			bad "diff: ${repo##*/}: preflight changed the repo, called gh or left scratch space"
 	done
 	[[ "$n_cmp" -ge 40 && "$n_ok" -ge 10 && "$n_fail" -ge 10 ]] &&
 		pass "diff: preflight changelog-section equals resync-gate on $n_cmp pairs ($n_ok ok, $n_fail fail)" ||
@@ -1582,10 +1701,19 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 		/GIT_TRACE2=0/ { sub(/GIT_TRACE2=0 GIT_TRACE2_PERF=0 GIT_TRACE2_EVENT=0 /, "") }
 		{ print }
 	' 'FAIL: git-env-trace2-home: the repo (or the CHANGELOG) changed during the run'
+	mutate inherited-git-selector git-env '/unset "\$git_setting"/ { sub(/unset/, "[[ \"$git_setting\" == GIT_FUTURE_READ_SETTING ]] || unset") } { print }' 'FAIL: git-env-pinned-executable:'
+	if [[ "$BARE_POLICY_SUPPORTED" == yes ]]; then
+		mutate inherited-system-config so '/unset "\$git_setting"/ { sub(/unset/, "[[ \"$git_setting\" == GIT_CONFIG_SYSTEM ]] || unset") } { print }' 'FAIL: so-bare-ignores-system-override:'
+	fi
 	mutate tag-ancestry-status verdict '/case "\$ancestor_rc" in/ { print "\t((ancestor_rc == 0)) || ancestor_rc=1" } { print }' 'FAIL: verdict-git-ancestry-127:'
 	mutate previous-tag-type lk '/tree \| blob\) ancestor_rc=1/ { sub(/ancestor_rc=1/, "environment_failure tags-unreadable non-commit") } { print }' 'FAIL: lk-prev-tree:'
 	# lockfile-churn: the unrelated-churn warning is never raised.
 	mutate lockfile lk '{ sub(/\(\(lock_rc == 1 && project_rc == 0\)\)/, "((lock_rc == 9))") } { print }' 'FAIL: lk-'
+	mutate relative-lockfile-pathspec lk '/g diff-tree/ { gsub(/\047:\(top,literal\)|\047/, "") } { print }' 'FAIL: lk-subdir-changed-alone:'
+	mutate relative-project-pathspec lk '/g diff-tree.*pyproject/ { gsub(/\047:\(top,literal\)|\047/, "") } { print }' 'FAIL: lk-subdir-'
+	if [[ "$SHA256_SUPPORTED" == yes ]]; then
+		mutate abbreviated-target ar '/\[\[ "\$target_oid" == "\$head_sha" \]\]/ { $0="\t:" } { print }' 'FAIL: ar-sha256-prefix-preflight:'
+	fi
 	mutate pager lk '{ sub(/ --no-pager /, " ") } { print }' 'FAIL: lk-local-pagers: Git wrapper must pass --no-pager'
 	# notes-size: the check stops reporting deferred.
 	mutate notes-size base '{ sub(/add_row notes-size deferred/, "add_row notes-size ok") } { print }' 'FAIL: ok-all-pass'
@@ -1593,6 +1721,7 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate writes-repo base '$0 == "check_manifests" { print ": >\"$repo/stray\"" } { print }' 'FAIL: ok-all-pass: the repo (or the CHANGELOG) changed during the run'
 	mutate creates-empty-dir base '$0 == "check_manifests" { print "/bin/mkdir -- \"$repo/.git/stray-empty\"" } { print }' 'FAIL: ok-all-pass: the repo (or the CHANGELOG) changed during the run'
 	mutate changes-dir-mode base '$0 == "check_manifests" { print "/bin/chmod +t \"$repo/.git\"" } { print }' 'FAIL: ok-all-pass: the repo (or the CHANGELOG) changed during the run'
+	mutate changes-file-mode base '$0 == "check_manifests" { print "/bin/chmod 0644 \"$repo/.git/config\"" } { print }' 'FAIL: ok-all-pass: the repo (or the CHANGELOG) changed during the run'
 	# unpinned tools: the script launches something outside the minimal PATH.
 	mutate calls-unpinned base '$0 == "check_manifests" { print "sort </dev/null >/dev/null" } { print }' 'FAIL: ok-all-pass: stderr must be empty'
 	# gh-free: the script shells out to gh.

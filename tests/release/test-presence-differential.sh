@@ -35,7 +35,7 @@ bad() {
 real() { python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$(command -v "$1")"; }
 JQ_REAL="$(real jq)"
 GIT_REAL="$(real git)"
-TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-presence-diff.XXXXXX")" || exit 2
+TMP="$(test_scratch "${TMPDIR:-/tmp}/skein-presence-diff.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
 TPL_CONTENT='{"title_format":"canonical"}'

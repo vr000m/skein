@@ -14,14 +14,8 @@ RELEASE_FIXTURES_DIR="${RELEASE_FIXTURES_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}
 # shellcheck source=tests/lib/git-env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/git-env.sh"
 
-release_test_scratch() {
-	local dir
-	if ! dir="$(mktemp -d "$1")" || [[ "$dir" != /* || ! -d "$dir" || "$dir" -ef / ]]; then
-		printf 'FAIL: could not allocate an absolute release test scratch directory\n' >&2
-		return 2
-	fi
-	printf '%s\n' "$dir"
-}
+# shellcheck source=tests/lib/scratch.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/scratch.sh"
 
 release_git_env() {
 	test_clean_git_env
