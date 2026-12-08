@@ -11,6 +11,8 @@
 # same HEAD SHA (asserted by tests/release/test-lib.sh).
 
 RELEASE_FIXTURES_DIR="${RELEASE_FIXTURES_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures}"
+# shellcheck source=tests/lib/git-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/git-env.sh"
 
 release_test_scratch() {
 	local dir
@@ -19,20 +21,6 @@ release_test_scratch() {
 		return 2
 	fi
 	printf '%s\n' "$dir"
-}
-
-release_test_clean_git_env() {
-	unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-		GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_CEILING_DIRECTORIES \
-		GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
-		GIT_TEMPLATE_DIR
-	export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1
-}
-
-release_test_git() {
-	local executable="$1"
-	shift
-	"$executable" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c tag.gpgsign=false "$@"
 }
 
 release_git_env() {
@@ -45,7 +33,7 @@ release_git_env() {
 
 # release_commit <repo> <message> <iso-date>
 release_commit() (
-	release_test_clean_git_env
+	release_git_env
 	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	GIT_AUTHOR_DATE="$3" GIT_COMMITTER_DATE="$3" \
 		release_test_git git -C "$1" commit -q --no-verify -m "$2"

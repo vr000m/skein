@@ -75,8 +75,8 @@
 
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-# shellcheck source=tests/release/lib.sh
-. "$REPO_ROOT/tests/release/lib.sh"
+# shellcheck source=tests/lib/git-env.sh
+. "$REPO_ROOT/tests/lib/git-env.sh"
 release_test_clean_git_env
 FANOUT_SH="$REPO_ROOT/plugins/skein/skills/fan-out/fan-out.sh"
 # The positional setup form is test-only; opt in so the guard cases can drive it.

@@ -4,8 +4,8 @@
 # and validator ship where the plan says (invariant I4).
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-# shellcheck source=tests/release/lib.sh
-. "$REPO_ROOT/tests/release/lib.sh"
+# shellcheck source=tests/lib/git-env.sh
+. "$REPO_ROOT/tests/lib/git-env.sh"
 release_test_clean_git_env
 SEL="$REPO_ROOT/scripts/decisions-active.sh"
 CHECK="$REPO_ROOT/scripts/check-decisions.sh"

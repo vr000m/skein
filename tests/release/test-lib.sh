@@ -133,23 +133,22 @@ for origin in global system command local; do
 	check "fixture config isolation ($origin): build" "$hook_rc" 0
 done
 
-product_git_locations="$(awk '
-	/^unset GIT_DIR / { active = 1 }
-	active {
-		for (i = 1; i <= NF; i++) if ($i ~ /^GIT_[A-Z_]+$/) print $i
-		if ($NF != "\\") exit
-	}
-' "$HERE/../../plugins/skein-codex/skills/release/lib/release-preflight.sh")"
-check 'product Git location list found' "${product_git_locations%%$'\n'*}" GIT_DIR
-while IFS= read -r location; do
+product="$HERE/../../plugins/skein-codex/skills/release/lib/release-preflight.sh"
+product_git_scrub_rule='done < <(compgen -e GIT_)'
+product_git_scrub="$(grep -Fx "$product_git_scrub_rule" "$product")" || product_git_scrub=''
+check 'product scrubs the Git namespace' "$product_git_scrub" "$product_git_scrub_rule"
+for setting in GIT_DIR GIT_PREFIX GIT_INDEX_FILE GIT_CEILING_DIRECTORIES GIT_NAMESPACE \
+	GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS \
+	GIT_SHALLOW_FILE GIT_ATTR_SOURCE GIT_TRACE2_EVENT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 \
+	GIT_SSH_COMMAND GIT_ASKPASS GIT_FUTURE_READ_SETTING; do
 	scrubbed="$(
-		printf -v "$location" '%s' inherited
-		export "${location?}"
+		printf -v "$setting" '%s' inherited
+		export "${setting?}"
 		release_test_clean_git_env
-		printf '%s' "${!location-unset}"
+		printf '%s' "${!setting-unset}"
 	)"
-	check "fixture Git location scrub ($location)" "$scrubbed" unset
-done <<<"$product_git_locations"$'\n'GIT_PREFIX
+	check "fixture Git environment scrub ($setting)" "$scrubbed" unset
+done
 config_scrubbed="$(
 	export GIT_CONFIG_GLOBAL="$hostile_config" GIT_CONFIG_SYSTEM="$hostile_config" GIT_CONFIG_NOSYSTEM=0
 	export GIT_CONFIG_COUNT=1 GIT_CONFIG_PARAMETERS=hostile
@@ -157,6 +156,21 @@ config_scrubbed="$(
 	printf '%s\n' "$GIT_CONFIG_GLOBAL:$GIT_CONFIG_SYSTEM:$GIT_CONFIG_NOSYSTEM:${GIT_CONFIG_COUNT-unset}:${GIT_CONFIG_PARAMETERS-unset}"
 )"
 check 'fixture Git config scrub' "$config_scrubbed" /dev/null:/dev/null:1:unset:unset
+local_pin="$(
+	GIT_TEST_LOCAL_PIN=fixture
+	release_test_clean_git_env
+	printf '%s' "${GIT_TEST_LOCAL_PIN-unset}"
+)"
+check 'fixture Git scrub preserves unexported variables' "$local_pin" fixture
+
+neutral_rc=0
+# shellcheck disable=SC2016 # The child shell expands the library path.
+env -u RELEASE_FIXTURES_DIR bash -c '
+	. "$1"
+	[[ -z "${RELEASE_FIXTURES_DIR+x}" ]] && ! declare -F release_build_repo &&
+		declare -F release_test_clean_git_env release_test_git >/dev/null
+' bash "$HERE/../lib/git-env.sh" || neutral_rc=$?
+check 'Git helper loads without release fixtures' "$neutral_rc" 0
 
 # Simulate hook Git state with a disposable caller and an alternate index.
 caller="$TMP/untemplated.a"
@@ -198,12 +212,14 @@ if [[ -z "${RELEASE_TEST_LIB:-}" ]]; then
 			want='FAIL: fixture config isolation (local): hook'
 			;;
 		locations)
-			program='{ sub(/GIT_CEILING_DIRECTORIES /, "") } { print }'
-			want='FAIL: fixture Git location scrub (GIT_CEILING_DIRECTORIES)'
+			program='{ sub(/compgen -e GIT_/, "printf \047%s\\n\047 GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE") } { print }'
+			want='FAIL: fixture Git environment scrub (GIT_ICASE_PATHSPECS)'
 			;;
 		esac
-		mutated_lib="$TMP/lib-$mutation.sh"
-		awk "$program" "$HERE/lib.sh" >"$mutated_lib"
+		mutated_lib="$TMP/$mutation/release/lib.sh"
+		mkdir -p "$TMP/$mutation/release" "$TMP/$mutation/lib"
+		cp "$HERE/lib.sh" "$mutated_lib"
+		awk "$program" "$HERE/../lib/git-env.sh" >"$TMP/$mutation/lib/git-env.sh"
 		test_rc=0
 		RELEASE_TEST_LIB="$mutated_lib" bash "${BASH_SOURCE[0]}" >"$TMP/$mutation.log" 2>&1 || test_rc=$?
 		check "fixture isolation mutation ($mutation): exit" "$test_rc" 1

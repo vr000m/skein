@@ -17,7 +17,7 @@
 # only (never overwrites), for a reviewed first capture of a new case.
 #
 # Groups (PF_GROUP runs one; the mutation children use it): base, cl, mf, lk,
-# ar, ev, s4, verdict, so, diff. The setup group runs only scratch setup.
+# ar, ev, s4, verdict, git-env, so, diff. The setup group runs only scratch setup.
 # The suite ends with one mutation per check (changelog,
 # manifest, lockfile, notes-size) plus a write, an unpinned-tool and a `gh` mutation, each run
 # against a scratch copy of lib/ to prove the cases above can fail.
@@ -36,7 +36,7 @@ FIX="$HERE/fixtures/preflight"
 EXPECTED="$FIX/expected"
 PF_GROUP="${PF_GROUP:-}"
 case "$PF_GROUP" in
-'' | base | cl | mf | lk | ar | ev | s4 | verdict | so | diff | setup) ;;
+'' | base | cl | mf | lk | ar | ev | s4 | verdict | git-env | so | diff | setup) ;;
 *)
 	printf "test-release-preflight.sh: unknown group '%s'\n" "$PF_GROUP" >&2
 	exit 2
@@ -130,7 +130,7 @@ extra() { EXTRA=("$@"); }
 
 # run_script <args...> : the script under env -i. Sets OUT, ERR, RC.
 run_script() {
-	local -a envv=(PATH="$MINBIN" HOME="$TMP/home" TMPDIR="$SCR" LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1)
+	local -a envv=(PATH="$MINBIN" HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config" TMPDIR="$SCR" LC_ALL=C GIT_CONFIG_NOSYSTEM=1)
 	[[ "$E_GIT" == UNSET ]] || envv+=(RELEASE_GIT="$E_GIT")
 	[[ "$E_JQ" == UNSET ]] || envv+=(RELEASE_JQ="$E_JQ")
 	OUT="$(env -i "${envv[@]}" ${INJECT[@]+"${INJECT[@]}"} ${RUNNER[@]+"${RUNNER[@]}"} "$LIB/release-preflight.sh" "$@" 2>"$TMP/stderr")"
@@ -1055,25 +1055,25 @@ EOF
 	cat >"$EXE/git-tag-fault" <<'EOF'
 #!/bin/bash
 fault() {
-	case "${GIT_OUTPUT:-}" in
+	case "${PF_GIT_OUTPUT:-}" in
 	blank-line) printf '\n' ;;
 	unexpected) printf '%s\n' 'unexpected ref output' ;;
 	warning) printf '%s\n' 'a ref was omitted' >&2 ;;
 	*)
-		if ((GIT_STATUS >= 127)); then
+		if ((PF_GIT_STATUS >= 127)); then
 		printf '%s\n' 'partial output before Git failed'
 		fi
 		;;
 	esac
-	exit "$GIT_STATUS"
+	exit "$PF_GIT_STATUS"
 }
 if [[ "$6:${7-}" == show-ref:--exists ]]; then
 	exit 129
 fi
-case "$GIT_PROBE:$6:${7-}" in
+case "$PF_GIT_PROBE:$6:${7-}" in
 target*:for-each-ref:*)
 	if [[ "${!#}" != refs/tags ]]; then
-		[[ "$GIT_PROBE" != target-verify ]] || { printf '%s\n' refs/tags/v1.2.3; exit 0; }
+		[[ "$PF_GIT_PROBE" != target-verify ]] || { printf '%s\n' refs/tags/v1.2.3; exit 0; }
 		fault
 	fi
 	;;
@@ -1099,7 +1099,7 @@ EOF
 	mk verdict-tags lock
 	tag_repo="$R"
 	while read -r probe status rc rows gate fixture output; do
-		INJECT=(REAL_GIT="$GIT_REAL" GIT_PROBE="$probe" GIT_STATUS="$status" GIT_OUTPUT="$output")
+		INJECT=(REAL_GIT="$GIT_REAL" PF_GIT_PROBE="$probe" PF_GIT_STATUS="$status" PF_GIT_OUTPUT="$output")
 		[[ "$gate" != - ]] || gate=''
 		E_GIT="$EXE/git-tag-fault" t "verdict-git-$probe-$status${output:+-$output}" "$tag_repo" "$rc" "${rows//,/ }" "$gate" "$fixture"
 	done <<'EOF'
@@ -1159,8 +1159,8 @@ EOF
 	chmod +x "$EXE/git-scratch-lost" || exit 2
 	INJECT=(REAL_GIT="$GIT_REAL")
 	E_GIT="$EXE/git-scratch-lost" t verdict-strict-template-scratch-lost "$good_template" 2 - scratch-unavailable
-	# Both jq gates require matching status and verdict. A blob read failure
-	# takes precedence over verdict parsing, even with partial bytes on stdout.
+	# Git isolation preserves both jq gate contracts: matching status and verdict,
+	# with blob read failures taking precedence even after partial output.
 	while read -r outcome manifest_rc manifest_rows template_rc template_rows template_fixture jq_exe git_exe; do
 		manifest_repo="$R_OK" template_repo="$good_template"
 		if [[ "$jq_exe" == - ]]; then jq_exe="$JQ_REAL"; else jq_exe="$EXE/$jq_exe"; fi
@@ -1184,8 +1184,10 @@ EOF
 			template_gate='jq-unresolvable'
 			;;
 		esac
+		INJECT=(GIT_ICASE_PATHSPECS=1)
 		SITE=step4-manifest E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-manifest-$outcome" "$manifest_repo" "$manifest_rc" "$manifest_rows" "$manifest_gate" "$manifest_fixture"
 		if [[ "$template_rc" != - ]]; then
+			INJECT=(GIT_ICASE_PATHSPECS=1)
 			E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-template-$outcome" "$template_repo" "$template_rc" "${template_rows//,/ }" "$template_gate" "$template_fixture"
 		fi
 	done <<'EOF'
@@ -1228,6 +1230,32 @@ EOF
 		[[ "$helper_rc" == "$helper_expected" && -z "$helper_out" ]] &&
 			pass "verdict-strict-template-scratch-$scratch" ||
 			bad "verdict-strict-template-scratch-$scratch: exit $helper_rc, want $helper_expected, stdout '$helper_out'"
+	done
+fi
+
+# --- git-env: ambient Git settings cannot change the verdict or write -------
+if in_group git-env; then
+	mk git-env lock
+	for pathspec in GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; do
+		INJECT=("$pathspec=1")
+		SITE=step4-manifest t "git-env-pathspec-step4-$pathspec" "$R" 0 ok '' s4-ok
+		INJECT=("$pathspec=1")
+		t "git-env-pathspec-preflight-$pathspec" "$R" 0 'ok ok ok deferred' '' lk-unchanged
+	done
+
+	trace_home="$TMP/trace-home"
+	mkdir -p "$trace_home" || exit 2
+	for trace_target in normal perf event; do
+		"$GIT_REAL" config --file "$trace_home/.gitconfig" "trace2.${trace_target}Target" "$R/trace-$trace_target" || exit 2
+	done
+	INJECT=(HOME="$trace_home")
+	t git-env-trace2-home "$R" 0 'ok ok ok deferred' '' lk-unchanged
+	INJECT=(GIT_CONFIG_GLOBAL="$trace_home/.gitconfig")
+	SITE=step4-manifest t git-env-trace2-global-override "$R" 0 ok '' s4-ok
+	INJECT=(GIT_CONFIG_SYSTEM="$trace_home/.gitconfig" GIT_CONFIG_NOSYSTEM=0)
+	SITE=step4-manifest t git-env-trace2-system-override "$R" 0 ok '' s4-ok
+	for trace_target in normal perf event; do
+		[[ ! -e "$R/trace-$trace_target" ]] || bad "git-env-trace2: Git created the $trace_target trace file"
 	done
 fi
 
@@ -1306,16 +1334,16 @@ EOF
 	[[ ! -e "$OUTD/dangling-target.md" && ! -e "$OUTD/no-such-dir" ]] || bad 'so-invalid-destination: a path was created'
 	cat >"$EXE/git-dir-fault" <<'EOF'
 #!/bin/sh
-if [ "$6" = rev-parse ] && { [ "$7" = "$GIT_DIR_PROBE" ] || [ "${8-}" = "$GIT_DIR_PROBE" ]; }; then
-	[ "$GIT_DIR_PROBE" != --is-bare-repository ] || printf 'true\n'
-	exit "$GIT_PROBE_RC"
+if [ "$6" = rev-parse ] && { [ "$7" = "$PF_GIT_DIR_PROBE" ] || [ "${8-}" = "$PF_GIT_DIR_PROBE" ]; }; then
+	[ "$PF_GIT_DIR_PROBE" != --is-bare-repository ] || printf 'true\n'
+	exit "$PF_GIT_PROBE_RC"
 fi
 exec "$REAL_GIT" "$@"
 EOF
 	chmod +x "$EXE/git-dir-fault" || exit 2
 	for probe in --show-toplevel --absolute-git-dir --git-common-dir; do
 		for git_probe_rc in 0 128; do
-			INJECT=(GIT_DIR_PROBE="$probe" GIT_PROBE_RC="$git_probe_rc" REAL_GIT="$GIT_REAL")
+			INJECT=(PF_GIT_DIR_PROBE="$probe" PF_GIT_PROBE_RC="$git_probe_rc" REAL_GIT="$GIT_REAL")
 			extra --section-out "$OUTD/unresolved-repo.md"
 			E_GIT="$EXE/git-dir-fault" t "so-unresolved-repo ($probe, $git_probe_rc)" "$R_OK" 2 - repo-unreadable ar-repo-not-a-directory
 		done
@@ -1324,7 +1352,7 @@ EOF
 	"$GIT_REAL" clone -q --bare --no-hardlinks "$R_OK" "$REPOS/bare-git" || exit 2
 	extra --section-out "$OUTD/bare-git.md"
 	CL="$CLD/ok.md" t so-bare-git-repo "$REPOS/bare-git" 0 "ok ok skip deferred" '' so-plain
-	INJECT=(GIT_DIR_PROBE=--is-bare-repository GIT_PROBE_RC=128 REAL_GIT="$GIT_REAL")
+	INJECT=(PF_GIT_DIR_PROBE=--is-bare-repository PF_GIT_PROBE_RC=128 REAL_GIT="$GIT_REAL")
 	extra --section-out "$OUTD/unresolved-repo.md"
 	CL="$CLD/ok.md" E_GIT="$EXE/git-dir-fault" t so-bare-git-probe-failed "$REPOS/bare-git" 2 - repo-unreadable ar-repo-not-a-directory
 	[[ ! -e "$OUTD/unresolved-repo.md" ]] || bad 'so-bare-git-probe-failed: output path was created'
@@ -1458,7 +1486,7 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate changelog-extractor-failure verdict '/out="\$\(section_exact/ { sub(/ \|\| .*/, "") } { print }' 'FAIL: verdict-changelog-exact:' release-common.sh
 	mutate strict-section-pipefail verdict '/&& ! -o pipefail/ { sub(/\[\[ .* \]\]/, "false") } { print }' 'FAIL: verdict-strict-section_publishable-without-pipefail:' release-common.sh
 	mutate manifest-unpaired-surrogate s4 '/local unicode=/ { $0 = "\tlocal unicode=\047u[0-9a-fA-F]{4}\047" } { print }' 'FAIL: s4-package-unpaired-high ('
-	mutate inherited-git-dir verdict '!/^unset GIT_DIR/ && !/^[[:space:]]+GIT_ALTERNATE_OBJECT_DIRECTORIES/' 'FAIL: verdict-git-dir-keeps-requested-repo:'
+	mutate inherited-git-dir verdict '{ sub(/compgen -e GIT_/, "compgen -e GIT_TRACE") } { print }' 'FAIL: verdict-git-dir-keeps-requested-repo:'
 	mutate target-tag-portability verdict '
 		/found_refs=.*list_tag_refs/ {
 			print "\t\tfound_refs=\"$(list_tag_refs \"$target_ref\" && { g show-ref --exists \"$target_ref\" >/dev/null 2>&1; status=$?; ((status == 0 || status == 2)); })\" ||"
@@ -1467,7 +1495,13 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 		{ print }
 	' 'FAIL: verdict-git-target-0:'
 	mutate tag-list-warning verdict '/^\t\[\[ "\$diagnostics"/ { sub(/\[\[ .* \]\] && /, "") } { print }' 'FAIL: verdict-git-target-0-warning:'
-	mutate git-trace verdict '!/^unset "\$\{!GIT_TRACE@\}"/' 'FAIL: verdict-git-trace:'
+	mutate git-trace verdict '{ sub(/compgen -e GIT_/, "compgen -e GIT_DIR") } { print }' 'FAIL: verdict-git-trace:'
+	mutate git-pathspecs git-env '{ sub(/compgen -e GIT_/, "compgen -e GIT_DIR") } { print }' 'FAIL: git-env-pathspec-step4-'
+	mutate git-trace2-config git-env '
+		/GIT_CONFIG_GLOBAL=\/dev\/null/ { next }
+		/GIT_TRACE2=0/ { sub(/GIT_TRACE2=0 GIT_TRACE2_PERF=0 GIT_TRACE2_EVENT=0 /, "") }
+		{ print }
+	' 'FAIL: git-env-trace2-home: the repo (or the CHANGELOG) changed during the run'
 	mutate tag-ancestry-status verdict '/case "\$ancestor_rc" in/ { print "\t((ancestor_rc == 0)) || ancestor_rc=1" } { print }' 'FAIL: verdict-git-ancestry-127:'
 	mutate previous-tag-type lk '/tree \| blob\) ancestor_rc=1/ { sub(/ancestor_rc=1/, "environment_failure tags-unreadable non-commit") } { print }' 'FAIL: lk-prev-tree:'
 	# lockfile-churn: the unrelated-churn warning is never raised.

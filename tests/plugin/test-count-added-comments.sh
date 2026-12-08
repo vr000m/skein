@@ -6,8 +6,8 @@
 # a merge commit, and --verbose output).
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-# shellcheck source=tests/release/lib.sh
-. "$REPO_ROOT/tests/release/lib.sh"
+# shellcheck source=tests/lib/git-env.sh
+. "$REPO_ROOT/tests/lib/git-env.sh"
 release_test_clean_git_env
 COUNTER="$REPO_ROOT/scripts/count-added-comments.sh"
 

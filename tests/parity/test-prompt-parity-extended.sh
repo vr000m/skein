@@ -648,24 +648,29 @@ test_release_documented_harness_differences_are_normalized() {
 }
 
 test_release_jq_triggers_are_required_in_both_mirrors() {
-	local tmp out mirror file
-	tmp="$(new_test_tmp_dir)"
-	make_fake_root "$tmp"
-	seed_release_pair_with_documented_divergence "$tmp"
+	local tmp out mirror file label diagnostic
 	for mirror in skein skein-codex; do
+		tmp="$(new_test_tmp_dir)"
+		make_fake_root "$tmp"
+		seed_release_pair_with_documented_divergence "$tmp"
 		file="$tmp/plugins/$mirror/skills/release/SKILL.md"
+		label="release-jq-triggers-required-on-$mirror"
 		awk -v rule="$RELEASE_JQ_SITE_RULE" '
 			index($0, rule) { $0 = substr($0, 1, index($0, rule) - 1) "Fixture invariant." }
 			{ print }
 		' "$file" >"$file.new"
 		mv "$file.new" "$file"
+		if out="$(run_script "$tmp" release 2>&1)"; then
+			_fail "$label" "$out"
+			continue
+		fi
+		diagnostic="$(grep -F 'drift: release Step 2 jq pin triggers differ from the call sites in ' <<<"$out" || :)"
+		if [[ "$diagnostic" == *"/plugins/$mirror/skills/release/SKILL.md" ]]; then
+			_pass "$label"
+		else
+			_fail "$label" "$out"
+		fi
 	done
-	if out="$(run_script "$tmp" release 2>&1)" ||
-		[[ "$out" != *"release Step 2 jq pin triggers differ from the call sites"* ]]; then
-		_fail "release-jq-triggers-required-on-both-mirrors" "$out"
-		return
-	fi
-	_pass "release-jq-triggers-required-on-both-mirrors"
 }
 
 test_release_workflow_drift_fails_parity() {

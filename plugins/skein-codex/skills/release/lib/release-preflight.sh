@@ -95,14 +95,18 @@ need_jq() {
 	jq_path="$RELEASE_JQ"
 }
 
-# Git gives inherited repository locations precedence over -C.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM
-unset "${!GIT_TRACE@}"
+# Git settings can override both repository discovery and read commands.
+while IFS= read -r git_setting; do
+	unset "$git_setting"
+done < <(compgen -e GIT_)
 unset SECTION_SRC
 
 g() {
-	GIT_NO_LAZY_FETCH=1 "$RELEASE_GIT" --no-pager --no-replace-objects --no-optional-locks -C "$repo" "$@"
+	# Trace2 ignores -c. Git 2.31 needs explicit target overrides because it
+	# predates GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM.
+	GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+		GIT_TRACE2=0 GIT_TRACE2_PERF=0 GIT_TRACE2_EVENT=0 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 \
+		"$RELEASE_GIT" --no-pager --no-replace-objects --no-optional-locks -C "$repo" "$@"
 }
 
 list_tag_refs() {
