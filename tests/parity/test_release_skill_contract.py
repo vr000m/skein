@@ -3448,6 +3448,7 @@ def test_release_jq_pin_is_conditional_on_template_presence(
         region.index("1. **Pin `jq`") : region.index("2. **Check existence")
     ]
     assert "only on the branch where item 2 has already established" in item_1
+    assert "In this step, only the template gates need `jq`" in item_1
     assert re.search(
         r"conditional\*\* member of the\s+pinned-executable set", item_1
     ) or ("conditional** member of the pinned-executable set" in item_1)
@@ -3471,6 +3472,17 @@ def test_release_jq_pin_is_conditional_on_template_presence(
     assert '`jq` is deliberately absent from that unconditional "at minimum" list' in (
         pinned
     )
+    for site, region in (
+        ("preflight", "preflight-mode"),
+        ("step4-manifest", "step4-manifest"),
+    ):
+        call = _line_with(
+            _region_between(text, region, f"{region}-end"), f"--site {site} "
+        )
+        trigger = call.split("`RELEASE_JQ` set to its pinned absolute path when ", 1)[
+            1
+        ].split(". ", 1)[0]
+        assert f"at `{site}` when {trigger}" in pinned
     # Phase 2 (grilled decision 18): RELEASE_JQ may be unset only when the
     # template is absent; the extracted script keeps that no-op byte-identical.
     untemplated = subprocess.run(
@@ -5129,6 +5141,11 @@ def test_release_preflight_prose_avoids_notes_file_and_unbraced_refspecs(
 ) -> None:
     text = skill_path.read_text()
     reference = skill_path.parent / "references/preflight.md"
+    changelog_row = _line_with(reference.read_text(), "| `changelog-section` |")
+    assert (
+        "A committed `.release-template.json` that is a symlink, directory or gitlink "
+        "yields `fail`." in changelog_row
+    )
     for body in (
         _region_between(text, "step4-manifest", "step4-manifest-end"),
         _region_between(text, "preflight-mode", "preflight-mode-end"),

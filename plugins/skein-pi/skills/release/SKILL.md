@@ -158,8 +158,9 @@ inputs are ignored. Report four checks in this order, each as
 2. `manifest-versions`: discover tracked `.claude-plugin/plugin.json`,
    `plugins/*/.claude-plugin/plugin.json`, `plugins/*/.codex-plugin/plugin.json`
    and a root `package.json` with a top-level `version`, at that commit. Every
-   plugin manifest version must equal `X.Y.Z` (no `v` prefix); malformed JSON or
-   a plugin mismatch is `fail`. A root `package.json` string version that
+   plugin manifest version must equal `X.Y.Z` (no `v` prefix); malformed JSON,
+   a plugin mismatch, or a `version` that is present but not a string (in any
+   discovered manifest, including a root `package.json`) is `fail`. A root `package.json` string version that
    differs is only `warn` (a placeholder such as `0.0.0-development` must not
    block a release), unless a plugin manifest also fails. None discovered, or a
    local `vX.Y.Z` tag already present, is `skip`.

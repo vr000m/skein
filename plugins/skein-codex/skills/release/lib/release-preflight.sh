@@ -98,10 +98,25 @@ need_jq() {
 # Git gives inherited repository locations precedence over -C.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
 	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM
+unset "${!GIT_TRACE@}"
 unset SECTION_SRC
 
 g() {
 	GIT_NO_LAZY_FETCH=1 "$RELEASE_GIT" --no-pager --no-replace-objects --no-optional-locks -C "$repo" "$@"
+}
+
+list_tag_refs() {
+	local diagnostics
+	# Git can exit 0 after omitting a broken ref. Promote any diagnostic to
+	# failure without mixing stderr into the ref names or parsing its wording.
+	# The sentinel preserves trailing blank records through command substitution.
+	{
+		diagnostics="$(
+			g for-each-ref --format='%(refname)' -- "$1" 2>&1 >&3 &&
+				printf '\001'
+		)" || return 1
+	} 3>&1
+	[[ "$diagnostics" == $'\001' ]] && printf '\001'
 }
 
 target_type="$(g cat-file -t "$head_sha" 2>/dev/null)" && [[ "$target_type" == commit ]] ||
@@ -388,22 +403,33 @@ scan_manifest() {
 
 check_manifests() {
 	local entry bytes path_display verdict package_detail='' package_warning='' problems='' count=0 rc
+	local target_ref="refs/tags/v${version}" found_refs ref found_ref='' target_oid
 	local scope='Only committed files were checked.'
 	if [[ "$site" == preflight ]]; then
-		# --verify --quiet alone returns 1 for both missing and corrupt loose refs.
-		g show-ref --exists "refs/tags/v${version}" >/dev/null 2>&1
-		rc=$?
-		case "$rc" in
-		0)
-			# --exists checks the ref without checking the object it points to.
-			g show-ref --verify --quiet "refs/tags/v${version}" >/dev/null 2>&1 ||
+		found_refs="$(list_tag_refs "$target_ref")" ||
+			environment_failure tags-unreadable 'Could not check the local target tag'
+		if [[ "$found_refs" != $'\001' ]]; then
+			# A literal for-each-ref pattern lists descendants as well as the exact ref.
+			while IFS= read -r ref; do
+				case "$ref" in
+				"$target_ref")
+					[[ -z "$found_ref" ]] || environment_failure tags-unreadable 'Could not check the local target tag'
+					found_ref="$ref"
+					;;
+				"$target_ref"/*)
+					[[ "$ref" != *[[:cntrl:]]* ]] || environment_failure tags-unreadable 'Could not check the local target tag'
+					;;
+				*) environment_failure tags-unreadable 'Could not check the local target tag' ;;
+				esac
+			done <<<"${found_refs%$'\n\001'}"
+		fi
+		if [[ -n "$found_ref" ]]; then
+			target_oid="$(g rev-parse --verify --quiet "${found_ref}^{object}" 2>/dev/null)" &&
+				[[ "$target_oid" =~ ^[0-9a-fA-F]{40}$ ]] ||
 				environment_failure tags-unreadable 'Could not check the local target tag'
 			add_row manifest-versions skip "Local tag v$version already exists. $scope"
 			return 0
-			;;
-		2) ;;
-		*) environment_failure tags-unreadable 'Could not check the local target tag' ;;
-		esac
+		fi
 	fi
 	for entry in ${manifest_entries[@]+"${manifest_entries[@]}"}; do
 		read_entry "$entry"
@@ -503,35 +529,45 @@ semver_less() {
 }
 
 check_lockfile() {
-	local tags ref tag_prefix=refs/tags/v candidate prev='' prev_sha label ancestor_rc lock_rc project_rc
+	local tags ref tag_prefix=refs/tags/v candidate prev='' prev_ref prev_type prev_sha label ancestor_rc lock_rc project_rc
 	if [[ -z "$lock_entry" || "$lock_entry" == '040000 '* ]]; then
 		add_row lockfile-churn skip 'No tracked uv.lock at the target commit'
 		return 0
 	fi
-	# Git can exit 0 while warning that it omitted a broken ref.
-	tags="$(g for-each-ref --format='%(refname)' refs/tags 2>&1)" ||
+	tags="$(list_tag_refs refs/tags)" ||
 		environment_failure tags-unreadable 'Could not list local tags'
-	while IFS= read -r ref; do
-		[[ -n "$ref" ]] || continue
-		[[ "$ref" == refs/tags/* ]] || environment_failure tags-unreadable 'Could not list local tags'
-		[[ "$ref" == "$tag_prefix"* ]] || continue
-		candidate="${ref#"$tag_prefix"}"
-		[[ "$candidate" =~ $semver ]] || continue
-		semver_less "$candidate" "$version" || continue
-		if [[ -z "$prev" ]] || semver_less "$prev" "$candidate"; then
-			prev="$candidate"
-		fi
-	done < <(printf '%s\n' "$tags")
+	if [[ "$tags" != $'\001' ]]; then
+		while IFS= read -r ref; do
+			[[ "$ref" == refs/tags/* && "$ref" != *[[:cntrl:]]* ]] ||
+				environment_failure tags-unreadable 'Could not list local tags'
+			[[ "$ref" == "$tag_prefix"* ]] || continue
+			candidate="${ref#"$tag_prefix"}"
+			[[ "$candidate" =~ $semver ]] || continue
+			semver_less "$candidate" "$version" || continue
+			if [[ -z "$prev" ]] || semver_less "$prev" "$candidate"; then
+				prev="$candidate"
+			fi
+		done <<<"${tags%$'\n\001'}"
+	fi
 	if [[ -z "$prev" ]]; then
 		add_row lockfile-churn skip 'No earlier local release tag'
 		return 0
 	fi
 	label="v$prev (local tag, unverified against origin)"
-	prev_sha="$(g rev-parse --verify "refs/tags/v${prev}^{commit}" 2>/dev/null)" &&
-		[[ "$prev_sha" =~ ^[0-9a-fA-F]{40}$ ]] ||
+	prev_ref="$tag_prefix$prev"
+	prev_type="$(g cat-file -t "${prev_ref}^{}" 2>/dev/null)" ||
 		environment_failure tags-unreadable "Could not resolve $label to a commit"
-	g merge-base --is-ancestor "$prev_sha" "$head_sha" >/dev/null 2>&1
-	ancestor_rc=$?
+	case "$prev_type" in
+	commit)
+		prev_sha="$(g rev-parse --verify "${prev_ref}^{commit}" 2>/dev/null)" &&
+			[[ "$prev_sha" =~ ^[0-9a-fA-F]{40}$ ]] ||
+			environment_failure tags-unreadable "Could not resolve $label to a commit"
+		g merge-base --is-ancestor "$prev_sha" "$head_sha" >/dev/null 2>&1
+		ancestor_rc=$?
+		;;
+	tree | blob) ancestor_rc=1 ;;
+	*) environment_failure tags-unreadable "Could not resolve $label to a commit" ;;
+	esac
 	case "$ancestor_rc" in
 	0) ;;
 	1)

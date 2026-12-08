@@ -9,7 +9,9 @@
 # (which includes their TRIM_AWK) for exclusions, COMPARE_SHAPED_RE for compare
 # lines and UTF8_HIGH for UTF-8 checks. CHANGELOG_LF and CHANGELOG_RAW supply
 # the section inputs, with optional SECTION_SRC overriding CHANGELOG_LF.
-# The caller provides its scratch directory as tmp.
+# The caller provides its scratch directory as tmp. Default section pipelines
+# inherit the caller's pipefail setting. Strict section_block and
+# section_publishable enable pipefail locally when the caller has it disabled.
 #
 # Script exit-code vocabulary: 0 ok, 1 validation failure,
 # 2 environment failure. Strict helper return codes:
@@ -120,6 +122,37 @@ release_template_gate() {
 	return 1
 }
 
+template_surrogates_safe() {
+	local verdict
+	# jq can replace a lone low surrogate before the exclusion gate sees it.
+	# Consume each escape once so an escaped backslash cannot start an escape.
+	verdict="$(awk '
+		{
+			n = length($0)
+			for (i = 1; i < n; i++) {
+				if (substr($0, i, 1) != "\\") continue
+				escape = substr($0, i + 1, 5)
+				if (escape ~ /^u[dD][89aAbB][0-9a-fA-F][0-9a-fA-F]$/) {
+					if (substr($0, i + 6, 6) !~ /^\\u[dD][c-fC-F][0-9a-fA-F][0-9a-fA-F]$/) {
+						invalid = 1
+						exit
+					}
+					i += 11
+				} else if (escape ~ /^u[dD][c-fC-F][0-9a-fA-F][0-9a-fA-F]$/) {
+					invalid = 1
+					exit
+				} else i++
+			}
+		}
+		END { print invalid + 0 }
+	' <"$1")" || return 3
+	case "$verdict" in
+	0) return 0 ;;
+	1) return 1 ;;
+	*) return 3 ;;
+	esac
+}
+
 # jq programs are single-quoted on purpose (they contain $vars for jq).
 # The excluded_sections bound is 200 characters: jq's `length` on a string
 # counts counts codepoints, not bytes (a byte bound would
@@ -139,6 +172,12 @@ release_validate_gates() {
 		[[ -d "${tmp:-}" ]] || return 4
 		# jq can repair invalid UTF-8 before the JSON gates inspect it.
 		bytes_safe "$2" strict || {
+			rc=$?
+			[[ "$rc" != 3 ]] || return 3
+			printf '%s\n' template-bytes
+			return 1
+		}
+		template_surrogates_safe "$2" || {
 			rc=$?
 			[[ "$rc" != 3 ]] || return 3
 			printf '%s\n' template-bytes
@@ -297,6 +336,13 @@ bytes_safe() {
 # section_publishable's byte test both read it, so the bytes validated are the
 # bytes published.
 section_block() {
+	if [[ "${3-}" == strict && ! -o pipefail ]]; then
+		(
+			set -o pipefail
+			section_block "$@"
+		)
+		return $?
+	fi
 	SECTION_SRC="$CHANGELOG_RAW" section "$1" "${3-}" | drop_excluded "$2" |
 		awk -v cre="$COMPARE_SHAPED_RE" '$0 !~ cre' | trim_edges
 }
@@ -318,6 +364,13 @@ section_block() {
 # Strict callers also get 3 when evaluation fails before a content verdict.
 section_publishable() {
 	local f="$tmp/section-after-excl.txt" mode="${3-}" rc
+	if [[ "$mode" == strict && ! -o pipefail ]]; then
+		(
+			set -o pipefail
+			section_publishable "$@"
+		)
+		return $?
+	fi
 	section "$1" "$mode" | drop_excluded "$2" >"$f" || { [[ "$mode" != strict ]] || return 3; }
 	has_content "$f" "$mode" || {
 		rc=$?

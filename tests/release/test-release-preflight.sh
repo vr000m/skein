@@ -427,6 +427,20 @@ overlong|\xc0\xaf
 truncated|\xe2\x82
 EOF
 	done
+	cl replacement-heading "$H"'## [1.2.3] - 2026-01-01\n\n### \xef\xbf\xbd\n\n- Keep me.\n\n'"$OLD"
+	cl paired-heading "$H"'## [1.2.3] - 2026-01-01\n\n### \xf0\x9f\x98\x80\n\n- Exclude me.\n\n'"$OLD"
+	cl literal-escape-heading "$H"'## [1.2.3] - 2026-01-01\n\n### \\uDC00\n\n- Exclude me.\n\n'"$OLD"
+	while IFS='|' read -r sample bytes heading fixture; do
+		mk "cl-tpl-surrogate-$sample" ok .release-template.json "$bytes"
+		CL="$CLD/$heading.md" t "cl-tpl-surrogate-$sample" "$R" 1 "fail ok skip deferred" '' "$fixture"
+	done <<'EOF'
+lone-low|{"excluded_sections":["### \uDC00"]}|replacement-heading|cl-tpl-invalid-bytes
+lone-high|{"excluded_sections":["### \uD800"]}|replacement-heading|cl-tpl-invalid-bytes
+high-with-non-low|{"excluded_sections":["### \uD800\u0041"]}|replacement-heading|cl-tpl-invalid-bytes
+split-keys|{"title_format":"\uD800","compare_line_label":"\uDC00"}|replacement-heading|cl-tpl-invalid-bytes
+pair|{"excluded_sections":["### \ud83d\uDE00"]}|paired-heading|cl-tpl-only-excluded
+escaped-backslash|{"excluded_sections":["### \\uDC00"]}|literal-escape-heading|cl-tpl-only-excluded
+EOF
 	mk cl-tpl-jq-empty ok .release-template.json '{'
 	t cl-tpl-invalid-jq-empty "$R" 1 "fail ok skip deferred"
 	mk cl-tpl-unknown-key ok .release-template.json '{"bogus":1}'
@@ -442,6 +456,16 @@ EOF
 	ln -s CHANGELOG.md "$R/.release-template.json"
 	release_pf_commit "$R" "template symlink" || bad "commit cl-tpl-symlink"
 	t cl-tpl-symlink "$R" 1 "fail ok skip deferred"
+	mk cl-tpl-directory ok .release-template.json/inner '{}'
+	t cl-tpl-directory "$R" 1 "fail ok skip deferred" '' cl-tpl-symlink
+	mk cl-tpl-gitlink ok
+	template_commit="$("$GIT_REAL" -C "$R" rev-parse HEAD)" || exit 2
+	"$GIT_REAL" -C "$R" update-index --add --cacheinfo "160000,$template_commit,.release-template.json" || exit 2
+	(
+		release_git_env
+		release_commit "$R" 'template gitlink' 2026-03-03T00:00:00Z
+	) || exit 2
+	t cl-tpl-gitlink "$R" 1 "fail ok skip deferred" '' cl-tpl-symlink
 	# A worktree-only template is not seen (committed bytes only).
 	mk cl-tpl-worktree-only ok
 	printf '{"excluded_sections":["### Internal"]}' >"$R/.release-template.json"
@@ -571,7 +595,7 @@ if in_group lk; then
 	# Git starts configured pagers only on a terminal. The harness captures stdout.
 	# Check the global flag separately so the marker check cannot pass just because of that.
 	pager_marker="$OUTD/pager-called"
-	for command_name in show-ref diff-tree; do
+	for command_name in for-each-ref diff-tree; do
 		"$GIT_REAL" -C "$R" config "pager.$command_name" "touch '$pager_marker'" || exit 2
 	done
 	t lk-local-pagers "$R" 0 "ok ok warn deferred" '' lk-changed-alone-warns
@@ -585,6 +609,11 @@ if in_group lk; then
 	mk lk-tag-on-head lock uv.lock $'version = 2\n'
 	release_pf_tag "$R" v1.2.3
 	t lk-target-tag-exists-still-checks-lockfile "$R" 0 "ok skip warn deferred"
+	"$GIT_REAL" -C "$R" pack-refs --all || exit 2
+	t lk-packed-target-tag "$R" 0 "ok skip warn deferred" '' lk-target-tag-exists-still-checks-lockfile
+	mk lk-descendant-tag lock
+	release_pf_tag "$R" v1.2.3/topic || exit 2
+	t lk-target-tag-descendant-only "$R" 0 "ok ok ok deferred" '' lk-unchanged
 	# A non-ancestor PREV cannot be verified: skip, never warn.
 	mk lk-non-ancestor lock uv.lock $'version = 2\n'
 	side="$(
@@ -597,6 +626,25 @@ if in_group lk; then
 		release_test_git "$GIT_REAL" -C "$R" tag -f v1.2.2 "$side" >/dev/null
 	)
 	t lk-non-ancestor-prev "$R" 0 "ok ok skip deferred"
+	while read -r sample object; do
+		mk "lk-prev-$sample" lock
+		if [[ "$sample" == annotated-tree ]]; then
+			(
+				release_git_env
+				release_test_git "$GIT_REAL" -C "$R" tag -fa v1.2.2 "$object" -m 'tree tag' >/dev/null
+			) || exit 2
+		else
+			(
+				release_git_env
+				release_test_git "$GIT_REAL" -C "$R" tag -f v1.2.2 "$object" >/dev/null
+			) || exit 2
+		fi
+		t "lk-prev-$sample" "$R" 0 "ok ok skip deferred" '' lk-non-ancestor-prev
+	done <<'EOF'
+tree HEAD^{tree}
+blob HEAD:CHANGELOG.md
+annotated-tree HEAD^{tree}
+EOF
 	# The highest SemVer tag below the target wins, by number not by text. Tags
 	# above the target, pre-releases and non-SemVer names are never PREV.
 	mk lk-highest lock
@@ -711,6 +759,28 @@ if in_group ev; then
 	# A committed template needs jq too (validation, excluded_sections).
 	mk ev-tpl bare .release-template.json '{"title_format":"bare"}'
 	E_JQ=UNSET t ev-jq-unset-with-template "$R" 2 - jq-unresolvable
+	template_only="$R"
+	# The launcher's jq triggers are independent per site.
+	while read -r pin_site input jq_pin rc rows gate fixture; do
+		case "$input" in
+		empty) input_repo="$R_BARE" ;;
+		manifest) input_repo="$R_OK" ;;
+		template) input_repo="$template_only" ;;
+		esac
+		[[ "$jq_pin" == UNSET ]] || jq_pin="$JQ_REAL"
+		[[ "$gate" != - ]] || gate=''
+		SITE="$pin_site" E_JQ="$jq_pin" t "ev-pin-$pin_site-$input-${jq_pin##*/}" "$input_repo" "$rc" "${rows//,/ }" "$gate" "$fixture"
+	done <<'EOF'
+preflight empty UNSET 0 ok,skip,skip,deferred - ev-jq-unset-no-manifest
+preflight manifest UNSET 2 ok jq-unresolvable ev-jq-unset-with-manifests
+preflight manifest pinned 0 ok,ok,skip,deferred - ok-all-pass
+preflight template UNSET 2 - jq-unresolvable ev-jq-unset-with-template
+preflight template pinned 0 ok,skip,skip,deferred - ev-jq-pinned-template-only
+step4-manifest empty UNSET 0 skip - s4-bare-skips
+step4-manifest manifest UNSET 2 - jq-unresolvable s4-jq-unset-with-manifests
+step4-manifest manifest pinned 0 ok - s4-ok
+step4-manifest template UNSET 0 skip - s4-template-case-without-jq
+EOF
 	# A manifest-bearing repo whose only manifest is a versionless package.json
 	# discovers nothing, so it too needs no jq.
 	mk ev-pkg bare package.json '{"name":"x"}'
@@ -819,7 +889,7 @@ EOF
 	cat >"$TMP/awk-fault-path/awk" <<'EOF'
 #!/bin/bash
 case "$AWK_FAULT:$*" in
-exact:*'want='* | tolerant:*'h=##'* | trim:*'l[NR]'* | filter:*'load_excl('* | content:*'f = 1'*) exit 127 ;;
+exact:*'want='* | tolerant:*'h=##'* | trim:*'l[NR]'* | filter:*'load_excl('* | content:*'f = 1'* | surrogates:*'escape = substr'*) exit 127 ;;
 raw:*'want='*changelog-raw.txt) exit 127 ;;
 partial:*'want='*) printf '%s\n' '- partial output'; exit 1 ;;
 read:*'want='*) "$REAL_AWK" '{print}' "$TMPDIR/nonexistent"; exit $? ;;
@@ -834,8 +904,28 @@ EOF
 		INJECT=(PATH="$TMP/awk-fault-path" REAL_AWK="$REAL_AWK" AWK_FAULT="$fault")
 		CL="$CL_PATH" t "verdict-changelog-$fault" "$R_OK" 2 - changelog-unreadable verdict-changelog-unreadable
 	done
+	# shellcheck disable=SC2030,SC2329
+	strict_section_without_pipefail() (
+		set +o pipefail
+		# shellcheck source=plugins/skein/skills/release/lib/release-common.sh
+		. "$LIB/release-common.sh"
+		section_exact() { return 127; }
+		CHANGELOG_RAW="$CLD/ok.md" tmp="$TMP"
+		EXCL_AWK='function load_excl(f) {} function trim(s) { return s } function is_h3(s) { return 0 }'
+		COMPARE_SHAPED_RE='^$'
+		"$1" 1.2.3 "$TMP/empty-exclusions" strict
+	)
+	for helper in section_publishable section_block; do
+		helper_rc=0
+		helper_out="$(strict_section_without_pipefail "$helper")" || helper_rc=$?
+		[[ "$helper_rc" == 3 && -z "$helper_out" ]] &&
+			pass "verdict-strict-$helper-without-pipefail" ||
+			bad "verdict-strict-$helper-without-pipefail: exit $helper_rc, want 3, stdout '$helper_out'"
+	done
 	INJECT=(PATH="$TMP/awk-fault-path" AWK_FAULT=cmp)
 	t verdict-template-byte-check-error "$good_template" 2 - template-unreadable verdict-template-unreadable-blob
+	INJECT=(PATH="$TMP/awk-fault-path" REAL_AWK="$REAL_AWK" AWK_FAULT=surrogates)
+	t verdict-template-surrogate-scan-error "$good_template" 2 - template-unreadable verdict-template-unreadable-blob
 	printf '#!/bin/sh\nprintf "%%s\\n" "%s/missing"\n' "$TMP" >"$TMP/awk-fault-path/mktemp-stub"
 	chmod +x "$TMP/awk-fault-path/mktemp-stub" || exit 2
 	# Replace the symlink in the scratch PATH, never its host executable.
@@ -865,7 +955,7 @@ exec "$REAL_RM" "$@"
 EOF
 	cat >"$EXE/git-signal" <<'EOF'
 #!/bin/sh
-if [ "$6" = show-ref ]; then
+if [ "$6" = for-each-ref ]; then
 	: >"$SIGNAL_READY"
 	read -r unblock
 fi
@@ -965,13 +1055,35 @@ EOF
 	cat >"$EXE/git-tag-fault" <<'EOF'
 #!/bin/bash
 fault() {
-	if ((GIT_STATUS >= 127)); then
+	case "${GIT_OUTPUT:-}" in
+	blank-line) printf '\n' ;;
+	unexpected) printf '%s\n' 'unexpected ref output' ;;
+	warning) printf '%s\n' 'a ref was omitted' >&2 ;;
+	*)
+		if ((GIT_STATUS >= 127)); then
 		printf '%s\n' 'partial output before Git failed'
-	fi
+		fi
+		;;
+	esac
 	exit "$GIT_STATUS"
 }
+if [[ "$6:${7-}" == show-ref:--exists ]]; then
+	exit 129
+fi
 case "$GIT_PROBE:$6:${7-}" in
-target:show-ref:--exists | list:for-each-ref:* | peel:rev-parse:--verify | ancestry:merge-base:--is-ancestor)
+target*:for-each-ref:*)
+	if [[ "${!#}" != refs/tags ]]; then
+		[[ "$GIT_PROBE" != target-verify ]] || { printf '%s\n' refs/tags/v1.2.3; exit 0; }
+		fault
+	fi
+	;;
+target-verify:rev-parse:--verify | type:cat-file:-t | peel:rev-parse:--verify)
+	[[ "${!#}" != refs/tags/* ]] || fault
+	;;
+list:for-each-ref:*)
+	[[ "${!#}" != refs/tags ]] || fault
+	;;
+ancestry:merge-base:--is-ancestor)
 	fault
 	;;
 lock:diff-tree:*)
@@ -986,20 +1098,31 @@ EOF
 	chmod +x "$EXE/git-tag-fault" || exit 2
 	mk verdict-tags lock
 	tag_repo="$R"
-	while read -r probe status rc rows gate fixture; do
-		INJECT=(REAL_GIT="$GIT_REAL" GIT_PROBE="$probe" GIT_STATUS="$status")
+	while read -r probe status rc rows gate fixture output; do
+		INJECT=(REAL_GIT="$GIT_REAL" GIT_PROBE="$probe" GIT_STATUS="$status" GIT_OUTPUT="$output")
 		[[ "$gate" != - ]] || gate=''
-		E_GIT="$EXE/git-tag-fault" t "verdict-git-$probe-$status" "$tag_repo" "$rc" "${rows//,/ }" "$gate" "$fixture"
+		E_GIT="$EXE/git-tag-fault" t "verdict-git-$probe-$status${output:+-$output}" "$tag_repo" "$rc" "${rows//,/ }" "$gate" "$fixture"
 	done <<'EOF'
-target 0 2 ok tags-unreadable verdict-target-tag-unreadable
+target 0 0 ok,ok,ok,deferred - lk-unchanged
+target 0 2 ok tags-unreadable verdict-target-tag-unreadable blank-line
+target 0 2 ok tags-unreadable verdict-target-tag-unreadable unexpected
+target 0 2 ok tags-unreadable verdict-target-tag-unreadable warning
 target 1 2 ok tags-unreadable verdict-target-tag-unreadable
-target 2 0 ok,ok,ok,deferred - lk-unchanged
+target 2 2 ok tags-unreadable verdict-target-tag-unreadable
 target 127 2 ok tags-unreadable verdict-target-tag-unreadable
 target 128 2 ok tags-unreadable verdict-target-tag-unreadable
+target-verify 0 2 ok tags-unreadable verdict-target-tag-unreadable
+target-verify 1 2 ok tags-unreadable verdict-target-tag-unreadable
+target-verify 127 2 ok tags-unreadable verdict-target-tag-unreadable
 list 0 0 ok,ok,skip,deferred - lk-no-prev-tag
+list 0 2 ok,ok tags-unreadable verdict-tag-list-unreadable blank-line
+list 0 2 ok,ok tags-unreadable verdict-tag-list-unreadable unexpected
+list 0 2 ok,ok tags-unreadable verdict-tag-list-unreadable warning
 list 1 2 ok,ok tags-unreadable verdict-tag-list-unreadable
 list 127 2 ok,ok tags-unreadable verdict-tag-list-unreadable
 list 128 2 ok,ok tags-unreadable verdict-tag-list-unreadable
+type 0 2 ok,ok tags-unreadable verdict-prev-tag-unreadable
+type 127 2 ok,ok tags-unreadable verdict-prev-tag-unreadable
 peel 0 2 ok,ok tags-unreadable verdict-prev-tag-unreadable
 peel 1 2 ok,ok tags-unreadable verdict-prev-tag-unreadable
 peel 127 2 ok,ok tags-unreadable verdict-prev-tag-unreadable
@@ -1011,6 +1134,10 @@ ancestry 128 2 ok,ok tags-unreadable verdict-tag-ancestry-unreadable
 lock 128 2 ok,ok lockfile-unreadable verdict-lockfile-unreadable
 project 128 2 ok,ok lockfile-unreadable verdict-lockfile-unreadable
 EOF
+	trace_file="$OUTD/git-trace.log"
+	INJECT=(GIT_TRACE=1 GIT_TRACE2=1 GIT_TRACE2_EVENT=1 GIT_TRACE_PERFORMANCE=1 GIT_TRACE_SETUP=1 GIT_TRACE2_PERF="$trace_file")
+	t verdict-git-trace "$tag_repo" 0 "ok ok ok deferred" '' lk-unchanged
+	[[ ! -e "$trace_file" ]] || bad 'verdict-git-trace: Git wrote inherited trace output'
 	mk verdict-corrupt-target ok
 	mkdir -p "$R/.git/refs/tags"
 	printf 'invalid loose ref\n' >"$R/.git/refs/tags/v1.2.3"
@@ -1019,6 +1146,8 @@ EOF
 	t verdict-dangling-target-tag "$R" 2 ok tags-unreadable verdict-target-tag-unreadable
 	printf 'invalid loose ref\n' >"$tag_repo/.git/refs/tags/v1.2.2"
 	t verdict-corrupt-earlier-tag "$tag_repo" 2 "ok ok" tags-unreadable verdict-tag-list-unreadable
+	printf '%040d\n' 1 >"$tag_repo/.git/refs/tags/v1.2.2"
+	t verdict-dangling-earlier-tag "$tag_repo" 2 "ok ok" tags-unreadable verdict-prev-tag-unreadable
 
 	cat >"$EXE/git-scratch-lost" <<'EOF'
 #!/bin/bash
@@ -1291,6 +1420,7 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	# changelog-section: a missing or empty section stops being a failure.
 	mutate changelog cl '{ sub(/1\) add_row changelog-section fail/, "1) add_row changelog-section ok") } { print }' 'FAIL: cl-'
 	mutate template-bytes cl '/bytes_safe "\$2" strict \|\| \{/ { skip=1 } skip && /^\t\t\}/ { skip=0; next } !skip' 'FAIL: cl-tpl-bytes-' release-common.sh
+	mutate template-surrogates cl '/template_surrogates_safe "\$2" \|\| \{/ { skip=1 } skip && /^\t\t\}/ { skip=0; next } !skip' 'FAIL: cl-tpl-surrogate-lone-low:' release-common.sh
 	mutate scratch-path verdict '/\[\[ "\$scratch_path" == .*release-preflight\.\*/ { sub(/\[\[ .* \]\]/, ":") } { print }' 'FAIL: verdict-scratch-not-created:'
 	mutate cleanup-result verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*/, " || :") } { print }' 'FAIL: verdict-cleanup-rm-1:'
 	mutate cleanup-postcondition verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*/, "") } { print }' 'FAIL: verdict-cleanup-rm-0:'
@@ -1326,11 +1456,20 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate strict-template-scratch-mapping verdict '!/4\) environment_failure scratch-unavailable/' 'FAIL: verdict-strict-template-scratch-lost:'
 	mutate manifest-blob-failure verdict '!/environment_failure manifest-unreadable/' 'FAIL: verdict-manifest-unreadable-blob:'
 	mutate changelog-extractor-failure verdict '/out="\$\(section_exact/ { sub(/ \|\| .*/, "") } { print }' 'FAIL: verdict-changelog-exact:' release-common.sh
+	mutate strict-section-pipefail verdict '/&& ! -o pipefail/ { sub(/\[\[ .* \]\]/, "false") } { print }' 'FAIL: verdict-strict-section_publishable-without-pipefail:' release-common.sh
 	mutate manifest-unpaired-surrogate s4 '/local unicode=/ { $0 = "\tlocal unicode=\047u[0-9a-fA-F]{4}\047" } { print }' 'FAIL: s4-package-unpaired-high ('
 	mutate inherited-git-dir verdict '!/^unset GIT_DIR/ && !/^[[:space:]]+GIT_ALTERNATE_OBJECT_DIRECTORIES/' 'FAIL: verdict-git-dir-keeps-requested-repo:'
-	mutate target-tag-status verdict '/^[[:space:]]+2\) ;;/ { sub(/2\)/, "1 | 2)") } { print }' 'FAIL: verdict-git-target-1:'
-	mutate tag-list-warning verdict '!/== refs\/tags\/\* \]\] \|\| environment_failure/' 'FAIL: verdict-corrupt-earlier-tag:'
+	mutate target-tag-portability verdict '
+		/found_refs=.*list_tag_refs/ {
+			print "\t\tfound_refs=\"$(list_tag_refs \"$target_ref\" && { g show-ref --exists \"$target_ref\" >/dev/null 2>&1; status=$?; ((status == 0 || status == 2)); })\" ||"
+			next
+		}
+		{ print }
+	' 'FAIL: verdict-git-target-0:'
+	mutate tag-list-warning verdict '/^\t\[\[ "\$diagnostics"/ { sub(/\[\[ .* \]\] && /, "") } { print }' 'FAIL: verdict-git-target-0-warning:'
+	mutate git-trace verdict '!/^unset "\$\{!GIT_TRACE@\}"/' 'FAIL: verdict-git-trace:'
 	mutate tag-ancestry-status verdict '/case "\$ancestor_rc" in/ { print "\t((ancestor_rc == 0)) || ancestor_rc=1" } { print }' 'FAIL: verdict-git-ancestry-127:'
+	mutate previous-tag-type lk '/tree \| blob\) ancestor_rc=1/ { sub(/ancestor_rc=1/, "environment_failure tags-unreadable non-commit") } { print }' 'FAIL: lk-prev-tree:'
 	# lockfile-churn: the unrelated-churn warning is never raised.
 	mutate lockfile lk '{ sub(/\(\(lock_rc == 1 && project_rc == 0\)\)/, "((lock_rc == 9))") } { print }' 'FAIL: lk-'
 	mutate pager lk '{ sub(/ --no-pager /, " ") } { print }' 'FAIL: lk-local-pagers: Git wrapper must pass --no-pager'

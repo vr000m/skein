@@ -303,6 +303,11 @@ RELEASE_CODEX_AI_SIGNS_PATH='"$SKILL_DIR"/../content-review/references/ai-writin
 # lands in Phase 3.5 (RELEASE_LAGGING_MIRROR_OK plane release-skill-md).
 # BEGIN release-call-lines (sourced by tests/parity/test-prompt-parity-extended.sh)
 RELEASE_CALL_SITES=(step1b-precondition step1b-validate step3-recovery step3-editorial step5-reverify step6-reverify a2-classify resync-summary resync-gate body-check preflight step4-manifest)
+# shellcheck disable=SC2016
+RELEASE_PREFLIGHT_JQ_TRIGGER='manifest discovery requires jq or the target commit holds `.release-template.json`'
+RELEASE_STEP4_JQ_TRIGGER='the discovered manifest inputs require jq'
+# shellcheck disable=SC2016
+RELEASE_JQ_SITE_RULE='Pin `jq` at `preflight` when '"$RELEASE_PREFLIGHT_JQ_TRIGGER"', and at `step4-manifest` when '"$RELEASE_STEP4_JQ_TRIGGER"'.'
 
 release_call_script() {
 	case "$1" in
@@ -373,12 +378,12 @@ release_call_line() {
 		tail=" \`--body-file\` holds the exact composed body; \`--prev\` is Step 2's PREV tag, omitted when there is none; \`--head-sha\` is the same already-resolved \`TEMPLATE_HEAD_COMMIT\`, never a fresh resolution."
 		;;
 	preflight)
-		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when manifest discovery requires jq or the target commit holds `.release-template.json`'
+		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when '"$RELEASE_PREFLIGHT_JQ_TRIGGER"
 		args='--repo <source top-level> --head-sha <PREFLIGHT_HEAD_COMMIT> --version X.Y.Z --changelog <file> [--section-out <file>]'
 		tail=" \`--head-sha\` is mandatory: the script never self-resolves \`HEAD\`, so pass the HEAD commit this mode resolved once. \`--section-out\` takes a new \`mktemp\` path outside the repository; the script writes the filtered notes-size bytes there and nothing else."
 		;;
 	step4-manifest)
-		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when the discovered manifest inputs require jq'
+		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when '"$RELEASE_STEP4_JQ_TRIGGER"
 		args='--repo <source top-level> --head-sha <confirmed target SHA> --version X.Y.Z'
 		tail=" \`--head-sha\` is the confirmed target SHA from Step 4's live-tip check, never a fresh resolution."
 		;;
@@ -604,6 +609,19 @@ if [[ "$release_is_managed" -eq 1 ]]; then
 			PARITY_DIFF=1
 			release_divergence_contract_valid=0
 		fi
+		for release_workflow in "$release_claude" "$release_codex"; do
+			if ! awk -v rule="$RELEASE_JQ_SITE_RULE" '
+				index($0, "**Pinned-executable and source-repository invariant:**") && index($0, rule) { count++ }
+				END { exit (count != 1) }
+			' "$release_workflow"; then
+				if [[ "$release_workflow" == "$release_codex" ]] && release_plane_acknowledged release-skill-md; then
+					echo "expected lagging-mirror drift: release-skill-md Codex Step 2 jq pin triggers (RELEASE_LAGGING_MIRROR_OK)" >&2
+				else
+					echo "drift: release Step 2 jq pin triggers differ from the call sites in $release_workflow"
+					PARITY_DIFF=1
+				fi
+			fi
+		done
 		if [[ "$claude_disable_model_frontmatter_count" -ne 1 ]]; then
 			echo "drift: release Claude frontmatter disable-model-invocation line count is $claude_disable_model_frontmatter_count (expected exactly 1)"
 			PARITY_DIFF=1
