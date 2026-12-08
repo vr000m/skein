@@ -13,19 +13,31 @@ script=release-preflight
 site='' repo='' head_sha='' version='' changelog='' section_out=''
 case_name=untemplated rows='' failed_gate='' jq_path=''
 repo_root='' repo_git_dir='' repo_common_dir=''
-tmp=''
+tmp='' cleanup_failed=''
 
 cleanup_section() {
 	local scratch="$tmp"
 	[[ -n "$scratch" ]] || return 0
-	tmp=''
 	trap - EXIT
-	rm -rf -- "$scratch" && [[ ! -e "$scratch" && ! -L "$scratch" ]]
+	if rm -rf -- "$scratch" && [[ ! -e "$scratch" && ! -L "$scratch" ]]; then
+		tmp=''
+		return 0
+	fi
+	cleanup_failed=1
+	return 1
+}
+
+interrupt_cleanup() {
+	# The foreground rm may have received the same signal. Retry with the
+	# retained path and suppress re-entry until this final attempt exits.
+	trap '' HUP INT TERM
+	cleanup_section
+	exit "$1"
 }
 
 abort() {
 	local code="$1" decision="$2" gate="$3" detail="$4" report_rows=null
-	if ! cleanup_section; then
+	if [[ -z "$cleanup_failed" ]] && ! cleanup_section; then
 		printf '%s.sh: %s\n' "$script" "$detail" >&2
 		code=2 decision=environment-failure gate=scratch-unavailable detail='Could not remove the section scratch directory'
 	fi
@@ -102,10 +114,9 @@ done < <(compgen -e GIT_)
 unset SECTION_SRC
 
 g() {
-	# Trace2 ignores -c. Git 2.31 needs explicit target overrides because it
-	# predates GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM.
-	GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-		GIT_TRACE2=0 GIT_TRACE2_PERF=0 GIT_TRACE2_EVENT=0 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 \
+	# Keep protected safe.directory settings. Git 2.31's tr2_sysenv.c gives
+	# nonempty environment values precedence over config; Trace2 ignores -c.
+	GIT_TRACE2=0 GIT_TRACE2_PERF=0 GIT_TRACE2_EVENT=0 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 \
 		"$RELEASE_GIT" --no-pager --no-replace-objects --no-optional-locks -C "$repo" "$@"
 }
 
@@ -123,7 +134,20 @@ list_tag_refs() {
 	[[ "$diagnostics" == $'\001' ]] && printf '\001'
 }
 
-target_type="$(g cat-file -t "$head_sha" 2>/dev/null)" && [[ "$target_type" == commit ]] ||
+read_target_type() {
+	local diagnostics
+	{
+		diagnostics="$(g cat-file -t "$head_sha" 2>&1 >&3)"
+	} 3>&1 && return 0
+	case $'\n'"$diagnostics" in
+	*$'\n''fatal: detected dubious ownership in repository '* | *$'\n''fatal: unsafe repository ('*)
+		printf '%s.sh: Git rejected repository ownership. Check safe.directory.\n' "$script" >&2
+		;;
+	esac
+	return 1
+}
+
+target_type="$(read_target_type)" && [[ "$target_type" == commit ]] ||
 	environment_failure target-unreadable 'Could not read the target commit'
 
 plugin_path='^plugins/[^/]+/\.(claude|codex)-plugin/plugin\.json$'
@@ -227,9 +251,9 @@ prepare_section() {
 	# Bash can deliver a pending trap as soon as the command substitution returns.
 	# Assign the cleanup path only after the substitution has verified it.
 	trap cleanup_section EXIT
-	trap 'cleanup_section; exit 129' HUP
-	trap 'cleanup_section; exit 130' INT
-	trap 'cleanup_section; exit 143' TERM
+	trap 'interrupt_cleanup 129' HUP
+	trap 'interrupt_cleanup 130' INT
+	trap 'interrupt_cleanup 143' TERM
 	tmp="$(
 		scratch_path="$(mktemp -d "$scratch_parent/release-preflight.XXXXXX")" &&
 			[[ "$scratch_path" == "$scratch_parent"/release-preflight.* && -d "$scratch_path" ]] &&

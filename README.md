@@ -92,7 +92,7 @@ skein follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html); change
 
 Tagged releases are published on the [GitHub releases page](https://github.com/vr000m/skein/releases) — see the release badge at the top of this file for the current tag. Pin an install to a specific tag with `--ref vX.Y.Z` instead of `--ref main` if you want a stable version rather than tracking `main`.
 
-Before the release-bearing PR merges, `/release preflight X.Y.Z` reports on the changelog section, plugin manifest versions and lockfile churn, and gives an advisory estimate of the notes size; it never writes repository files, and a new tag is stopped in Step 4 while the plugin manifests are not bumped.
+Before the release-bearing PR merges, `/release preflight X.Y.Z` reports on the changelog section, plugin manifest versions and lockfile churn, and gives an advisory estimate of the notes size; it never writes repository files, and a new tag at the live tip is stopped in Step 4 while the plugin manifests are not bumped.
 
 After merging a release-bearing PR and updating local `main`, use `skein:release` (`/release X.Y.Z` on Claude) to create or re-sync the tag and GitHub release. The skill previews the exact target, title, and body for confirmation before mutating remote state; do not hand-compose the old `git tag` + `gh release create` sequence.
 

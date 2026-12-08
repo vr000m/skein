@@ -18,7 +18,7 @@ FIX="$HERE/fixtures"
 GOLDEN="$HERE/golden"
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
-release_test_clean_git_env
+test_clean_git_env
 
 fail=0
 bad() {

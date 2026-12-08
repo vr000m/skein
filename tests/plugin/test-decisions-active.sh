@@ -6,7 +6,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # shellcheck source=tests/lib/git-env.sh
 . "$REPO_ROOT/tests/lib/git-env.sh"
-release_test_clean_git_env
+test_clean_git_env
 SEL="$REPO_ROOT/scripts/decisions-active.sh"
 CHECK="$REPO_ROOT/scripts/check-decisions.sh"
 
@@ -493,7 +493,7 @@ scratch_repo() {
 	local root="$1"
 	rm -rf "$root"
 	mkdir -p "$root"
-	release_test_git git -C "$root" init -q
+	test_git git -C "$root" init -q
 	record "$root" 20260101-scratch.md active 'src/*'
 }
 
@@ -549,7 +549,7 @@ done
 root="$tmp/r6-mktemp"
 scratch_repo "$root"
 git -C "$root" add -- docs/decisions/20260101-scratch.md docs/dev_plans/plan.md
-release_test_git git -C "$root" -c user.name=t -c user.email=t@t commit --no-verify -qm init
+test_git git -C "$root" -c user.name=t -c user.email=t@t commit --no-verify -qm init
 mkdir -p "$tmp/failing-mktemp"
 printf '#!/bin/sh\necho "mktemp: failed to create file via template /dev/null/tmp.$$: Not a directory" >&2\nexit 1\n' >"$tmp/failing-mktemp/mktemp"
 chmod +x "$tmp/failing-mktemp/mktemp"
@@ -1604,9 +1604,9 @@ else
 	root="$tmp/mb-range"
 	rm -rf "$root"
 	mkdir -p "$root"
-	release_test_git git -C "$root" init -q
+	test_git git -C "$root" init -q
 	record "$root" 20260101-store.md active 'src/cache/store.py'
-	gitm() { release_test_git git -C "$root" -c user.name=Skein -c user.email=skein@example.invalid "$@"; }
+	gitm() { test_git git -C "$root" -c user.name=Skein -c user.email=skein@example.invalid "$@"; }
 	gitm add -- docs
 	gitm commit --no-verify -qm base
 	# The file system may refuse an invalid UTF-8 name, so the commit is built

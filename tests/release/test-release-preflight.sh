@@ -7,7 +7,7 @@
 # the tools the reused section helpers launch: awk, cmp, tr, mktemp and rm, plus
 # a `gh` deny-shim that records any call; Decision 9) and pinned RELEASE_GIT /
 # RELEASE_JQ. Around each run the harness snapshots `git status --porcelain`,
-# HEAD, `git for-each-ref` and a hash of every file in the repo (.git
+# HEAD, `git for-each-ref` and a digest of files and directories in the repo (.git
 # included), then asserts they are unchanged, that the shim saw no `gh` call and
 # that the script left no scratch directory behind.
 #
@@ -44,7 +44,7 @@ case "$PF_GROUP" in
 esac
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
-release_test_clean_git_env
+test_clean_git_env
 
 fail=0 case_bad=0
 pass() { echo "PASS: $1"; }
@@ -90,10 +90,11 @@ chmod +x "$EXE/jq127"
 
 # --- harness -----------------------------------------------------------------
 if command -v sha256sum >/dev/null 2>&1; then SHA256=(sha256sum); else SHA256=(shasum -a 256); fi
+if stat -c '%a' . >/dev/null 2>&1; then DIR_STAT=(-c 'D %a %n'); else DIR_STAT=(-f 'D %Op %N'); fi
 sum256() { "${SHA256[@]}" | awk '{print $1}'; }
 
-# snapshot <repo> [extra-file...] : one digest over status, HEAD, refs and every
-# file under the repo (.git included), plus any extra input files.
+# snapshot <repo> [extra-file...] includes Git state, file contents, symlink
+# targets and directory modes under the repo (.git included).
 snapshot() {
 	local r="$1" f
 	shift
@@ -104,6 +105,7 @@ snapshot() {
 		(cd "$r" 2>/dev/null && {
 			find . -type f -exec "${SHA256[@]}" {} + | LC_ALL=C sort -k2
 			find . -type l | LC_ALL=C sort | while IFS= read -r f; do printf 'L %s %s\n' "$f" "$(readlink "$f")"; done
+			find . -type d -exec stat "${DIR_STAT[@]}" {} + | LC_ALL=C sort
 		})
 		for f in "$@"; do
 			[[ -f "$f" ]] && "${SHA256[@]}" "$f"
@@ -623,7 +625,7 @@ if in_group lk; then
 	)"
 	(
 		release_git_env
-		release_test_git "$GIT_REAL" -C "$R" tag -f v1.2.2 "$side" >/dev/null
+		test_git "$GIT_REAL" -C "$R" tag -f v1.2.2 "$side" >/dev/null
 	)
 	t lk-non-ancestor-prev "$R" 0 "ok ok skip deferred"
 	while read -r sample object; do
@@ -631,12 +633,12 @@ if in_group lk; then
 		if [[ "$sample" == annotated-tree ]]; then
 			(
 				release_git_env
-				release_test_git "$GIT_REAL" -C "$R" tag -fa v1.2.2 "$object" -m 'tree tag' >/dev/null
+				test_git "$GIT_REAL" -C "$R" tag -fa v1.2.2 "$object" -m 'tree tag' >/dev/null
 			) || exit 2
 		else
 			(
 				release_git_env
-				release_test_git "$GIT_REAL" -C "$R" tag -f v1.2.2 "$object" >/dev/null
+				test_git "$GIT_REAL" -C "$R" tag -f v1.2.2 "$object" >/dev/null
 			) || exit 2
 		fi
 		t "lk-prev-$sample" "$R" 0 "ok ok skip deferred" '' lk-non-ancestor-prev
@@ -675,7 +677,7 @@ EOF
 	(
 		release_git_env
 		"$GIT_REAL" -C "$R" tag -d v1.2.2 >/dev/null
-		release_test_git "$GIT_REAL" -C "$R" tag -a -m annotated v1.2.2 "$("$GIT_REAL" -C "$R" rev-list --max-parents=0 HEAD)"
+		test_git "$GIT_REAL" -C "$R" tag -a -m annotated v1.2.2 "$("$GIT_REAL" -C "$R" rev-list --max-parents=0 HEAD)"
 	)
 	t lk-annotated-prev "$R" 0 "ok ok warn deferred"
 fi
@@ -950,12 +952,20 @@ EOF
 	ln -s "$MINBIN"/{awk,cmp,tr,gh} "$TMP/signal-path/" || exit 2
 	cat >"$TMP/signal-path/rm" <<'EOF'
 #!/bin/sh
+if [ "$SIGNAL_STAGE" = removal ] && [ ! -e "$CLEANUP_LOG" ]; then
+	trap 'printf "%s\n" interrupted >>"$CLEANUP_LOG"; exit 143' TERM
+	printf '%s\n' cleanup >>"$CLEANUP_LOG"
+	"$REAL_SLEEP" 30 &
+	: >"$SIGNAL_READY"
+	wait "$!"
+	exit 97
+fi
 printf '%s\n' cleanup >>"$CLEANUP_LOG"
 exec "$REAL_RM" "$@"
 EOF
 	cat >"$EXE/git-signal" <<'EOF'
 #!/bin/sh
-if [ "$6" = for-each-ref ]; then
+if [ "$SIGNAL_STAGE" = tag ] && [ "$6" = for-each-ref ]; then
 	: >"$SIGNAL_READY"
 	read -r unblock
 fi
@@ -980,7 +990,7 @@ EOF
 		signal_before="$(snapshot "$R_OK")"
 		if python3 - "$signal_name" "$signal_stage" "$signal_tmp" "$LIB/release-preflight.sh" "$R_OK" \
 			"$("$GIT_REAL" -C "$R_OK" rev-parse HEAD)" "$TMP/signal-path" "$EXE/git-signal" \
-			"$GIT_REAL" "$JQ_REAL" "$MINBIN/rm" "$MINBIN/mktemp" <<'EOF'
+			"$GIT_REAL" "$JQ_REAL" "$MINBIN/rm" "$MINBIN/mktemp" "$(command -v sleep)" <<'EOF'
 import os
 from pathlib import Path
 import signal
@@ -988,7 +998,7 @@ import subprocess
 import sys
 import time
 
-name, stage, tmp, script, repo, sha, path, git_shim, git, jq, rm, mktemp = sys.argv[1:]
+name, stage, tmp, script, repo, sha, path, git_shim, git, jq, rm, mktemp, sleep = sys.argv[1:]
 control = Path(tmp)
 scratch = control / "scratch"
 scratch.mkdir()
@@ -996,7 +1006,7 @@ ready = control / "ready"
 cleanup = control / "cleanup"
 sig = getattr(signal, name)
 env = dict(
-    PATH=path, TMPDIR=str(scratch), REAL_GIT=git, REAL_RM=rm, REAL_MKTEMP=mktemp,
+    PATH=path, TMPDIR=str(scratch), REAL_GIT=git, REAL_RM=rm, REAL_MKTEMP=mktemp, REAL_SLEEP=sleep,
     RELEASE_GIT=git_shim, RELEASE_JQ=jq, SIGNAL_READY=str(ready),
     SIGNAL_STAGE=stage, CLEANUP_LOG=str(cleanup), GIT_CONFIG_GLOBAL=os.devnull,
     GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1",
@@ -1005,22 +1015,29 @@ with subprocess.Popen(
     [script, "--site", "preflight", "--repo", repo, "--head-sha", sha,
      "--version", "1.2.3", "--changelog", f"{repo}/CHANGELOG.md"],
     env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    start_new_session=True,
 ) as child:
     try:
         deadline = time.monotonic() + 10
         while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
             time.sleep(0.01)
         assert ready.exists() and any(scratch.iterdir()), "shim did not block with scratch allocated"
-        child.send_signal(sig)
-        # Bash defers traps until the foreground command finishes.
+        if stage == "removal":
+            os.killpg(child.pid, sig)
+            child.wait(timeout=10)
+            expected_cleanup = "cleanup\ninterrupted\ncleanup\n"
+        else:
+            child.send_signal(sig)
+            # Closing stdin releases the shim so Bash can run its pending trap.
+            expected_cleanup = "cleanup\n"
         stdout, stderr = child.communicate(timeout=10)
         assert stdout == b"", stdout
         assert not list(scratch.iterdir()), "scratch leaked after the signal"
-        assert cleanup.read_text() == "cleanup\n", "cleanup did not run exactly once"
+        assert cleanup.read_text() == expected_cleanup, cleanup.read_text()
         assert child.returncode == 128 + sig, (child.returncode, stderr)
     finally:
         if child.poll() is None:
-            child.kill()
+            os.killpg(child.pid, signal.SIGKILL)
 EOF
 		then
 			[[ "$(snapshot "$R_OK")" == "$signal_before" && ! -s "$GH_LOG" ]] &&
@@ -1030,6 +1047,7 @@ EOF
 		fi
 	done <<'EOF'
 SIGTERM allocation
+SIGTERM removal
 SIGTERM tag
 SIGINT tag
 SIGHUP tag
@@ -1048,6 +1066,16 @@ EOF
 		chmod +x "$EXE/git$git_status"
 		SITE=step4-manifest E_GIT="$EXE/git$git_status" t "verdict-target-git-$git_status" "$R_OK" 2 - target-unreadable verdict-target-unreadable
 	done
+	cat >"$EXE/git-target-diagnostic" <<'EOF'
+#!/bin/sh
+if [ "$6:$7" = cat-file:-t ]; then
+	printf '%s\n' 'fatal: detected dubious ownership in repository fake-path' >&2
+fi
+exec "$REAL_GIT" "$@"
+EOF
+	chmod +x "$EXE/git-target-diagnostic" || exit 2
+	INJECT=(REAL_GIT="$GIT_REAL")
+	SITE=step4-manifest E_GIT="$EXE/git-target-diagnostic" t verdict-target-stderr-is-diagnostic-only "$R_OK" 0 ok '' s4-ok
 	printf '#!/bin/sh\nif [ "$6" = ls-tree ]; then exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-tree-error"
 	chmod +x "$EXE/git-tree-error"
 	SITE=step4-manifest E_GIT="$EXE/git-tree-error" t verdict-target-tree-error "$R_OK" 2 - target-unreadable verdict-target-unreadable
@@ -1159,8 +1187,9 @@ EOF
 	chmod +x "$EXE/git-scratch-lost" || exit 2
 	INJECT=(REAL_GIT="$GIT_REAL")
 	E_GIT="$EXE/git-scratch-lost" t verdict-strict-template-scratch-lost "$good_template" 2 - scratch-unavailable
-	# Git isolation preserves both jq gate contracts: matching status and verdict,
-	# with blob read failures taking precedence even after partial output.
+	# At both sites, readable blobs and matching jq status/output pairs yield
+	# content verdicts. Empty or inconsistent output, tool errors and unreadable
+	# blobs exit 2. An unreadable blob takes precedence over partial output.
 	while read -r outcome manifest_rc manifest_rows template_rc template_rows template_fixture jq_exe git_exe; do
 		manifest_repo="$R_OK" template_repo="$good_template"
 		if [[ "$jq_exe" == - ]]; then jq_exe="$JQ_REAL"; else jq_exe="$EXE/$jq_exe"; fi
@@ -1231,6 +1260,7 @@ EOF
 			pass "verdict-strict-template-scratch-$scratch" ||
 			bad "verdict-strict-template-scratch-$scratch: exit $helper_rc, want $helper_expected, stdout '$helper_out'"
 	done
+
 fi
 
 # --- git-env: ambient Git settings cannot change the verdict or write -------
@@ -1254,8 +1284,49 @@ if in_group git-env; then
 	SITE=step4-manifest t git-env-trace2-global-override "$R" 0 ok '' s4-ok
 	INJECT=(GIT_CONFIG_SYSTEM="$trace_home/.gitconfig" GIT_CONFIG_NOSYSTEM=0)
 	SITE=step4-manifest t git-env-trace2-system-override "$R" 0 ok '' s4-ok
+	cat >"$EXE/git-ownership" <<'EOF'
+#!/bin/sh
+# Simulate a foreign owner and the system config location without touching either on the host.
+GIT_TEST_ASSUME_DIFFERENT_OWNER="${ASSUME_OTHER_OWNER:-0}" GIT_CONFIG_SYSTEM="${GIT_CONFIG_SYSTEM:-$SYSTEM_CONFIG}" exec "$REAL_GIT" "$@"
+EOF
+	chmod +x "$EXE/git-ownership" || exit 2
+	INJECT=(SYSTEM_CONFIG="$trace_home/.gitconfig" REAL_GIT="$GIT_REAL")
+	E_GIT="$EXE/git-ownership" t git-env-trace2-system "$R" 0 'ok ok ok deferred' '' lk-unchanged
+
 	for trace_target in normal perf event; do
 		[[ ! -e "$R/trace-$trace_target" ]] || bad "git-env-trace2: Git created the $trace_target trace file"
+	done
+	mkdir "$TMP/global-owner-home" || exit 2
+	"$GIT_REAL" config --file "$TMP/global-owner-home/.gitconfig" --add safe.directory "$R" || exit 2
+	"$GIT_REAL" config --file "$TMP/owner-system-config" --add safe.directory "$R" || exit 2
+	for owner_scope in global system none inherited; do
+		owner_config=/dev/null owner_home="$TMP/home"
+		owner_rc=0 preflight_rows='ok ok ok deferred' step4_rows=ok owner_gate=''
+		preflight_fixture=lk-unchanged step4_fixture=s4-ok
+		case "$owner_scope" in
+		global) owner_home="$TMP/global-owner-home" ;;
+		system) owner_config="$TMP/owner-system-config" ;;
+		none | inherited)
+			owner_rc=2 preflight_rows=- step4_rows=- owner_gate=target-unreadable
+			preflight_fixture=git-env-owner-untrusted step4_fixture=verdict-target-unreadable
+			;;
+		esac
+		for owner_site in preflight step4-manifest; do
+			INJECT=(HOME="$owner_home" SYSTEM_CONFIG="$owner_config" REAL_GIT="$GIT_REAL" ASSUME_OTHER_OWNER=1)
+			if [[ "$owner_scope" == inherited ]]; then
+				INJECT+=(GIT_CONFIG_GLOBAL="$TMP/global-owner-home/.gitconfig" GIT_CONFIG_SYSTEM="$TMP/owner-system-config"
+					GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$R")
+			fi
+			owner_rows="$preflight_rows" owner_fixture="$preflight_fixture"
+			if [[ "$owner_site" == step4-manifest ]]; then
+				owner_rows="$step4_rows" owner_fixture="$step4_fixture"
+			fi
+			owner_case="git-env-owner-$owner_scope-$owner_site"
+			SITE="$owner_site" E_GIT="$EXE/git-ownership" t "$owner_case" "$R" "$owner_rc" "$owner_rows" "$owner_gate" "$owner_fixture"
+			if [[ "$owner_rc" == 2 && "$ERR" != *ownership*safe.directory* ]]; then
+				bad "$owner_case: missing ownership/safe.directory diagnostic (stderr: $ERR)"
+			fi
+		done
 	done
 fi
 
@@ -1450,10 +1521,11 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate template-bytes cl '/bytes_safe "\$2" strict \|\| \{/ { skip=1 } skip && /^\t\t\}/ { skip=0; next } !skip' 'FAIL: cl-tpl-bytes-' release-common.sh
 	mutate template-surrogates cl '/template_surrogates_safe "\$2" \|\| \{/ { skip=1 } skip && /^\t\t\}/ { skip=0; next } !skip' 'FAIL: cl-tpl-surrogate-lone-low:' release-common.sh
 	mutate scratch-path verdict '/\[\[ "\$scratch_path" == .*release-preflight\.\*/ { sub(/\[\[ .* \]\]/, ":") } { print }' 'FAIL: verdict-scratch-not-created:'
-	mutate cleanup-result verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*/, " || :") } { print }' 'FAIL: verdict-cleanup-rm-1:'
-	mutate cleanup-postcondition verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*/, "") } { print }' 'FAIL: verdict-cleanup-rm-0:'
-	mutate abort-cleanup verdict '{ sub(/if ! cleanup_section; then/, "if false; then") } { print }' 'FAIL: verdict-abort-cleanup-rm-1:'
-	mutate signal-cleanup verdict '!/trap .*exit 143.* TERM/' 'FAIL: verdict-cleanup-signal-SIGTERM-allocation:'
+	mutate cleanup-result verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*/, " || :; then") } { print }' 'FAIL: verdict-cleanup-rm-1:'
+	mutate cleanup-postcondition verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*; then/, "; then") } { print }' 'FAIL: verdict-cleanup-rm-0:'
+	mutate abort-cleanup verdict '/&& ! cleanup_section; then/ { sub(/! cleanup_section/, "false") } { print }' 'FAIL: verdict-abort-cleanup-rm-1:'
+	mutate signal-cleanup verdict '!/trap .*interrupt_cleanup 143.* TERM/' 'FAIL: verdict-cleanup-signal-SIGTERM-allocation:'
+	mutate forget-cleanup-path verdict '/rm -rf -- "\$scratch" &&/ { print "\ttmp=\047\047" } { print }' 'FAIL: verdict-cleanup-signal-SIGTERM-removal:'
 	mutate inherited-repo-dirs verdict '!/^repo_root=.*repo_git_dir=.*repo_common_dir=/' 'FAIL: verdict-scratch-ignores-inherited-repo-dirs:'
 	mutate normalized-changelog-write verdict '
 		/^prepare_section\(\)/ { normalize = 1 }
@@ -1497,8 +1569,16 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate tag-list-warning verdict '/^\t\[\[ "\$diagnostics"/ { sub(/\[\[ .* \]\] && /, "") } { print }' 'FAIL: verdict-git-target-0-warning:'
 	mutate git-trace verdict '{ sub(/compgen -e GIT_/, "compgen -e GIT_DIR") } { print }' 'FAIL: verdict-git-trace:'
 	mutate git-pathspecs git-env '{ sub(/compgen -e GIT_/, "compgen -e GIT_DIR") } { print }' 'FAIL: git-env-pathspec-step4-'
+	mutate git-protected-config git-env '
+		/GIT_TRACE2=0/ { print "\tGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \\" }
+		{ print }
+	' 'FAIL: git-env-owner-global-preflight:'
+	mutate git-protected-system-config git-env '
+		/GIT_TRACE2=0/ { print "\tGIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \\" }
+		{ print }
+	' 'FAIL: git-env-owner-system-preflight:'
+	mutate git-ownership-diagnostic git-env '!/printf .*Git rejected repository ownership/' 'FAIL: git-env-owner-none-preflight: missing ownership/safe.directory diagnostic'
 	mutate git-trace2-config git-env '
-		/GIT_CONFIG_GLOBAL=\/dev\/null/ { next }
 		/GIT_TRACE2=0/ { sub(/GIT_TRACE2=0 GIT_TRACE2_PERF=0 GIT_TRACE2_EVENT=0 /, "") }
 		{ print }
 	' 'FAIL: git-env-trace2-home: the repo (or the CHANGELOG) changed during the run'
@@ -1511,6 +1591,8 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate notes-size base '{ sub(/add_row notes-size deferred/, "add_row notes-size ok") } { print }' 'FAIL: ok-all-pass'
 	# read-only: the script writes into the checkout.
 	mutate writes-repo base '$0 == "check_manifests" { print ": >\"$repo/stray\"" } { print }' 'FAIL: ok-all-pass: the repo (or the CHANGELOG) changed during the run'
+	mutate creates-empty-dir base '$0 == "check_manifests" { print "/bin/mkdir -- \"$repo/.git/stray-empty\"" } { print }' 'FAIL: ok-all-pass: the repo (or the CHANGELOG) changed during the run'
+	mutate changes-dir-mode base '$0 == "check_manifests" { print "/bin/chmod +t \"$repo/.git\"" } { print }' 'FAIL: ok-all-pass: the repo (or the CHANGELOG) changed during the run'
 	# unpinned tools: the script launches something outside the minimal PATH.
 	mutate calls-unpinned base '$0 == "check_manifests" { print "sort </dev/null >/dev/null" } { print }' 'FAIL: ok-all-pass: stderr must be empty'
 	# gh-free: the script shells out to gh.

@@ -24,7 +24,7 @@ release_test_scratch() {
 }
 
 release_git_env() {
-	release_test_clean_git_env
+	test_clean_git_env
 	export GIT_AUTHOR_NAME="Release Fixture"
 	export GIT_AUTHOR_EMAIL="fixture@example.invalid"
 	export GIT_COMMITTER_NAME="Release Fixture"
@@ -36,7 +36,7 @@ release_commit() (
 	release_git_env
 	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	GIT_AUTHOR_DATE="$3" GIT_COMMITTER_DATE="$3" \
-		release_test_git git -C "$1" commit -q --no-verify -m "$2"
+		test_git git -C "$1" commit -q --no-verify -m "$2"
 )
 
 # release_build_repo <case-name> <empty-dest-dir>
@@ -54,7 +54,7 @@ release_build_repo() {
 	}
 	(
 		release_git_env
-		release_test_git git init -q --object-format=sha1 -b main "$dest" || exit 1
+		test_git git init -q --object-format=sha1 -b main "$dest" || exit 1
 		cp "$src/CHANGELOG.md" "$dest/CHANGELOG.md"
 		git -C "$dest" add CHANGELOG.md
 		if [[ -f "$src/.release-template.json" ]]; then
@@ -70,7 +70,7 @@ release_build_repo() {
 
 # release_peeled_commits <repo> : prints `<commit1> <commit2>` (oldest first).
 release_peeled_commits() (
-	release_test_clean_git_env
+	test_clean_git_env
 	git -C "$1" rev-list --reverse HEAD | tr '\n' ' ' | sed 's/ $//'
 	echo
 )
@@ -134,7 +134,7 @@ release_pf_tag() {
 	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	(
 		release_git_env
-		release_test_git git -C "$1" tag "$2" "${3:-HEAD}"
+		test_git git -C "$1" tag "$2" "${3:-HEAD}"
 	)
 }
 
@@ -143,7 +143,7 @@ release_build_preflight_repo() {
 	[[ "$dest" == /* && ! "$dest" -ef / ]] || return 2
 	(
 		release_git_env
-		release_test_git git init -q --object-format=sha1 -b main "$dest" || exit 1
+		test_git git init -q --object-format=sha1 -b main "$dest" || exit 1
 		cp "$RELEASE_FIXTURES_DIR/preflight/CHANGELOG.md" "$dest/CHANGELOG.md" || exit 1
 		case "$profile" in
 		bare) release_pf_commit "$dest" "preflight fixture: bare" ;;

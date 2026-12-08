@@ -8,10 +8,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export RELEASE_FIXTURES_DIR="${RELEASE_FIXTURES_DIR:-$HERE/fixtures}"
 # shellcheck source=tests/release/lib.sh
 . "${RELEASE_TEST_LIB:-$HERE/lib.sh}"
-release_test_clean_git_env
+test_clean_git_env
 
 TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-release-lib.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
+physical_tmp="$(cd -P "$TMP" && pwd -P)" && [[ "$physical_tmp" == /* && -d "$physical_tmp" ]] || exit 2
+TMP="$physical_tmp"
 
 fail=0
 check() {
@@ -133,32 +135,53 @@ for origin in global system command local; do
 	check "fixture config isolation ($origin): build" "$hook_rc" 0
 done
 
-product="$HERE/../../plugins/skein-codex/skills/release/lib/release-preflight.sh"
-product_git_scrub_rule='done < <(compgen -e GIT_)'
-product_git_scrub="$(grep -Fx "$product_git_scrub_rule" "$product")" || product_git_scrub=''
-check 'product scrubs the Git namespace' "$product_git_scrub" "$product_git_scrub_rule"
-for setting in GIT_DIR GIT_PREFIX GIT_INDEX_FILE GIT_CEILING_DIRECTORIES GIT_NAMESPACE \
-	GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS \
-	GIT_SHALLOW_FILE GIT_ATTR_SOURCE GIT_TRACE2_EVENT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 \
-	GIT_SSH_COMMAND GIT_ASKPASS GIT_FUTURE_READ_SETTING; do
+git_settings=(GIT_DIR GIT_PREFIX GIT_INDEX_FILE GIT_CEILING_DIRECTORIES GIT_NAMESPACE
+	GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+	GIT_SHALLOW_FILE GIT_ATTR_SOURCE GIT_TRACE2_EVENT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+	GIT_SSH_COMMAND GIT_ASKPASS GIT_FUTURE_READ_SETTING)
+git_injections=()
+for setting in "${git_settings[@]}"; do
+	git_injections+=("$setting=inherited")
 	scrubbed="$(
 		printf -v "$setting" '%s' inherited
 		export "${setting?}"
-		release_test_clean_git_env
+		test_clean_git_env
 		printf '%s' "${!setting-unset}"
 	)"
 	check "fixture Git environment scrub ($setting)" "$scrubbed" unset
 done
+product="$HERE/../../plugins/skein-codex/skills/release/lib/release-preflight.sh"
+cat >"$TMP/git-probe" <<'EOF'
+#!/bin/bash
+for name in $TEST_GIT_SETTINGS; do
+	if [[ "$name" == GIT_TRACE2_EVENT ]]; then
+		[[ "${!name}" == 0 ]] || exit 91
+	else
+		[[ -z "${!name+x}" ]] || exit 91
+	fi
+done
+exec "$TEST_REAL_GIT" "$@"
+EOF
+chmod +x "$TMP/git-probe"
+product_rc=0
+env -i HOME="$TMP" PATH="$PATH" RELEASE_GIT="$TMP/git-probe" \
+	TEST_GIT_SETTINGS="${git_settings[*]}" TEST_REAL_GIT="$(command -v git)" "${git_injections[@]}" \
+	"$product" --site step4-manifest --repo "$TMP/pf-bare.a" --head-sha "$(git -C "$TMP/pf-bare.a" rev-parse HEAD)" --version 1.2.3 \
+	>"$TMP/product.json" 2>"$TMP/product.stderr" || product_rc=$?
+check 'product scrubs the Git namespace at the pinned executable' "$product_rc" 0
+if ((product_rc != 0)); then
+	cat "$TMP/product.stderr" >&2
+fi
 config_scrubbed="$(
 	export GIT_CONFIG_GLOBAL="$hostile_config" GIT_CONFIG_SYSTEM="$hostile_config" GIT_CONFIG_NOSYSTEM=0
 	export GIT_CONFIG_COUNT=1 GIT_CONFIG_PARAMETERS=hostile
-	release_test_clean_git_env
+	test_clean_git_env
 	printf '%s\n' "$GIT_CONFIG_GLOBAL:$GIT_CONFIG_SYSTEM:$GIT_CONFIG_NOSYSTEM:${GIT_CONFIG_COUNT-unset}:${GIT_CONFIG_PARAMETERS-unset}"
 )"
 check 'fixture Git config scrub' "$config_scrubbed" /dev/null:/dev/null:1:unset:unset
 local_pin="$(
 	GIT_TEST_LOCAL_PIN=fixture
-	release_test_clean_git_env
+	test_clean_git_env
 	printf '%s' "${GIT_TEST_LOCAL_PIN-unset}"
 )"
 check 'fixture Git scrub preserves unexported variables' "$local_pin" fixture
@@ -168,7 +191,7 @@ neutral_rc=0
 env -u RELEASE_FIXTURES_DIR bash -c '
 	. "$1"
 	[[ -z "${RELEASE_FIXTURES_DIR+x}" ]] && ! declare -F release_build_repo &&
-		declare -F release_test_clean_git_env release_test_git >/dev/null
+		declare -F test_clean_git_env test_git >/dev/null
 ' bash "$HERE/../lib/git-env.sh" || neutral_rc=$?
 check 'Git helper loads without release fixtures' "$neutral_rc" 0
 

@@ -77,7 +77,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # shellcheck source=tests/lib/git-env.sh
 . "$REPO_ROOT/tests/lib/git-env.sh"
-release_test_clean_git_env
+test_clean_git_env
 FANOUT_SH="$REPO_ROOT/plugins/skein/skills/fan-out/fan-out.sh"
 # The positional setup form is test-only; opt in so the guard cases can drive it.
 export FANOUT_TEST_LITERAL_SLUG=1
@@ -101,12 +101,12 @@ trap 'rm -rf "$WORKDIR"' EXIT
 # --- Scratch repo: one commit on branch main --------------------------------
 SCRATCH="$WORKDIR/repo"
 mkdir -p "$SCRATCH"
-release_test_git git -C "$SCRATCH" init -q -b main
+test_git git -C "$SCRATCH" init -q -b main
 git -C "$SCRATCH" config user.email "test@example.invalid"
 git -C "$SCRATCH" config user.name "slug guard test"
 printf 'seed\n' >"$SCRATCH/README.md"
 git -C "$SCRATCH" add README.md
-release_test_git git -C "$SCRATCH" commit --no-verify -q -m "seed"
+test_git git -C "$SCRATCH" commit --no-verify -q -m "seed"
 
 # run_setup <slug> — echo rc on line 1, output on the rest. The base is the
 # scratch repo's checked-out branch, main.
