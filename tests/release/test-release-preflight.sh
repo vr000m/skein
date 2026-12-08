@@ -17,7 +17,7 @@
 # only (never overwrites), for a reviewed first capture of a new case.
 #
 # Groups (PF_GROUP runs one; the mutation children use it): base, cl, mf, lk,
-# ar, ev, s4, so, diff. The suite ends with one mutation per check (changelog,
+# ar, ev, s4, verdict, so, diff. The suite ends with one mutation per check (changelog,
 # manifest, lockfile, notes-size) plus a write, an unpinned-tool and a `gh` mutation, each run
 # against a scratch copy of lib/ to prove the cases above can fail.
 #
@@ -128,14 +128,14 @@ run_script() {
 
 jqc() { "$JQ_REAL" -cS . 2>/dev/null; }
 
-# t <name> <repo> <rc> <rows> [gate] : run one case and assert the exit code,
+# t <name> <repo> <rc> <rows> [gate] [fixture] : run one case and assert the exit code,
 # the row statuses ("-" for rows:null), failed_gate (default: the first failing
 # check, else null), stderr shape, the expected JSON file, read-only state and
 # zero gh calls.
 t() {
 	local name="$1" repo="$2" want_rc="$3" want_rows="$4" want_gate="${5-}"
 	local -a args
-	local before after cl got_rows got_names got_gate exp_names want_rc_row exp="$EXPECTED/$name.json" aborted=''
+	local before after cl got_rows got_names got_gate exp_names want_rc_row exp="$EXPECTED/${6:-$name}.json" aborted=''
 	case_bad=0
 	cl="${CL:-$repo/CHANGELOG.md}"
 	if [[ -n "$RAWSET" ]]; then
@@ -345,6 +345,8 @@ if in_group mf; then
 	t mf-all-behind "$R" 1 "ok fail skip deferred"
 	mk mf-malformed ok "$PM" '{"version": '
 	t mf-malformed-json "$R" 1 "ok fail skip deferred"
+	mk mf-jq-parse-error ok "$XM" '{"name":"\uD800","version":"1.2.3"}'
+	t mf-jq-parse-error "$R" 1 "ok fail skip deferred" '' mf-one-behind
 	mk mf-trailing-garbage ok "$PM" '{"version":"1.2.3"} x'
 	t mf-trailing-garbage "$R" 1 "ok fail skip deferred"
 	mk mf-not-object ok "$PM" '["1.2.3"]'
@@ -567,6 +569,13 @@ if in_group ev; then
 	E_JQ="$EXE/nonexec" t ev-jq-not-executable-with-manifests "$R_OK" 2 "ok" jq-unresolvable
 	E_JQ="$EXE/jq-link" t ev-jq-symlink-with-manifests "$R_OK" 2 "ok" jq-unresolvable
 	E_JQ="$EXE/jq127" t ev-jq-exit-127-with-manifests "$R_OK" 2 "ok" jq-unresolvable
+	newline_exe="$EXE/"$'pinned\n'
+	mkdir -p "$newline_exe"
+	printf '#!/bin/sh\nexec "%s" "$@"\n' "$JQ_REAL" >"$newline_exe/jq"
+	chmod +x "$newline_exe/jq"
+	E_JQ="$newline_exe/jq" SITE=step4-manifest t ev-jq-newline-parent "$R_OK" 0 ok '' s4-ok
+	ln -s "$newline_exe" "$EXE/pinned"
+	E_JQ="$EXE/pinned/jq" t ev-jq-symlinked-newline-parent "$R_OK" 2 ok jq-unresolvable ev-jq-symlink-with-manifests
 	# No manifest and no template: jq is never needed, so a bad jq changes nothing.
 	E_JQ=UNSET t ev-jq-unset-no-manifest "$R_BARE" 0 "ok skip skip deferred"
 	E_JQ=jq t ev-jq-relative-no-manifest "$R_BARE" 0 "ok skip skip deferred"
@@ -610,6 +619,51 @@ if in_group s4; then
 	SITE=step4-manifest E_JQ=UNSET t s4-template-case-without-jq "$R" 0 "skip"
 fi
 
+# --- verdict: tool results are distinct from content failures ----------------
+if in_group verdict; then
+	for status in 0 4 5; do
+		printf '#!/bin/sh\nexit %s\n' "$status" >"$EXE/jq$status"
+		chmod +x "$EXE/jq$status"
+	done
+	printf '#!/bin/sh\nif [ "$5:$6" = cat-file:blob ]; then printf "%%s" '\''{"version":"1.2.3"}'\''; exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-blob-error"
+	chmod +x "$EXE/git-blob-error"
+	mk verdict-bad-manifest ok "$PM" "$(M 1.2.2)"
+	bad_manifest="$R"
+	mk verdict-good-template ok .release-template.json '{}'
+	good_template="$R"
+	mk verdict-bad-template ok .release-template.json '{"bogus":1}'
+	bad_template="$R"
+	while read -r outcome manifest_rc manifest_rows template_rc template_rows template_fixture jq_exe git_exe; do
+		manifest_repo="$R_OK" template_repo="$good_template"
+		if [[ "$jq_exe" == - ]]; then jq_exe="$JQ_REAL"; else jq_exe="$EXE/$jq_exe"; fi
+		if [[ "$git_exe" == - ]]; then git_exe="$GIT_REAL"; else git_exe="$EXE/$git_exe"; fi
+		manifest_gate='' manifest_fixture="s4-$outcome" template_gate=''
+		case "$outcome" in
+		ok) ;;
+		bad) manifest_repo="$bad_manifest" template_repo="$bad_template" manifest_fixture=s4-behind ;;
+		unreadable-blob)
+			manifest_gate=manifest-unreadable
+			template_gate=template-unreadable
+			;;
+		*)
+			manifest_gate=jq-unresolvable
+			manifest_fixture=verdict-manifest-jq-abort
+			template_gate=jq-unresolvable
+			;;
+		esac
+		SITE=step4-manifest E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-manifest-$outcome" "$manifest_repo" "$manifest_rc" "$manifest_rows" "$manifest_gate" "$manifest_fixture"
+		E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-template-$outcome" "$template_repo" "$template_rc" "${template_rows//,/ }" "$template_gate" "$template_fixture"
+	done <<'EOF'
+ok 0 ok 0 ok,ok,skip,deferred cl-tpl-valid-no-exclusions - -
+bad 1 fail 1 fail,ok,skip,deferred cl-tpl-invalid-unknown-key - -
+empty 2 - 2 - verdict-template-jq-abort jq0 -
+no-result 2 - 2 - verdict-template-jq-abort jq4 -
+exec-failure 2 - 2 - verdict-template-jq-abort jq127 -
+unexpected-exit 2 - 2 - verdict-template-jq-abort jq5 -
+unreadable-blob 2 - 2 - verdict-template-unreadable-blob - git-blob-error
+EOF
+fi
+
 # --- so: --section-out -------------------------------------------------------
 if in_group so; then
 	so_bytes() { # <file> <expected-bytes-printf-format>
@@ -631,6 +685,12 @@ if in_group so; then
 	extra --section-out "$OUTD/excl.md"
 	CL="$CLD/compose.md" t so-templated-exclusions "$R" 0 "ok ok skip deferred"
 	so_bytes "$OUTD/excl.md" 'Prose line.\n\n### Added\n\n- Thing.\n' && pass "so-templated: exclusions and compare line dropped" || bad "so-templated: section bytes differ"
+	backslash_scratch="$SCR/"'scratch\t'
+	mkdir -p "$backslash_scratch"
+	extra --section-out "$OUTD/excl-backslash.md"
+	SCR="$backslash_scratch" CL="$CLD/compose.md" t so-backslash-scratch-exclusions "$R" 0 "ok ok skip deferred" '' so-templated-exclusions
+	so_bytes "$OUTD/excl-backslash.md" 'Prose line.\n\n### Added\n\n- Thing.\n' || bad 'so-backslash-scratch-exclusions: excluded bytes escaped the filter'
+	rmdir "$backslash_scratch"
 	# NUL and invalid bytes never reach the output: the verdict is fail, nothing is written.
 	extra --section-out "$OUTD/nul.md"
 	CL="$CLD/nul.md" t so-nul-writes-nothing "$R_OK" 1 "fail ok skip deferred"
@@ -653,6 +713,21 @@ if in_group so; then
 	mkdir -p "$R_OK/subdir"
 	extra --section-out "$R_OK/subdir/section.md"
 	CL="$FIX/CHANGELOG.md" t so-refuses-repo-subdir-path "$R_OK" 1 - bad-arguments
+	mk $'so-newline-checkout\n' ok
+	mkdir -p "$R/subdir"
+	extra --section-out "$R/subdir/section.md"
+	CL="$FIX/CHANGELOG.md" t so-refuses-newline-checkout "$R" 1 - bad-arguments so-refuses-repo-local-path
+	[[ ! -e "$R/subdir/section.md" ]] || bad 'so-refuses-newline-checkout: file created in the repo'
+	newline_parent="$OUTD/"$'parent\n'
+	mkdir -p "$newline_parent" "$OUTD/parent"
+	extra --section-out "$newline_parent/section.md"
+	CL="$FIX/CHANGELOG.md" t so-preserves-newline-parent "$R_OK" 0 "ok ok skip deferred" '' so-plain
+	so_bytes "$newline_parent/section.md" '### Added\n\n- Thing.\n' && [[ ! -e "$OUTD/parent/section.md" ]] ||
+		bad 'so-preserves-newline-parent: section bytes written to the wrong path'
+	newline_scratch="$SCR/"$'scratch\n'
+	mkdir -p "$newline_scratch"
+	SCR="$newline_scratch" t so-newline-scratch-parent "$R_OK" 0 "ok ok skip deferred" '' so-plain
+	rmdir "$newline_scratch"
 	# A symlink at the destination (even dangling) is refused; its target is not created.
 	ln -s "$OUTD/dangling-target.md" "$OUTD/link.md"
 	extra --section-out "$OUTD/link.md"
@@ -682,10 +757,15 @@ if in_group diff; then
 			[[ "$repo" != "$R_DB" || "$base" == ok.md || "$base" == missing-section.md || "$base" == nul.md ]] || continue
 			sha="$("$GIT_REAL" -C "$repo" rev-parse HEAD)"
 			run_script --site preflight --repo "$repo" --head-sha "$sha" --version 1.2.3 --changelog "$f"
-			pf_status="$("$JQ_REAL" -r '.rows[0].status' <<<"$OUT")"
 			gate="$(RELEASE_JQ="$JQ_REAL" RELEASE_GIT="$GIT_REAL" "$LIB/resolve-template-marker.sh" --site resync-gate \
 				--repo "$repo" --head-sha "$sha" --changelog "$f" --version 1.2.3 2>/dev/null)"
-			stops="$("$JQ_REAL" -r '.rows.stops' <<<"$gate")"
+			gate_rc=$?
+			if [[ "$RC" != [01] || "$gate_rc" != [01] ]] ||
+				! pf_status="$("$JQ_REAL" -er '.rows[0].status | select(. == "ok" or . == "fail")' <<<"$OUT")" ||
+				! stops="$("$JQ_REAL" -er '.rows.stops | booleans | tostring' <<<"$gate")"; then
+				bad "diff: ${repo##*/} x $base: missing comparison verdict (preflight exit $RC, resync-gate exit $gate_rc)"
+				continue
+			fi
 			reason="$("$JQ_REAL" -r '.rows.reason // ""' <<<"$gate")"
 			# resync-gate also stops on template drift of the composed body; only
 			# its section and template reasons are the changelog-section verdict.
@@ -737,6 +817,9 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate changelog cl '{ sub(/1\) add_row changelog-section fail/, "1) add_row changelog-section ok") } { print }' 'FAIL: cl-'
 	# manifest-versions: any version string, not the target, is accepted.
 	mutate manifest mf '{ sub(/\.version == \$want/, ".version != null") } { print }' 'FAIL: mf-'
+	mutate empty-manifest-verdict verdict '/case "\$rc:\$verdict" in/ { print "\t\t[[ -n \"$verdict\" || \"$rc\" != 0 ]] || verdict=true" } { print }' 'FAIL: verdict-manifest-empty:'
+	mutate template-tool-failure verdict '/gate=.*release_validate_gates/ { print; print "\tif ((rc == 2)); then rc=1; gate=jq-empty; fi"; next } { print }' 'FAIL: verdict-template-empty:'
+	mutate manifest-blob-failure verdict '!/environment_failure manifest-unreadable/' 'FAIL: verdict-manifest-unreadable-blob:'
 	# lockfile-churn: the unrelated-churn warning is never raised.
 	mutate lockfile lk '{ sub(/\(\(lock_rc == 1 && project_rc == 0\)\)/, "((lock_rc == 9))") } { print }' 'FAIL: lk-'
 	# notes-size: the check stops reporting deferred.

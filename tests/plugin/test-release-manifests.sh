@@ -46,8 +46,8 @@ manifest_versions_match() {
 			return 1
 		fi
 	done
-	claude="$(jq -r '.version' "$root/$CLAUDE_PLUGIN")"
-	codex="$(jq -r '.version' "$root/$CODEX_PLUGIN")"
+	claude="$(jq -c '.version' "$root/$CLAUDE_PLUGIN")" || return 1
+	codex="$(jq -c '.version' "$root/$CODEX_PLUGIN")" || return 1
 	if [[ "$claude" != "$codex" ]]; then
 		echo "version mismatch: $CLAUDE_PLUGIN=$claude $CODEX_PLUGIN=$codex" >&2
 		return 1
@@ -71,6 +71,13 @@ if manifest_versions_match "$scratch" 2>/dev/null; then
 	fail "self-check: differing versions were accepted"
 else
 	pass "self-check: differing versions are rejected"
+fi
+
+jq '.version += "\n"' "$ROOT_DIR/$CLAUDE_PLUGIN" >"$scratch/$CODEX_PLUGIN"
+if manifest_versions_match "$scratch" 2>/dev/null; then
+	fail "self-check: versions differing by a trailing newline were accepted"
+else
+	pass "self-check: versions differing by a trailing newline are rejected"
 fi
 
 jq 'del(.version)' "$ROOT_DIR/$CODEX_PLUGIN" >"$scratch/$CODEX_PLUGIN"

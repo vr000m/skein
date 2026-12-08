@@ -1726,18 +1726,24 @@ def test_release_lib_gate_tests_fail_under_deliberate_mutation(
     gate: str, tmp_path: Path
 ) -> None:
     """Mutation evidence for the Phase 2 retargets (mapping table): with one
-    gate's failure branch neutered in a scratch copy of the Claude lib/, the
-    retargeted fixture verdict flips from rejected to accepted, so the
-    script-level tests cannot pass vacuously.
+    gate bypassed in a scratch copy of the Claude lib/, the retargeted fixture
+    no longer reports that gate as the failure.
     """
     claude_lib = RELEASE_SKILLS[0].parent / "lib"
     scratch = tmp_path / "lib"
     shutil.copytree(claude_lib, scratch)
     common = scratch / "release-common.sh"
-    text = common.read_text()
-    needle = f'echo "{gate}"\n\t\treturn 1'
-    assert text.count(needle) == 1, gate
-    common.write_text(text.replace(needle, ":"))
+    call = f'release_template_gate "${{probe[@]}}" {gate} '
+    if gate == "jq-empty":
+        call += "empty "  # Step 1b runs the gate without strict verdicts.
+    mutated, count = re.subn(
+        rf"^(\t+){re.escape(call)}[^\n]*$",
+        r"\1:",
+        common.read_text(),
+        flags=re.MULTILINE,
+    )
+    assert count == 1, gate
+    common.write_text(mutated)
     fixture = _GATE_MUTATION_FIXTURES[gate]
     assert _release_lib_validate(RELEASE_SKILLS[0], fixture)[1] == gate
     _, failed_gate = _release_lib_validate(RELEASE_SKILLS[0], fixture, lib_dir=scratch)
@@ -5014,8 +5020,9 @@ def test_release_preflight_notes_size_is_advisory(skill_path: Path) -> None:
     editorial = _line_with(preflight, "run the existing Step 3 editorial transport")
     assert "`notes-size` row as advisory `warn`" in editorial
     assert (
-        "lower bound: summary, trailer and marker are added in Step 3; "
-        "Step 4 stays the authoritative size verdict" in editorial
+        "Estimate for the filtered section. Step 3 may condense it and add a "
+        "summary, compare line or template marker. Step 4 assesses the exact release body"
+        in editorial
     )
     assert (
         "If the checker is unavailable, show `Editorial preflight unavailable`."

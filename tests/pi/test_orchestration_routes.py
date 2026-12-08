@@ -197,7 +197,7 @@ def test_release_preflight_states_checks_stop_rule_and_report_only_as_prose():
         "Every plugin manifest version must equal `X.Y.Z`",
         "A root `package.json` string version that differs is only `warn`",
         'labelled "local tag, unverified against origin"',
-        "advisory only and a lower bound",
+        "advisory only and an estimate",
         "writes nothing, drafts no CHANGELOG section and prints no `gh` or `git` mutation command",
         # Stop rule: new tag only, never re-sync / local-only / historical-SHA.
         "before confirming a NEW tag",

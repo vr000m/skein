@@ -14,6 +14,11 @@
 # Exit-code vocabulary (grilled decision 20): 0 ok, 1 validation failure,
 # 2 environment failure.
 
+# The sentinel preserves trailing newlines in physical paths through $(...).
+release_physical_dir() {
+	CDPATH='' cd -P -- "$1" 2>/dev/null && printf '%s\001' "$PWD"
+}
+
 # release_require_exe <VAR_NAME> — the pinned-executable re-check (grilled
 # decision 17): the env var must hold an absolute path to an existing,
 # executable, non-symlink regular file **whose parent components are also
@@ -29,8 +34,8 @@ release_require_exe() {
 	[[ -f "$value" && -x "$value" ]] || return 2
 	dir="${value%/*}"
 	[[ -n "$dir" ]] || dir="/"
-	resolved="$(cd -P -- "$dir" 2>/dev/null && pwd -P)" || return 2
-	[[ "$resolved" == "$dir" ]] || return 2
+	resolved="$(release_physical_dir "$dir")" || return 2
+	[[ "${resolved%$'\001'}" == "$dir" ]] || return 2
 	return 0
 }
 
@@ -93,51 +98,48 @@ release_emit() {
 		"$(release_json_escape "$script")" "$(release_json_escape "$site")"
 }
 
+release_template_gate() {
+	local mode="$1" jq="$2" file="$3" gate="$4" verdict rc=0
+	shift 4
+	if [[ "$mode" == strict ]]; then
+		verdict="$("$jq" "$@" <"$file" 2>/dev/null)" || rc=$?
+		case "$rc:$verdict" in
+		0:true) return 0 ;;
+		1:false) ;;
+		*) return 2 ;;
+		esac
+	elif "$jq" "$@" <"$file" >/dev/null 2>&1; then
+		return 0
+	fi
+	printf '%s\n' "$gate"
+	return 1
+}
+
 # jq programs are single-quoted on purpose (they contain $vars for jq).
 # The excluded_sections bound is 200 characters: jq's `length` on a string
 # counts counts codepoints, not bytes (a byte bound would
 # require `utf8bytelength`).
 # shellcheck disable=SC2016
-# release_validate_gates <jq> <file> — the Step 1b item 4 jq gate sequence,
+# release_validate_gates <jq> <file> [strict] — the Step 1b item 4 jq gate sequence,
 # each gate reading the template bytes on stdin only (redirect from <file>, no
 # file operand, nothing spliced into a command line). Prints the failing gate
 # name on stdout and returns 1; prints nothing and returns 0 when every gate
-# passes.
+# passes. Preflight requests strict verdicts and gets 2 on tool failure.
 release_validate_gates() {
-	local jq="$1" file="$2"
-	"$jq" empty <"$file" >/dev/null 2>&1 || {
-		echo "jq-empty"
-		return 1
-	}
-	"$jq" -se 'length == 1' <"$file" >/dev/null 2>&1 || {
-		echo "single-document"
-		return 1
-	}
-	"$jq" -e 'type == "object"' <"$file" >/dev/null 2>&1 || {
-		echo "object-type"
-		return 1
-	}
-	"$jq" -n --stream -e '[inputs] as $raw | ($raw | fromstream(.[])) as $obj | ($obj | [tostream]) as $canon | ($raw|length) == ($canon|length)' <"$file" >/dev/null 2>&1 || {
-		echo "duplicate-key"
-		return 1
-	}
-	"$jq" -e '(keys - ["title_format","compare_line_label","excluded_sections","whats_new"]) == []' <"$file" >/dev/null 2>&1 || {
-		echo "unknown-key"
-		return 1
-	}
-	"$jq" -e '((has("title_format")|not) or (.title_format == "bare" or .title_format == "canonical")) and ((has("compare_line_label")|not) or (.compare_line_label == "Full diff" or .compare_line_label == "Full changelog" or .compare_line_label == "none"))' <"$file" >/dev/null 2>&1 || {
-		echo "enum"
-		return 1
-	}
-	"$jq" -e '(has("whats_new")|not) or (.whats_new | type == "boolean")' <"$file" >/dev/null 2>&1 || {
-		echo "whats-new-type"
-		return 1
-	}
-	"$jq" -e '(has("excluded_sections")|not) or (.excluded_sections as $es | ($es|type) == "array" and ($es|length) <= 20 and ($es|all(.[]; (type == "string") and (length >= 1) and (length <= 200) and test("^### [^\\n]+$") and ((test("[\\x00-\\x1F\\x7F]"))|not))) and (($es|unique|length) == ($es|length)))' <"$file" >/dev/null 2>&1 || {
-		echo "excluded-sections-shape"
-		return 1
-	}
-	return 0
+	local -a probe=("${3-}" "$1" "$2")
+	if [[ "${3-}" == strict ]]; then
+		# Catch JSON parse errors inside jq so a failed launch cannot imitate invalid JSON.
+		release_template_gate "${probe[@]}" jq-empty -ne 'try (reduce inputs as $doc (true; .)) catch false' || return $?
+	else
+		release_template_gate "${probe[@]}" jq-empty empty || return $?
+	fi
+	release_template_gate "${probe[@]}" single-document -se 'length == 1' || return $?
+	release_template_gate "${probe[@]}" object-type -e 'type == "object"' || return $?
+	release_template_gate "${probe[@]}" duplicate-key -n --stream -e '[inputs] as $raw | ($raw | fromstream(.[])) as $obj | ($obj | [tostream]) as $canon | ($raw|length) == ($canon|length)' || return $?
+	release_template_gate "${probe[@]}" unknown-key -e '(keys - ["title_format","compare_line_label","excluded_sections","whats_new"]) == []' || return $?
+	release_template_gate "${probe[@]}" enum -e '((has("title_format")|not) or (.title_format == "bare" or .title_format == "canonical")) and ((has("compare_line_label")|not) or (.compare_line_label == "Full diff" or .compare_line_label == "Full changelog" or .compare_line_label == "none"))' || return $?
+	release_template_gate "${probe[@]}" whats-new-type -e '(has("whats_new")|not) or (.whats_new | type == "boolean")' || return $?
+	release_template_gate "${probe[@]}" excluded-sections-shape -e '(has("excluded_sections")|not) or (.excluded_sections as $es | ($es|type) == "array" and ($es|length) <= 20 and ($es|all(.[]; (type == "string") and (length >= 1) and (length <= 200) and test("^### [^\\n]+$") and ((test("[\\x00-\\x1F\\x7F]"))|not))) and (($es|unique|length) == ($es|length)))'
 }
 
 # section <version> — the CHANGELOG section body (header stripped), edges
@@ -198,8 +200,8 @@ trim_edges() {
 # list excluded_headings built: a `###` heading (is_h3) whose trimmed text
 # equals an entry starts a skipped subsection (Step 3 item 3's cut-time rule).
 drop_excluded() {
-	awk -v exfile="$1" "$EXCL_AWK"'
-		BEGIN { load_excl(exfile) }
+	RELEASE_EXCLUSIONS="$1" awk "$EXCL_AWK"'
+		BEGIN { load_excl(ENVIRON["RELEASE_EXCLUSIONS"]) }
 		{ t = trim($0) }
 		is_h3(t) { skip = (t in ex) }
 		!skip { print }

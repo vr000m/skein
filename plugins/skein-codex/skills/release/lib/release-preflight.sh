@@ -85,7 +85,8 @@ g() {
 	GIT_NO_LAZY_FETCH=1 "$RELEASE_GIT" --no-replace-objects --no-optional-locks -C "$repo" "$@"
 }
 
-[[ "$(g cat-file -t "$head_sha" 2>/dev/null)" == commit ]] || environment_failure target-unreadable 'Could not read the target commit'
+target_type="$(g cat-file -t "$head_sha" 2>/dev/null)" && [[ "$target_type" == commit ]] ||
+	environment_failure target-unreadable 'Could not read the target commit'
 
 plugin_path='^plugins/[^/]+/\.(claude|codex)-plugin/plugin\.json$'
 manifest_entries=()
@@ -157,13 +158,20 @@ outside_repo() {
 
 prepare_section() {
 	local scratch_parent line
-	repo_root="$(g rev-parse --show-toplevel 2>/dev/null)" || repo_root="$repo"
-	repo_git_dir="$(g rev-parse --absolute-git-dir 2>/dev/null)" ||
+	if repo_root="$(g rev-parse --show-toplevel 2>/dev/null && printf '\001')"; then
+		repo_root="${repo_root%$'\n\001'}"
+	else
+		repo_root="$repo"
+	fi
+	repo_git_dir="$(g rev-parse --absolute-git-dir 2>/dev/null && printf '\001')" ||
 		environment_failure repo-unreadable 'Could not resolve the repository metadata directory'
-	repo_common_dir="$(g rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ||
+	repo_git_dir="${repo_git_dir%$'\n\001'}"
+	repo_common_dir="$(g rev-parse --path-format=absolute --git-common-dir 2>/dev/null && printf '\001')" ||
 		environment_failure repo-unreadable 'Could not resolve the common Git directory'
-	scratch_parent="$(CDPATH='' cd -P -- "${TMPDIR:-/tmp}" && pwd -P)" ||
+	repo_common_dir="${repo_common_dir%$'\n\001'}"
+	scratch_parent="$(release_physical_dir "${TMPDIR:-/tmp}")" ||
 		environment_failure scratch-unavailable 'Could not resolve the section scratch parent'
+	scratch_parent="${scratch_parent%$'\001'}"
 	outside_repo "$scratch_parent" || environment_failure scratch-unavailable 'Section scratch space must be outside the repository'
 	# The shared section helpers work on files. Keep their scratch bytes outside the checkout.
 	tmp="$(mktemp -d "$scratch_parent/release-preflight.XXXXXX")" ||
@@ -183,7 +191,7 @@ prepare_section() {
 }
 
 read_exclusions() {
-	local template_file="$tmp/template.json" gate
+	local template_file="$tmp/template.json" gate rc=0
 	[[ -n "$template_entry" ]] || return 0
 	need_jq
 	read_entry "$template_entry"
@@ -193,10 +201,15 @@ read_exclusions() {
 	fi
 	g cat-file blob "$entry_blob" >"$template_file" 2>/dev/null ||
 		environment_failure template-unreadable 'Could not read the committed template'
-	if ! gate="$(release_validate_gates "$jq_path" "$template_file")"; then
+	gate="$(release_validate_gates "$jq_path" "$template_file" strict)" || rc=$?
+	case "$rc" in
+	0) ;;
+	1)
 		add_row changelog-section fail "Committed .release-template.json failed validation ($gate)"
 		return 1
-	fi
+		;;
+	*) environment_failure jq-unresolvable 'RELEASE_JQ did not return a valid template verdict' ;;
+	esac
 	"$jq_path" -r '(.excluded_sections // [])[]' <"$template_file" |
 		awk "$TRIM_AWK"' { t = trim($0); if (t != "") print t }' >"$exclusions" ||
 		environment_failure template-unreadable 'Could not read committed excluded_sections'
@@ -214,8 +227,9 @@ write_section() {
 		leaf="$section_out"
 		;;
 	esac
-	dir="$(CDPATH='' cd -P -- "${dir:-/}" 2>/dev/null && pwd -P)" ||
+	dir="$(release_physical_dir "${dir:-/}")" ||
 		environment_failure section-out-unavailable 'Could not resolve the --section-out parent'
+	dir="${dir%$'\001'}"
 	outside_repo "$dir" || usage '--section-out must be outside the repository'
 	section_out="$dir/$leaf"
 	[[ -n "$leaf" && ! -e "$section_out" && ! -L "$section_out" ]] ||
@@ -333,10 +347,22 @@ check_manifests() {
 			problems+="${problems:+; }$path_display is not a regular-file blob"
 			continue
 		fi
-		if ! bytes="$(g cat-file blob "$entry_blob" 2>/dev/null | (
-			IFS= read -r -d '' raw && exit 1
-			printf '%s' "$raw"
-		))" || ! scan_manifest "$bytes"; then
+		bytes="$(
+			g cat-file blob "$entry_blob" 2>/dev/null | (
+				if IFS= read -r -d '' raw; then
+					# Drain after a NUL so SIGPIPE cannot mask a malformed blob as a Git failure.
+					while IFS= read -r -d '' raw; do :; done
+					exit 1
+				fi
+				printf '%s' "$raw"
+			)
+			read_status=("${PIPESTATUS[@]}")
+			((read_status[0] == 0)) || exit 2
+			exit "${read_status[1]}"
+		)"
+		rc=$?
+		((rc != 2)) || environment_failure manifest-unreadable "Could not read the committed manifest $path_display"
+		if ((rc != 0)) || ! scan_manifest "$bytes"; then
 			problems+="${problems:+; }$path_display is not a readable JSON object"
 			continue
 		fi
@@ -351,25 +377,26 @@ check_manifests() {
 		fi
 		# Keep a differing package version JSON-quoted so control bytes survive the shell.
 		# shellcheck disable=SC2016 # $want and $path are jq variables.
-		verdict="$(printf '%s' "$bytes" | "$jq_path" -ce --arg want "$version" --arg path "$entry_path" '
-			if .version == $want then true
+		verdict="$(printf '%s' "$bytes" | "$jq_path" -nce --arg want "$version" --arg path "$entry_path" '
+			try (input | if .version == $want then true
 			elif $path == "package.json" and (.version | type) == "string" then .version
-			else false end
+			else false end) catch false
 		' 2>/dev/null)"
 		rc=$?
-		case "$rc" in
-		0)
+		case "$rc:$verdict" in
+		0:true)
 			if [[ "$entry_path" == package.json ]]; then
-				if [[ "$verdict" == true ]]; then
-					package_detail="${path_display} has version \"$version\""
-				else
-					package_warning="${path_display} has version $verdict, expected \"$version\""
-					package_detail="$package_warning"
-				fi
+				package_detail="${path_display} has version \"$version\""
 			fi
 			;;
-		126 | 127) environment_failure jq-unresolvable 'Could not execute RELEASE_JQ' ;;
-		*) problems+="${problems:+; }$path_display must have a version string equal to $version" ;;
+		0:\"*\")
+			[[ "$entry_path" == package.json && "$verdict" != *$'\n'* ]] ||
+				environment_failure jq-unresolvable 'RELEASE_JQ did not return a valid manifest verdict'
+			package_warning="${path_display} has version $verdict, expected \"$version\""
+			package_detail="$package_warning"
+			;;
+		1:false) problems+="${problems:+; }$path_display must have a version string equal to $version" ;;
+		*) environment_failure jq-unresolvable 'RELEASE_JQ did not return a valid manifest verdict' ;;
 		esac
 	done
 	if [[ -n "$problems" ]]; then
