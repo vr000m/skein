@@ -568,15 +568,6 @@ function is_h3(t) { return t ~ /^###([[:space:]]|$)/ }'
 # Bracket expressions instead of `\*` so the SAME text is safe both for
 # `grep -E` and for an awk `-v` value (whose escape processing eats `\*`).
 COMPARE_SHAPED_RE='^[*][*]Full (diff|changelog):[*][*]'
-# excluded_headings <template-json> — the template's active excluded_sections
-# entries, one per line, trimmed. Built explicitly into its own file per
-# candidate and read by BOTH sides of the exclusion contract: drop_excluded (the
-# CHANGELOG side) and body_invalid_reason's clause (d) (the body side), so the
-# two can never match different lists.
-excluded_headings() {
-	"$JQ" -r '(.excluded_sections // [])[]' <"$1" |
-		awk "$TRIM_AWK"' { t = trim($0); if (t != "") print t }'
-}
 # has_excluded_heading <file> <excluded-headings-file> — clause (d): does the
 # file carry a `###` heading (is_h3) whose trimmed text equals an entry? The
 # same loader and predicate drop_excluded uses. Prints the first matching line
@@ -797,7 +788,7 @@ current_excluded_headings() {
 	resolve_current_template
 	case "$CUR_STATE" in
 	absent) return 0 ;;
-	valid) excluded_headings "$CUR_FILE" >"$1" ;;
+	valid) excluded_headings "$JQ" "$CUR_FILE" >"$1" ;;
 	*) return 1 ;;
 	esac
 }
@@ -1461,7 +1452,8 @@ while IFS= read -r t; do
 		fi
 		excl_list="$tmp/excl.list"
 		: >"$excl_list"
-		[[ -n "$SRC_FILE" ]] && excluded_headings "$SRC_FILE" >"$excl_list"
+		# Both CHANGELOG filtering and body validation read this candidate's list.
+		[[ -n "$SRC_FILE" ]] && excluded_headings "$JQ" "$SRC_FILE" >"$excl_list"
 		# Body: strip a trailing marker, an optional What's New paragraph, and the
 		# compare line. body_stream reads SRC_SCAN (see its comment); the split is
 		# whats_new_split, the ONE implementation resync-summary also calls, so

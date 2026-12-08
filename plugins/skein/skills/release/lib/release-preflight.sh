@@ -302,8 +302,7 @@ read_exclusions() {
 	4) environment_failure scratch-unavailable 'Section scratch directory is unavailable for template validation' ;;
 	*) environment_failure jq-unresolvable 'RELEASE_JQ did not return a valid template verdict' ;;
 	esac
-	"$jq_path" -r '(.excluded_sections // [])[]' <"$template_file" |
-		awk "$TRIM_AWK"' { t = trim($0); if (t != "") print t }' >"$exclusions" ||
+	excluded_headings "$jq_path" "$template_file" >"$exclusions" ||
 		environment_failure template-unreadable 'Could not read committed excluded_sections'
 }
 

@@ -197,6 +197,13 @@ release_validate_gates() {
 	release_template_gate "${probe[@]}" excluded-sections-shape -e '(has("excluded_sections")|not) or (.excluded_sections as $es | ($es|type) == "array" and ($es|length) <= 20 and ($es|all(.[]; (type == "string") and (length >= 1) and (length <= 200) and test("^### [^\\n]+$") and ((test("[\\x00-\\x1F\\x7F]"))|not))) and (($es|unique|length) == ($es|length)))'
 }
 
+# excluded_headings <jq> <template-json> — one non-empty heading per line.
+# Use the caller's TRIM_AWK so extraction and heading matching trim identically.
+excluded_headings() {
+	"$1" -r '(.excluded_sections // [])[]' <"$2" |
+		awk "$TRIM_AWK"' { t = trim($0); if (t != "") print t }'
+}
+
 # section <version> [strict] — the CHANGELOG section body (header stripped), edges
 # trimmed. SKILL.md's A2 `ok`/`drifted` bullet extracts with "Step 1's exact
 # extraction+tolerant-matching logic", so a strict miss retries tolerating
