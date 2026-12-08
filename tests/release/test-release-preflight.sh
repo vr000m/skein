@@ -17,7 +17,8 @@
 # only (never overwrites), for a reviewed first capture of a new case.
 #
 # Groups (PF_GROUP runs one; the mutation children use it): base, cl, mf, lk,
-# ar, ev, s4, verdict, so, diff. The suite ends with one mutation per check (changelog,
+# ar, ev, s4, verdict, so, diff. The setup group runs only scratch setup.
+# The suite ends with one mutation per check (changelog,
 # manifest, lockfile, notes-size) plus a write, an unpinned-tool and a `gh` mutation, each run
 # against a scratch copy of lib/ to prove the cases above can fail.
 #
@@ -35,7 +36,7 @@ FIX="$HERE/fixtures/preflight"
 EXPECTED="$FIX/expected"
 PF_GROUP="${PF_GROUP:-}"
 case "$PF_GROUP" in
-'' | base | cl | mf | lk | ar | ev | s4 | verdict | so | diff) ;;
+'' | base | cl | mf | lk | ar | ev | s4 | verdict | so | diff | setup) ;;
 *)
 	printf "test-release-preflight.sh: unknown group '%s'\n" "$PF_GROUP" >&2
 	exit 2
@@ -57,13 +58,15 @@ in_group() { [[ -z "$PF_GROUP" || "$PF_GROUP" == "$1" ]]; }
 real() { python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$(command -v "$1")"; }
 JQ_REAL="$(real jq)"
 GIT_REAL="$(real git)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/skein-preflight.XXXXXX")"
-TMP="$(cd -P "$TMP" && pwd -P)"
+TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-preflight.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
+physical_tmp="$(cd -P "$TMP" && pwd -P)" && [[ "$physical_tmp" == /* && -d "$physical_tmp" ]] || exit 2
+TMP="$physical_tmp"
 
 REPOS="$TMP/repos" CLD="$TMP/cl" SCR="$TMP/scratch" OUTD="$TMP/out" EXE="$TMP/exe" MINBIN="$TMP/minbin"
 GH_LOG="$TMP/gh-calls.log"
-mkdir -p "$REPOS" "$CLD" "$SCR" "$OUTD" "$EXE" "$MINBIN" "$TMP/home"
+mkdir -p "$REPOS" "$CLD" "$SCR" "$OUTD" "$EXE" "$MINBIN" "$TMP/home" || exit 2
+[[ "$PF_GROUP" != setup ]] || exit 0
 
 # --- the minimal PATH and the gh deny-shim -----------------------------------
 for tool in awk cmp tr mktemp rm; do
@@ -277,6 +280,44 @@ R_OK="$R"
 mk bare bare
 R_BARE="$R"
 if in_group base; then
+	mkdir -p "$TMP/setup-bin" || exit 2
+	cat >"$TMP/setup-bin/mktemp" <<'EOF'
+#!/bin/sh
+case "$SETUP_OUTCOME" in
+ok | mkdir-fails) exec "$REAL_MKTEMP" "$@" ;;
+exec-fails) exit 127 ;;
+empty) exit 0 ;;
+relative) printf 'relative\n' ;;
+missing) printf '%s/missing\n' "$TMPDIR" ;;
+file) printf '%s/setup-bin/mktemp\n' "$TMPDIR" ;;
+esac
+EOF
+	cat >"$TMP/setup-bin/mkdir" <<'EOF'
+#!/bin/sh
+: >"$TMPDIR/setup-mkdir-called"
+[ "$SETUP_OUTCOME" = ok ] || exit 73
+exec "$REAL_MKDIR" "$@"
+EOF
+	chmod +x "$TMP/setup-bin/"{mktemp,mkdir} || exit 2
+	real_mktemp="$(command -v mktemp)" real_mkdir="$(command -v mkdir)"
+	while read -r setup_outcome setup_want_rc setup_mkdir_called; do
+		rm -f "$TMP/setup-mkdir-called"
+		setup_log="$(PATH="$TMP/setup-bin:$PATH" TMPDIR="$TMP" PF_GROUP=setup SETUP_OUTCOME="$setup_outcome" \
+			REAL_MKTEMP="$real_mktemp" REAL_MKDIR="$real_mkdir" bash "${BASH_SOURCE[0]}" 2>&1)"
+		setup_rc=$?
+		setup_called=no
+		[[ ! -e "$TMP/setup-mkdir-called" ]] || setup_called=yes
+		[[ "$setup_rc" == "$setup_want_rc" && "$setup_called" == "$setup_mkdir_called" ]] &&
+			pass "setup-$setup_outcome" || bad "setup-$setup_outcome: exit=$setup_rc, mkdir-called=$setup_called: $setup_log"
+	done <<'EOF'
+ok 0 yes
+exec-fails 2 no
+empty 2 no
+relative 2 no
+missing 2 no
+file 2 no
+mkdir-fails 2 yes
+EOF
 	t ok-all-pass "$R_OK" 0 "ok ok skip deferred"
 	t ok-bare-repo "$R_BARE" 0 "ok skip skip deferred"
 	unknown_out="$(PF_GROUP=unknown bash "${BASH_SOURCE[0]}" 2>&1)"
@@ -290,6 +331,8 @@ if in_group cl; then
 	CL="$CLD/ok.md" t cl-ok "$R_OK" 0 "ok ok skip deferred"
 	CL="$FIX/CHANGELOG.md" t cl-fixture "$R_OK" 0 "ok ok skip deferred"
 	CL="$CLD/missing-section.md" t cl-missing-section "$R_OK" 1 "fail ok skip deferred"
+	INJECT=(SECTION_SRC="$CLD/ok.md")
+	CL="$CLD/missing-section.md" t cl-inherited-section-src "$R_OK" 1 "fail ok skip deferred" '' cl-missing-section
 	CL="$CLD/no-such-file.md" t cl-missing-file "$R_OK" 1 "fail ok skip deferred"
 	CL="$CLD/absent/nested/CHANGELOG.md" t cl-missing-parent "$R_OK" 1 "fail ok skip deferred" '' cl-missing-file
 	CL="$CLD/empty-section.md" t cl-empty-section "$R_OK" 1 "fail ok skip deferred"
@@ -322,6 +365,38 @@ if in_group cl; then
 	mk cl-tpl-plain ok .release-template.json '{"title_format":"bare"}'
 	t cl-tpl-valid-no-exclusions "$R" 0 "ok ok skip deferred"
 	CL="$CLD/no-such-file.md" t cl-tpl-missing-file "$R" 1 "fail ok skip deferred"
+	cl accented-heading "$H"'## [1.2.3] - 2026-01-01\n\n### Pr\xc3\xa9face\n\n- Thing.\n\n'"$OLD"
+	for template_shape in exclusions plain; do
+		while IFS='|' read -r sample bytes; do
+			name="cl-tpl-bytes-$template_shape-$sample"
+			mk "$name" ok || exit 2
+			template="$R/.release-template.json"
+			if [[ "$template_shape" == exclusions ]]; then
+				printf '{"excluded_sections":["### Pr%bface"]}\n' "$bytes" >"$template"
+			elif [[ "$sample" == multibyte ]]; then
+				# The closed schema has no free-text value without exclusions. Use a UTF-8 BOM.
+				printf '\xef\xbb\xbf{"title_format":"bare"}\n' >"$template"
+			else
+				printf '{"title_format":"bare"}%b\n' "$bytes" >"$template"
+			fi
+			release_pf_commit "$R" "template bytes $sample" || exit 2
+			if [[ "$sample" != multibyte ]]; then
+				t "$name" "$R" 1 "fail ok skip deferred" '' cl-tpl-invalid-bytes
+			elif [[ "$template_shape" == exclusions ]]; then
+				t "$name" "$R" 0 "ok ok skip deferred" '' cl-tpl-valid-no-exclusions
+				CL="$CLD/accented-heading.md" t "$name-applied" "$R" 1 "fail ok skip deferred" '' cl-tpl-only-excluded
+			else
+				t "$name" "$R" 0 "ok ok skip deferred" '' cl-tpl-valid-no-exclusions
+			fi
+		done <<'EOF'
+invalid-utf8|\xff
+multibyte|\xc3\xa9
+nul|\x00
+lone-continuation|\x80
+overlong|\xc0\xaf
+truncated|\xe2\x82
+EOF
+	done
 	mk cl-tpl-jq-empty ok .release-template.json '{'
 	t cl-tpl-invalid-jq-empty "$R" 1 "fail ok skip deferred"
 	mk cl-tpl-unknown-key ok .release-template.json '{"bogus":1}'
@@ -463,6 +538,16 @@ if in_group lk; then
 	t lk-unchanged "$R" 0 "ok ok ok deferred"
 	mk lk-changed-alone lock uv.lock $'version = 2\n'
 	t lk-changed-alone-warns "$R" 0 "ok ok warn deferred"
+	# Git starts configured pagers only on a terminal. The harness captures stdout.
+	# Check the global flag separately so the marker check cannot pass just because of that.
+	pager_marker="$OUTD/pager-called"
+	for command_name in show-ref diff-tree; do
+		"$GIT_REAL" -C "$R" config "pager.$command_name" "touch '$pager_marker'" || exit 2
+	done
+	t lk-local-pagers "$R" 0 "ok ok warn deferred" '' lk-changed-alone-warns
+	[[ ! -e "$pager_marker" ]] || bad 'lk-local-pagers: configured pager ran'
+	grep -q '"\$RELEASE_GIT" --no-pager ' "$LIB/release-preflight.sh" ||
+		bad 'lk-local-pagers: Git wrapper must pass --no-pager'
 	mk lk-changed-with-pyproject lock uv.lock $'version = 2\n' pyproject.toml $'[project]\nname = "demo"\nversion = "1.2.3"\n'
 	t lk-changed-with-pyproject "$R" 0 "ok ok ok deferred"
 	mk lk-pyproject-only lock pyproject.toml $'[project]\nname = "demo"\nversion = "1.2.3"\n'
@@ -662,7 +747,7 @@ if in_group verdict; then
 		printf '#!/bin/sh\nexit %s\n' "$status" >"$EXE/jq$status"
 		chmod +x "$EXE/jq$status"
 	done
-	printf '#!/bin/sh\nif [ "$5:$6" = cat-file:blob ]; then printf "%%s" '\''{"version":"1.2.3"}'\''; exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-blob-error"
+	printf '#!/bin/sh\nif [ "$6:$7" = cat-file:blob ]; then printf "%%s" '\''{"version":"1.2.3"}'\''; exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-blob-error"
 	chmod +x "$EXE/git-blob-error"
 	mk verdict-bad-manifest ok "$PM" "$(M 1.2.2)"
 	bad_manifest="$R"
@@ -671,7 +756,7 @@ if in_group verdict; then
 	mk verdict-bad-template ok .release-template.json '{"bogus":1}'
 	bad_template="$R"
 	REAL_AWK="$(command -v awk)"
-	mkdir -p "$TMP/awk-fault-path"
+	mkdir -p "$TMP/awk-fault-path" || exit 2
 	ln -s "$MINBIN"/{tr,mktemp,rm,gh} "$TMP/awk-fault-path/"
 	cat >"$TMP/awk-fault-path/awk" <<'EOF'
 #!/bin/bash
@@ -691,6 +776,14 @@ EOF
 		INJECT=(PATH="$TMP/awk-fault-path" REAL_AWK="$REAL_AWK" AWK_FAULT="$fault")
 		CL="$CL_PATH" t "verdict-changelog-$fault" "$R_OK" 2 - changelog-unreadable verdict-changelog-unreadable
 	done
+	INJECT=(PATH="$TMP/awk-fault-path" AWK_FAULT=cmp)
+	t verdict-template-byte-check-error "$good_template" 2 - template-unreadable verdict-template-unreadable-blob
+	printf '#!/bin/sh\nprintf "%%s\\n" "%s/missing"\n' "$TMP" >"$TMP/awk-fault-path/mktemp-stub"
+	chmod +x "$TMP/awk-fault-path/mktemp-stub" || exit 2
+	# Replace the symlink in the scratch PATH, never its host executable.
+	mv -f "$TMP/awk-fault-path/mktemp-stub" "$TMP/awk-fault-path/mktemp" || exit 2
+	INJECT=(PATH="$TMP/awk-fault-path")
+	t verdict-scratch-not-created "$R_OK" 2 - scratch-unavailable
 	CL="$CLD" t verdict-changelog-directory "$R_OK" 2 - changelog-unreadable verdict-changelog-unreadable
 	mkdir "$CLD/unsearchable"
 	chmod 000 "$CLD/unsearchable"
@@ -705,7 +798,7 @@ EOF
 		chmod +x "$EXE/git$git_status"
 		SITE=step4-manifest E_GIT="$EXE/git$git_status" t "verdict-target-git-$git_status" "$R_OK" 2 - target-unreadable verdict-target-unreadable
 	done
-	printf '#!/bin/sh\nif [ "$5" = ls-tree ]; then exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-tree-error"
+	printf '#!/bin/sh\nif [ "$6" = ls-tree ]; then exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-tree-error"
 	chmod +x "$EXE/git-tree-error"
 	SITE=step4-manifest E_GIT="$EXE/git-tree-error" t verdict-target-tree-error "$R_OK" 2 - target-unreadable verdict-target-unreadable
 	while read -r outcome manifest_rc manifest_rows template_rc template_rows template_fixture jq_exe git_exe; do
@@ -718,7 +811,7 @@ EOF
 		bad) manifest_repo="$bad_manifest" template_repo="$bad_template" manifest_fixture=s4-behind ;;
 		unreadable-blob)
 			manifest_gate=manifest-unreadable
-			template_gate=template-unreadable
+			template_gate='template-unreadable'
 			;;
 		*)
 			manifest_gate=jq-unresolvable
@@ -774,25 +867,61 @@ if in_group so; then
 	extra --section-out "$OUTD/missing.md"
 	CL="$CLD/missing-section.md" t so-missing-section-writes-nothing "$R_OK" 1 "fail ok skip deferred"
 	[[ ! -e "$OUTD/missing.md" ]] && pass "so-missing: no file" || bad "so-missing: a file was written"
-	# A pre-existing path is refused and left untouched.
+	# Invalid destinations have the same verdict with and without section content.
 	printf 'keep' >"$OUTD/existing.md"
-	extra --section-out "$OUTD/existing.md"
-	CL="$FIX/CHANGELOG.md" t so-refuses-existing-file "$R_OK" 1 - bad-arguments
-	[[ "$(cat "$OUTD/existing.md")" == keep ]] && pass "so-existing: untouched" || bad "so-existing: file was modified"
-	# A repo-local path (worktree, .git) is refused and nothing is created.
-	extra --section-out "$R_OK/section.md"
-	CL="$FIX/CHANGELOG.md" t so-refuses-repo-local-path "$R_OK" 1 - bad-arguments
-	[[ ! -e "$R_OK/section.md" ]] && pass "so-repo-local: nothing created" || bad "so-repo-local: file created in the repo"
-	extra --section-out "$R_OK/.git/section.md"
-	CL="$FIX/CHANGELOG.md" t so-refuses-git-dir-path "$R_OK" 1 - bad-arguments
-	[[ ! -e "$R_OK/.git/section.md" ]] && pass "so-git-dir: nothing created" || bad "so-git-dir: file created in .git"
-	mkdir -p "$R_OK/subdir"
-	extra --section-out "$R_OK/subdir/section.md"
-	CL="$FIX/CHANGELOG.md" t so-refuses-repo-subdir-path "$R_OK" 1 - bad-arguments
+	mkdir -p "$R_OK/subdir" || exit 2
+	ln -s "$OUTD/dangling-target.md" "$OUTD/link.md" || exit 2
+	ln -s "$R_OK" "$OUTD/repo-link" || exit 2
+	while IFS='|' read -r name destination want_rc gate; do
+		fixture="$name"
+		[[ "$name" != so-refuses-empty-leaf && "$name" != so-refuses-empty-argument ]] || fixture=so-refuses-existing-file
+		for section in ok missing-section no-such-file; do
+			extra --section-out "$destination"
+			CL="$CLD/$section.md" t "$name ($section)" "$R_OK" "$want_rc" - "$gate" "$fixture"
+		done
+	done <<EOF
+so-refuses-existing-file|$OUTD/existing.md|1|bad-arguments
+so-refuses-repo-local-path|$R_OK/section.md|1|bad-arguments
+so-refuses-git-dir-path|$R_OK/.git/section.md|1|bad-arguments
+so-refuses-repo-subdir-path|$R_OK/subdir/section.md|1|bad-arguments
+so-refuses-symlink-destination|$OUTD/link.md|1|bad-arguments
+so-refuses-symlinked-parent-into-repo|$OUTD/repo-link/via-link.md|1|bad-arguments
+so-refuses-empty-leaf|$OUTD/|1|bad-arguments
+so-refuses-empty-argument||1|bad-arguments
+so-missing-parent-dir|$OUTD/no-such-dir/x.md|2|section-out-unavailable
+EOF
+	[[ "$(cat "$OUTD/existing.md")" == keep ]] || bad 'so-existing: file was modified'
+	[[ ! -e "$OUTD/dangling-target.md" && ! -e "$OUTD/no-such-dir" ]] || bad 'so-invalid-destination: a path was created'
+	cat >"$EXE/git-dir-fault" <<'EOF'
+#!/bin/sh
+if [ "$6" = rev-parse ] && { [ "$7" = "$GIT_DIR_PROBE" ] || [ "${8-}" = "$GIT_DIR_PROBE" ]; }; then
+	[ "$GIT_DIR_PROBE" != --is-bare-repository ] || printf 'true\n'
+	exit "$GIT_PROBE_RC"
+fi
+exec "$REAL_GIT" "$@"
+EOF
+	chmod +x "$EXE/git-dir-fault" || exit 2
+	for probe in --show-toplevel --absolute-git-dir --git-common-dir; do
+		for git_probe_rc in 0 128; do
+			INJECT=(GIT_DIR_PROBE="$probe" GIT_PROBE_RC="$git_probe_rc" REAL_GIT="$GIT_REAL")
+			extra --section-out "$OUTD/unresolved-repo.md"
+			E_GIT="$EXE/git-dir-fault" t "so-unresolved-repo ($probe, $git_probe_rc)" "$R_OK" 2 - repo-unreadable ar-repo-not-a-directory
+		done
+	done
+	[[ ! -e "$OUTD/unresolved-repo.md" ]] || bad 'so-unresolved-repo: output path was created'
+	"$GIT_REAL" clone -q --bare --no-hardlinks "$R_OK" "$REPOS/bare-git" || exit 2
+	extra --section-out "$OUTD/bare-git.md"
+	CL="$CLD/ok.md" t so-bare-git-repo "$REPOS/bare-git" 0 "ok ok skip deferred" '' so-plain
+	INJECT=(GIT_DIR_PROBE=--is-bare-repository GIT_PROBE_RC=128 REAL_GIT="$GIT_REAL")
+	extra --section-out "$OUTD/unresolved-repo.md"
+	CL="$CLD/ok.md" E_GIT="$EXE/git-dir-fault" t so-bare-git-probe-failed "$REPOS/bare-git" 2 - repo-unreadable ar-repo-not-a-directory
+	[[ ! -e "$OUTD/unresolved-repo.md" ]] || bad 'so-bare-git-probe-failed: output path was created'
 	mk $'so-newline-checkout\n' ok
-	mkdir -p "$R/subdir"
-	extra --section-out "$R/subdir/section.md"
-	CL="$FIX/CHANGELOG.md" t so-refuses-newline-checkout "$R" 1 - bad-arguments so-refuses-repo-local-path
+	mkdir -p "$R/subdir" || exit 2
+	for section in ok missing-section; do
+		extra --section-out "$R/subdir/section.md"
+		CL="$CLD/$section.md" t "so-refuses-newline-checkout ($section)" "$R" 1 - bad-arguments so-refuses-repo-local-path
+	done
 	[[ ! -e "$R/subdir/section.md" ]] || bad 'so-refuses-newline-checkout: file created in the repo'
 	newline_parent="$OUTD/"$'parent\n'
 	mkdir -p "$newline_parent" "$OUTD/parent"
@@ -804,19 +933,6 @@ if in_group so; then
 	mkdir -p "$newline_scratch"
 	SCR="$newline_scratch" t so-newline-scratch-parent "$R_OK" 0 "ok ok skip deferred" '' so-plain
 	rmdir "$newline_scratch"
-	# A symlink at the destination (even dangling) is refused; its target is not created.
-	ln -s "$OUTD/dangling-target.md" "$OUTD/link.md"
-	extra --section-out "$OUTD/link.md"
-	CL="$FIX/CHANGELOG.md" t so-refuses-symlink-destination "$R_OK" 1 - bad-arguments
-	[[ ! -e "$OUTD/dangling-target.md" ]] && pass "so-symlink: target not created" || bad "so-symlink: wrote through the symlink"
-	# A symlinked parent that resolves into the repo is still repo-local.
-	ln -s "$R_OK" "$OUTD/repo-link"
-	extra --section-out "$OUTD/repo-link/via-link.md"
-	CL="$FIX/CHANGELOG.md" t so-refuses-symlinked-parent-into-repo "$R_OK" 1 - bad-arguments
-	[[ ! -e "$R_OK/via-link.md" ]] && pass "so-symlinked-parent: nothing created" || bad "so-symlinked-parent: file created in the repo"
-	# A parent that does not exist is an environment failure.
-	extra --section-out "$OUTD/no-such-dir/x.md"
-	CL="$FIX/CHANGELOG.md" t so-missing-parent-dir "$R_OK" 2 "ok" section-out-unavailable
 fi
 
 # --- diff: the changelog-section verdict equals resync-gate's ----------------
@@ -891,6 +1007,10 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	}
 	# changelog-section: a missing or empty section stops being a failure.
 	mutate changelog cl '{ sub(/1\) add_row changelog-section fail/, "1) add_row changelog-section ok") } { print }' 'FAIL: cl-'
+	mutate template-bytes cl '/bytes_safe "\$2" strict \|\| \{/ { skip=1 } skip && /^\t\t\}/ { skip=0; next } !skip' 'FAIL: cl-tpl-bytes-' release-common.sh
+	mutate scratch-path verdict '/tmp=.*mktemp/ { sub(/ &&$/, " ||") } !/\[\[ "\$tmp" == .*release-preflight\.\*/' 'FAIL: verdict-scratch-not-created:'
+	mutate inherited-section-src cl '!/^unset SECTION_SRC$/' 'FAIL: cl-inherited-section-src:'
+	mutate section-out-validation so '!/^[[:space:]]+validate_section_out$/; /^write_section\(\) \{/ { print "\tvalidate_section_out" }' 'FAIL: so-refuses-existing-file (missing-section):'
 	# manifest-versions: any version string, not the target, is accepted.
 	mutate manifest mf '{ sub(/\.version == \$want/, ".version != null") } { print }' 'FAIL: mf-'
 	mutate empty-manifest-verdict verdict '/case "\$rc:\$verdict" in/ { print "\t\t[[ -n \"$verdict\" || \"$rc\" != 0 ]] || verdict=true" } { print }' 'FAIL: verdict-manifest-empty:'
@@ -901,6 +1021,7 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate inherited-git-dir verdict '!/^unset GIT_DIR/ && !/^[[:space:]]+GIT_ALTERNATE_OBJECT_DIRECTORIES/' 'FAIL: verdict-git-dir-keeps-requested-repo:'
 	# lockfile-churn: the unrelated-churn warning is never raised.
 	mutate lockfile lk '{ sub(/\(\(lock_rc == 1 && project_rc == 0\)\)/, "((lock_rc == 9))") } { print }' 'FAIL: lk-'
+	mutate pager lk '{ sub(/ --no-pager /, " ") } { print }' 'FAIL: lk-local-pagers: Git wrapper must pass --no-pager'
 	# notes-size: the check stops reporting deferred.
 	mutate notes-size base '{ sub(/add_row notes-size deferred/, "add_row notes-size ok") } { print }' 'FAIL: ok-all-pass'
 	# read-only: the script writes into the checkout.

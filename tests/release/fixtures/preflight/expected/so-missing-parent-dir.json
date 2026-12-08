@@ -3,13 +3,7 @@
   "decision": "environment-failure",
   "exit_code": 2,
   "failed_gate": "section-out-unavailable",
-  "rows": [
-    {
-      "check": "changelog-section",
-      "detail": "Publishable CHANGELOG section for 1.2.3",
-      "status": "ok"
-    }
-  ],
+  "rows": null,
   "script": "release-preflight",
   "site": "preflight"
 }

@@ -34,7 +34,7 @@ bad() {
 real() { python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$(command -v "$1")"; }
 JQ_REAL="$(real jq)"
 GIT_REAL="$(real git)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/skein-presence-diff.XXXXXX")"
+TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-presence-diff.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
 TPL_CONTENT='{"title_format":"canonical"}'
@@ -129,7 +129,7 @@ for s in i ii iii iv; do
 	# fallback (`ok`/`drifted`, i.e. CUR_STATE=absent) or fails closed
 	# (`template-marker-unresolvable`, i.e. CUR_STATE=invalid)).
 	bodies_dir="$TMP/bodies-$s"
-	mkdir -p "$bodies_dir"
+	mkdir -p "$bodies_dir" || exit 2
 	printf 'no marker here\n' >"$bodies_dir/v9.9.9.md"
 	printf '[{"tagName":"v9.9.9","name":"v9.9.9"}]' >"$TMP/list-$s.json"
 	printf '["v9.9.9"]' >"$TMP/tags-$s.json"

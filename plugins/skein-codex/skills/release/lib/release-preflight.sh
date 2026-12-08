@@ -84,9 +84,10 @@ need_jq() {
 # Git gives inherited repository locations precedence over -C.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
 	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM
+unset SECTION_SRC
 
 g() {
-	GIT_NO_LAZY_FETCH=1 "$RELEASE_GIT" --no-replace-objects --no-optional-locks -C "$repo" "$@"
+	GIT_NO_LAZY_FETCH=1 "$RELEASE_GIT" --no-pager --no-replace-objects --no-optional-locks -C "$repo" "$@"
 }
 
 target_type="$(g cat-file -t "$head_sha" 2>/dev/null)" && [[ "$target_type" == commit ]] ||
@@ -160,25 +161,39 @@ outside_repo() {
 	done
 }
 
-prepare_section() {
-	local scratch_parent line
+resolve_repo_dirs() {
+	local bare
 	if repo_root="$(g rev-parse --show-toplevel 2>/dev/null && printf '\001')"; then
 		repo_root="${repo_root%$'\n\001'}"
+		[[ "$repo_root" == /* && -d "$repo_root" ]] ||
+			environment_failure repo-unreadable 'Could not resolve the repository worktree'
 	else
+		bare="$(g rev-parse --is-bare-repository 2>/dev/null)" && [[ "$bare" == true ]] ||
+			environment_failure repo-unreadable 'Could not resolve the repository worktree'
 		repo_root="$repo"
 	fi
 	repo_git_dir="$(g rev-parse --absolute-git-dir 2>/dev/null && printf '\001')" ||
 		environment_failure repo-unreadable 'Could not resolve the repository metadata directory'
 	repo_git_dir="${repo_git_dir%$'\n\001'}"
+	[[ "$repo_git_dir" == /* && -d "$repo_git_dir" ]] ||
+		environment_failure repo-unreadable 'Could not resolve the repository metadata directory'
 	repo_common_dir="$(g rev-parse --path-format=absolute --git-common-dir 2>/dev/null && printf '\001')" ||
 		environment_failure repo-unreadable 'Could not resolve the common Git directory'
 	repo_common_dir="${repo_common_dir%$'\n\001'}"
+	[[ "$repo_common_dir" == /* && -d "$repo_common_dir" ]] ||
+		environment_failure repo-unreadable 'Could not resolve the common Git directory'
+}
+
+prepare_section() {
+	local scratch_parent line
+	[[ -n "${repo_root:-}" ]] || resolve_repo_dirs
 	scratch_parent="$(release_physical_dir "${TMPDIR:-/tmp}")" ||
 		environment_failure scratch-unavailable 'Could not resolve the section scratch parent'
 	scratch_parent="${scratch_parent%$'\001'}"
 	outside_repo "$scratch_parent" || environment_failure scratch-unavailable 'Section scratch space must be outside the repository'
 	# The shared section helpers work on files. Keep their scratch bytes outside the checkout.
-	tmp="$(mktemp -d "$scratch_parent/release-preflight.XXXXXX")" ||
+	tmp="$(mktemp -d "$scratch_parent/release-preflight.XXXXXX")" &&
+		[[ "$tmp" == "$scratch_parent"/release-preflight.* && -d "$tmp" ]] ||
 		environment_failure scratch-unavailable 'Could not allocate section scratch space'
 	trap 'rm -rf -- "$tmp"' EXIT
 	CHANGELOG_LF="$tmp/changelog-lf.txt"
@@ -213,6 +228,7 @@ read_exclusions() {
 		add_row changelog-section fail "Committed .release-template.json failed validation ($gate)"
 		return 1
 		;;
+	3) environment_failure template-unreadable 'Could not check the committed template bytes' ;;
 	*) environment_failure jq-unresolvable 'RELEASE_JQ did not return a valid template verdict' ;;
 	esac
 	"$jq_path" -r '(.excluded_sections // [])[]' <"$template_file" |
@@ -220,8 +236,8 @@ read_exclusions() {
 		environment_failure template-unreadable 'Could not read committed excluded_sections'
 }
 
-write_section() {
-	local dir leaf content
+validate_section_out() {
+	local dir leaf
 	case "$section_out" in
 	*/*)
 		dir="${section_out%/*}"
@@ -239,6 +255,10 @@ write_section() {
 	section_out="$dir/$leaf"
 	[[ -n "$leaf" && ! -e "$section_out" && ! -L "$section_out" ]] ||
 		usage '--section-out requires a new file path'
+}
+
+write_section() {
+	local content
 	content="$(section_block "$version" "$exclusions" strict && printf '\001')" ||
 		environment_failure section-out-unavailable 'Could not extract the filtered section'
 	(
@@ -496,6 +516,10 @@ check_lockfile() {
 }
 
 if [[ "$site" == preflight ]]; then
+	if [[ -n "$section_out" ]]; then
+		resolve_repo_dirs
+		validate_section_out
+	fi
 	check_changelog
 fi
 check_manifests

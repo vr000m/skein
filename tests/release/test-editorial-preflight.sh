@@ -6,7 +6,10 @@ SCRIPT=${EDITORIAL_PREFLIGHT_SCRIPT:-"$ROOT/plugins/skein-codex/skills/release/l
 MIRROR=${EDITORIAL_PREFLIGHT_MIRROR:-"$ROOT/plugins/skein/skills/release/lib/editorial-preflight.sh"}
 CHECK_BASH=${TEST_BASH:-/bin/bash}
 LEGACY_SCRIPT=${EDITORIAL_PREFLIGHT_LEGACY:-}
-TMP="$(mktemp -d)"
+if ! TMP="$(mktemp -d)" || [[ "$TMP" != /* || ! -d "$TMP" || "$TMP" -ef / ]]; then
+	printf 'FAIL: could not allocate an absolute editorial test scratch directory\n' >&2
+	exit 2
+fi
 trap 'rm -rf "$TMP"' EXIT
 
 passes=0

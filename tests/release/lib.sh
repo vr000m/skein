@@ -12,6 +12,15 @@
 
 RELEASE_FIXTURES_DIR="${RELEASE_FIXTURES_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures}"
 
+release_test_scratch() {
+	local dir
+	if ! dir="$(mktemp -d "$1")" || [[ "$dir" != /* || ! -d "$dir" || "$dir" -ef / ]]; then
+		printf 'FAIL: could not allocate an absolute release test scratch directory\n' >&2
+		return 2
+	fi
+	printf '%s\n' "$dir"
+}
+
 release_git_env() {
 	export GIT_CONFIG_GLOBAL=/dev/null
 	export GIT_CONFIG_NOSYSTEM=1
@@ -23,6 +32,7 @@ release_git_env() {
 
 # release_commit <repo> <message> <iso-date>
 release_commit() {
+	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	GIT_AUTHOR_DATE="$3" GIT_COMMITTER_DATE="$3" \
 		git -C "$1" -c commit.gpgsign=false commit -q --no-verify -m "$2"
 }
@@ -34,6 +44,7 @@ release_commit() {
 # commit 2.
 release_build_repo() {
 	local case_name="$1" dest="$2" src
+	[[ "$dest" == /* && ! "$dest" -ef / ]] || return 2
 	src="$RELEASE_FIXTURES_DIR/$case_name"
 	[[ -d "$src" ]] || {
 		echo "unknown fixture case: $case_name" >&2
@@ -61,7 +72,7 @@ release_peeled_commits() {
 	echo
 }
 
-# --- release-preflight.sh fixtures (opt-in; release_build_repo is untouched) ---
+# --- opt-in release-preflight.sh fixtures ---
 #
 # release_build_preflight_repo <profile> <empty-dest-dir> builds a repo with
 # version manifests, local tags and (per profile) a tracked uv.lock. Manifest
@@ -81,6 +92,7 @@ release_peeled_commits() {
 
 # release_pf_write <repo> <path> <content> : write content verbatim (printf %s).
 release_pf_write() {
+	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	mkdir -p "$(dirname "$1/$2")" && printf '%s' "$3" >"$1/$2"
 }
 
@@ -102,6 +114,7 @@ release_pf_set_versions() {
 # with a date from the commit count (deterministic, strictly increasing).
 release_pf_commit() {
 	local n date
+	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	n="$(git -C "$1" rev-list --count HEAD 2>/dev/null || echo 0)"
 	printf -v date '2026-03-%02dT00:00:00Z' "$((n + 1))"
 	(
@@ -115,6 +128,7 @@ release_pf_commit() {
 
 # release_pf_tag <repo> <tag> [rev] : lightweight tag (default HEAD).
 release_pf_tag() {
+	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	(
 		release_git_env
 		git -C "$1" tag "$2" "${3:-HEAD}"
@@ -123,6 +137,7 @@ release_pf_tag() {
 
 release_build_preflight_repo() {
 	local profile="$1" dest="$2"
+	[[ "$dest" == /* && ! "$dest" -ef / ]] || return 2
 	(
 		release_git_env
 		git -c commit.gpgsign=false init -q --object-format=sha1 -b main "$dest" || exit 1

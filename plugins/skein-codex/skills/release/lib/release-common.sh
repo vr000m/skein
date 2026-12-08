@@ -124,10 +124,19 @@ release_template_gate() {
 # each gate reading the template bytes on stdin only (redirect from <file>, no
 # file operand, nothing spliced into a command line). Prints the failing gate
 # name on stdout and returns 1; prints nothing and returns 0 when every gate
-# passes. Preflight requests strict verdicts and gets 2 on tool failure.
+# passes. Preflight requests strict verdicts and gets 2 on jq failure or 3
+# when the byte check cannot read or compare its input.
 release_validate_gates() {
+	local rc
 	local -a probe=("${3-}" "$1" "$2")
 	if [[ "${3-}" == strict ]]; then
+		# jq can repair invalid UTF-8 before the JSON gates inspect it.
+		bytes_safe "$2" strict || {
+			rc=$?
+			[[ "$rc" != 3 ]] || return 3
+			printf '%s\n' template-bytes
+			return 1
+		}
 		# Catch JSON parse errors inside jq so a failed launch cannot imitate invalid JSON.
 		release_template_gate "${probe[@]}" jq-empty -ne 'try (reduce inputs as $doc (true; .)) catch false' || return $?
 	else

@@ -8,7 +8,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tests/release/lib.sh
 . "$HERE/lib.sh"
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/skein-release-lib.XXXXXX")"
+TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-release-lib.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
 fail=0

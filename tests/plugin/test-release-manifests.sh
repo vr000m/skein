@@ -62,9 +62,13 @@ else
 fi
 
 # --- 3. Negative self-check --------------------------------------------------
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/skein-manifests.XXXXXX")"
+if ! scratch="$(mktemp -d "${TMPDIR:-/tmp}/skein-manifests.XXXXXX")" ||
+	[[ "$scratch" != /* || ! -d "$scratch" || "$scratch" -ef / ]]; then
+	printf 'FAIL: could not allocate an absolute manifest test scratch directory\n' >&2
+	exit 2
+fi
 trap 'rm -rf "$scratch"' EXIT
-mkdir -p "$scratch/$(dirname "$CLAUDE_PLUGIN")" "$scratch/$(dirname "$CODEX_PLUGIN")"
+mkdir -p "$scratch/$(dirname "$CLAUDE_PLUGIN")" "$scratch/$(dirname "$CODEX_PLUGIN")" || exit 2
 cp "$ROOT_DIR/$CLAUDE_PLUGIN" "$scratch/$CLAUDE_PLUGIN"
 jq '.version = "0.0.0-mismatch"' "$ROOT_DIR/$CODEX_PLUGIN" >"$scratch/$CODEX_PLUGIN"
 if manifest_versions_match "$scratch" 2>/dev/null; then
