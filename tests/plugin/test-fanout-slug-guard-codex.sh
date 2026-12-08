@@ -74,10 +74,10 @@
 # then refused to remove.
 
 set -euo pipefail
-unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
-
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=tests/release/lib.sh
+. "$REPO_ROOT/tests/release/lib.sh"
+release_test_clean_git_env
 FANOUT_SH="$REPO_ROOT/plugins/skein-codex/skills/fan-out/fan-out.sh"
 # The positional setup form is test-only; opt in so the guard cases can drive it.
 export FANOUT_TEST_LITERAL_SLUG=1
@@ -101,12 +101,12 @@ trap 'rm -rf "$WORKDIR"' EXIT
 # --- Scratch repo: one commit on branch main --------------------------------
 SCRATCH="$WORKDIR/repo"
 mkdir -p "$SCRATCH"
-git -C "$SCRATCH" init -q -b main
+release_test_git git -C "$SCRATCH" init -q -b main
 git -C "$SCRATCH" config user.email "test@example.invalid"
 git -C "$SCRATCH" config user.name "slug guard test"
 printf 'seed\n' >"$SCRATCH/README.md"
 git -C "$SCRATCH" add README.md
-git -C "$SCRATCH" commit -q -m "seed"
+release_test_git git -C "$SCRATCH" commit --no-verify -q -m "seed"
 
 # run_setup <slug> — echo rc on line 1, output on the rest. The base is the
 # scratch repo's checked-out branch, main.

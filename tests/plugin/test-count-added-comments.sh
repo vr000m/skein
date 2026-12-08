@@ -5,10 +5,10 @@
 # forms, heredoc bodies, removed lines, markdown markers, an explicit head over
 # a merge commit, and --verbose output).
 set -euo pipefail
-unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
-
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=tests/release/lib.sh
+. "$REPO_ROOT/tests/release/lib.sh"
+release_test_clean_git_env
 COUNTER="$REPO_ROOT/scripts/count-added-comments.sh"
 
 PASS_COUNT=0
@@ -36,7 +36,7 @@ assert_eq() {
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-git init -q -b main .
+release_test_git git init -q -b main .
 git config user.email test@example.invalid
 git config user.name test
 
@@ -47,7 +47,7 @@ cat >a.sh <<'EOF'
 echo hi
 EOF
 git add a.sh
-git commit -q -m base
+release_test_git git commit --no-verify -q -m base
 base="$(git rev-parse HEAD)"
 
 # --- head commit: every case the counter must classify ---------------------
@@ -85,7 +85,7 @@ printf '# jq comment\n.\n' >c.jq
 printf '# just comment\ndefault:\n\tcat <<EOF\n\t# heredoc body in a recipe\n\tEOF\n\t# after recipe heredoc\n' >justfile
 printf '<!-- BEGIN X -->\n# markdown heading\n' >notes.md
 git add a.sh b.py c.jq justfile notes.md
-git commit -q -m head
+release_test_git git commit --no-verify -q -m head
 head1="$(git rev-parse HEAD)"
 
 assert_eq "total over fixture" "9" "$("$COUNTER" "$base" "$head1")"
@@ -109,14 +109,14 @@ esac
 git rm -q -f c.jq
 sed -i.bak '/^# added comment$/d' a.sh && rm -f a.sh.bak
 git add a.sh
-git commit -q -m "remove comments"
+release_test_git git commit --no-verify -q -m "remove comments"
 assert_eq "removed comment lines never count" "0" "$("$COUNTER" "$head1" HEAD)"
 
 # --- explicit head over a merge commit -------------------------------------
 git checkout -q -b feat
 printf '#!/usr/bin/env bash\n# feature comment\n' >d.sh
 git add d.sh
-git commit -q -m feature
+release_test_git git commit --no-verify -q -m feature
 git checkout -q main
 git merge -q --no-ff feat -m merge
 merge="$(git rev-parse HEAD)"
@@ -125,11 +125,11 @@ assert_eq "merge commit measured as M^1 M" "1" "$("$COUNTER" "$merge^1" "$merge"
 # --- interHunkContext must not pull unchanged comments into the count ------
 printf '# keep 1\necho a\n# keep 2\necho b\n' >e.sh
 git add e.sh
-git commit -q -m "e base"
+release_test_git git commit --no-verify -q -m "e base"
 e_base="$(git rev-parse HEAD)"
 printf '# new 1\n# keep 1\necho a\n# keep 2\necho b\n# new 2\n' >e.sh
 git add e.sh
-git commit -q -m "e head"
+release_test_git git commit --no-verify -q -m "e head"
 assert_eq "merged hunks count only added lines" "2" \
 	"$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.interHunkContext GIT_CONFIG_VALUE_0=1000 \
 		"$COUNTER" "$e_base" HEAD)"
@@ -146,51 +146,51 @@ assert_eq "counts the same from a subdirectory" "1" "$(cd sub && "$COUNTER" "$me
 f_base="$(git rev-parse HEAD)"
 printf 'cat <<FIRST <<SECOND\nfirst body\nFIRST\n# second body, not a comment\nSECOND\n# after both\n' >f.sh
 git add f.sh
-git commit -q -m "two heredocs"
+release_test_git git commit --no-verify -q -m "two heredocs"
 assert_eq "both heredoc bodies on one line are skipped" "1" "$("$COUNTER" "$f_base" HEAD)"
 
 # --- an indented justfile recipe shebang is not a comment ------------------
 j_base="$(git rev-parse HEAD)"
 printf 'script:\n    #!/usr/bin/env bash\n    # recipe comment\n    echo hi\n' >>justfile
 git add justfile
-git commit -q -m "shebang recipe"
+release_test_git git commit --no-verify -q -m "shebang recipe"
 assert_eq "justfile recipe shebang is excluded" "1" "$("$COUNTER" "$j_base" HEAD)"
 
 # --- a hyphenated heredoc delimiter still closes its body -------------------
 h_base="$(git rev-parse HEAD)"
 printf "cat <<'END-OF-TEXT'\n# heredoc body, not a comment\nEND-OF-TEXT\n# after the heredoc\n" >h.sh
 git add h.sh
-git commit -q -m "hyphenated heredoc"
+release_test_git git commit --no-verify -q -m "hyphenated heredoc"
 assert_eq "a hyphenated heredoc delimiter is honoured" "1" "$("$COUNTER" "$h_base" HEAD)"
 
 # --- a pure rename adds no comments; an edited rename counts only its edit --
 r_base="$(git rev-parse HEAD)"
 git mv e.sh renamed-e.sh
-git commit -q -m "pure rename"
+release_test_git git commit --no-verify -q -m "pure rename"
 assert_eq "a pure rename counts no comment" "0" "$("$COUNTER" "$r_base" HEAD)"
 r_base="$(git rev-parse HEAD)"
 git mv renamed-e.sh renamed-again.sh
 printf '# added on rename\n' >>renamed-again.sh
 git add renamed-again.sh
-git commit -q -m "rename with an edit"
+release_test_git git commit --no-verify -q -m "rename with an edit"
 assert_eq "a rename with an added comment counts only that comment" "1" "$("$COUNTER" "$r_base" HEAD)"
 
 # --- a rename into a counted file type counts only its edit ----------------
 printf '# kept 1\n# kept 2\necho a\n' >notes.txt
 git add notes.txt
-git commit -q -m "uncounted type"
+release_test_git git commit --no-verify -q -m "uncounted type"
 t_base="$(git rev-parse HEAD)"
 git mv notes.txt notes.sh
 printf '# added on type rename\n' >>notes.sh
 git add notes.sh
-git commit -q -m "rename into a counted type"
+release_test_git git commit --no-verify -q -m "rename into a counted type"
 assert_eq "a rename into a counted type counts only its added comment" "1" "$("$COUNTER" "$t_base" HEAD)"
 
 # --- a numeric heredoc delimiter still closes its body ---------------------
 n_base="$(git rev-parse HEAD)"
 printf "cat <<'123'\n# heredoc body, not a comment\n123\n# after the heredoc\n" >n.sh
 git add n.sh
-git commit -q -m "numeric heredoc"
+release_test_git git commit --no-verify -q -m "numeric heredoc"
 assert_eq "a numeric heredoc delimiter is honoured" "1" "$("$COUNTER" "$n_base" HEAD)"
 
 # --- a heredoc delimiter with a period still closes its body ----------------
@@ -198,7 +198,7 @@ p_base="$(git rev-parse HEAD)"
 printf "cat <<'END.TEXT'\n# heredoc body, not a comment\nEND.TEXT\n# after the heredoc\n" >p.sh
 printf 'cat <<END.TEXT\n# heredoc body, not a comment\nEND.TEXT\n' >>p.sh
 git add p.sh
-git commit -q -m "dotted heredoc"
+release_test_git git commit --no-verify -q -m "dotted heredoc"
 assert_eq "a heredoc delimiter with a period is honoured" "1" "$("$COUNTER" "$p_base" HEAD)"
 
 # --- every shell quoting form of a heredoc delimiter closes its body -------
@@ -214,7 +214,7 @@ q_base="$(git rev-parse HEAD)"
 } >q.sh
 assert_eq "Bash closes every quoted delimiter in the fixture" "6" "$(bash q.sh 2>&1 | grep -c '^# body$')"
 git add q.sh
-git commit -q -m "quoted heredoc delimiters"
+release_test_git git commit --no-verify -q -m "quoted heredoc delimiters"
 assert_eq "backslash, mixed, empty and dash-quoted delimiters are honoured" "1" "$("$COUNTER" "$q_base" HEAD)"
 
 # --- argument handling ------------------------------------------------------

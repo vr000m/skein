@@ -199,19 +199,23 @@ resolve_repo_dirs() {
 }
 
 prepare_section() {
-	local scratch_parent line
+	local scratch_parent scratch_path line
 	[[ -n "${repo_root:-}" ]] || resolve_repo_dirs
 	scratch_parent="$(release_physical_dir "${TMPDIR:-/tmp}")" ||
 		environment_failure scratch-unavailable 'Could not resolve the section scratch parent'
 	scratch_parent="${scratch_parent%$'\001'}"
 	outside_repo "$scratch_parent" || environment_failure scratch-unavailable 'Section scratch space must be outside the repository'
-	# The shared section helpers work on files. Keep their scratch bytes outside the checkout.
-	tmp="$(mktemp -d "$scratch_parent/release-preflight.XXXXXX")" &&
-		[[ "$tmp" == "$scratch_parent"/release-preflight.* && -d "$tmp" ]] || {
-		tmp=''
-		environment_failure scratch-unavailable 'Could not allocate section scratch space'
-	}
+	# Bash can deliver a pending trap as soon as the command substitution returns.
+	# Assign the cleanup path only after the substitution has verified it.
 	trap cleanup_section EXIT
+	trap 'cleanup_section; exit 129' HUP
+	trap 'cleanup_section; exit 130' INT
+	trap 'cleanup_section; exit 143' TERM
+	tmp="$(
+		scratch_path="$(mktemp -d "$scratch_parent/release-preflight.XXXXXX")" &&
+			[[ "$scratch_path" == "$scratch_parent"/release-preflight.* && -d "$scratch_path" ]] &&
+			printf '%s' "$scratch_path"
+	)" || environment_failure scratch-unavailable 'Could not allocate section scratch space'
 	CHANGELOG_LF="$tmp/changelog-lf.txt"
 	CHANGELOG_RAW="$tmp/changelog-raw.txt"
 	exclusions="$tmp/exclusions.txt"
@@ -247,6 +251,7 @@ read_exclusions() {
 		return 1
 		;;
 	3) environment_failure template-unreadable 'Could not check the committed template bytes' ;;
+	4) environment_failure scratch-unavailable 'Section scratch directory is unavailable for template validation' ;;
 	*) environment_failure jq-unresolvable 'RELEASE_JQ did not return a valid template verdict' ;;
 	esac
 	"$jq_path" -r '(.excluded_sections // [])[]' <"$template_file" |
@@ -385,14 +390,18 @@ check_manifests() {
 	local entry bytes path_display verdict package_detail='' package_warning='' problems='' count=0 rc
 	local scope='Only committed files were checked.'
 	if [[ "$site" == preflight ]]; then
-		g show-ref --verify --quiet "refs/tags/v${version}"
+		# --verify --quiet alone returns 1 for both missing and corrupt loose refs.
+		g show-ref --exists "refs/tags/v${version}" >/dev/null 2>&1
 		rc=$?
 		case "$rc" in
 		0)
+			# --exists checks the ref without checking the object it points to.
+			g show-ref --verify --quiet "refs/tags/v${version}" >/dev/null 2>&1 ||
+				environment_failure tags-unreadable 'Could not check the local target tag'
 			add_row manifest-versions skip "Local tag v$version already exists. $scope"
 			return 0
 			;;
-		1) ;;
+		2) ;;
 		*) environment_failure tags-unreadable 'Could not check the local target tag' ;;
 		esac
 	fi
@@ -494,18 +503,19 @@ semver_less() {
 }
 
 check_lockfile() {
-	local tags tag candidate prev='' prev_sha label lock_rc project_rc
+	local tags ref tag_prefix=refs/tags/v candidate prev='' prev_sha label ancestor_rc lock_rc project_rc
 	if [[ -z "$lock_entry" || "$lock_entry" == '040000 '* ]]; then
 		add_row lockfile-churn skip 'No tracked uv.lock at the target commit'
 		return 0
 	fi
-	if ! tags="$(g for-each-ref --format='%(refname:strip=2)' refs/tags 2>/dev/null)"; then
-		add_row lockfile-churn skip 'Could not list local tags'
-		return 0
-	fi
-	while IFS= read -r tag; do
-		[[ "$tag" == v* ]] || continue
-		candidate="${tag#v}"
+	# Git can exit 0 while warning that it omitted a broken ref.
+	tags="$(g for-each-ref --format='%(refname)' refs/tags 2>&1)" ||
+		environment_failure tags-unreadable 'Could not list local tags'
+	while IFS= read -r ref; do
+		[[ -n "$ref" ]] || continue
+		[[ "$ref" == refs/tags/* ]] || environment_failure tags-unreadable 'Could not list local tags'
+		[[ "$ref" == "$tag_prefix"* ]] || continue
+		candidate="${ref#"$tag_prefix"}"
 		[[ "$candidate" =~ $semver ]] || continue
 		semver_less "$candidate" "$version" || continue
 		if [[ -z "$prev" ]] || semver_less "$prev" "$candidate"; then
@@ -517,18 +527,26 @@ check_lockfile() {
 		return 0
 	fi
 	label="v$prev (local tag, unverified against origin)"
-	if ! prev_sha="$(g rev-parse --verify "refs/tags/v${prev}^{commit}" 2>/dev/null)" ||
-		! g merge-base --is-ancestor "$prev_sha" "$head_sha" 2>/dev/null; then
+	prev_sha="$(g rev-parse --verify "refs/tags/v${prev}^{commit}" 2>/dev/null)" &&
+		[[ "$prev_sha" =~ ^[0-9a-fA-F]{40}$ ]] ||
+		environment_failure tags-unreadable "Could not resolve $label to a commit"
+	g merge-base --is-ancestor "$prev_sha" "$head_sha" >/dev/null 2>&1
+	ancestor_rc=$?
+	case "$ancestor_rc" in
+	0) ;;
+	1)
 		add_row lockfile-churn skip "$label could not be verified as an ancestor of the target commit"
 		return 0
-	fi
-	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- uv.lock 2>/dev/null
+		;;
+	*) environment_failure tags-unreadable "Could not check the ancestry of $label" ;;
+	esac
+	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- uv.lock >/dev/null 2>&1
 	lock_rc=$?
-	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- pyproject.toml 2>/dev/null
+	g diff-tree --quiet --no-ext-diff --no-textconv --ignore-submodules=none "$prev_sha" "$head_sha" -- pyproject.toml >/dev/null 2>&1
 	project_rc=$?
-	if ((lock_rc > 1 || project_rc > 1)); then
-		add_row lockfile-churn skip "Could not compare tracked files with $label"
-	elif ((lock_rc == 1 && project_rc == 0)); then
+	((lock_rc <= 1 && project_rc <= 1)) ||
+		environment_failure lockfile-unreadable "Could not compare tracked files with $label"
+	if ((lock_rc == 1 && project_rc == 0)); then
 		add_row lockfile-churn warn "uv.lock changed without a pyproject.toml change since $label"
 	else
 		add_row lockfile-churn ok "No unrelated uv.lock churn since $label"

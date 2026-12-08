@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deterministic git-state builder for the release-skill fixture tests
-# (docs/dev_plans/20260917-refactor-release-skill-structure.md, Phase 1.5,
-# grilled decisions 9 and 19). Sourced, not executed. Static inputs live in
+# (docs/dev_plans/20260917-refactor-release-skill-structure.md).
+# Static inputs live in
 # tests/release/fixtures/; this builds git state only where a script genuinely
 # needs it, in a caller-supplied empty directory. Nothing under tests/ ever
 # carries a nested .git.
@@ -21,15 +21,22 @@ release_test_scratch() {
 	printf '%s\n' "$dir"
 }
 
-release_unset_git_locations() {
+release_test_clean_git_env() {
 	unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-		GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+		GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_CEILING_DIRECTORIES \
+		GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+		GIT_TEMPLATE_DIR
+	export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1
+}
+
+release_test_git() {
+	local executable="$1"
+	shift
+	"$executable" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c tag.gpgsign=false "$@"
 }
 
 release_git_env() {
-	release_unset_git_locations
-	export GIT_CONFIG_GLOBAL=/dev/null
-	export GIT_CONFIG_NOSYSTEM=1
+	release_test_clean_git_env
 	export GIT_AUTHOR_NAME="Release Fixture"
 	export GIT_AUTHOR_EMAIL="fixture@example.invalid"
 	export GIT_COMMITTER_NAME="Release Fixture"
@@ -38,10 +45,10 @@ release_git_env() {
 
 # release_commit <repo> <message> <iso-date>
 release_commit() (
-	release_unset_git_locations
+	release_test_clean_git_env
 	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	GIT_AUTHOR_DATE="$3" GIT_COMMITTER_DATE="$3" \
-		git -C "$1" -c commit.gpgsign=false commit -q --no-verify -m "$2"
+		release_test_git git -C "$1" commit -q --no-verify -m "$2"
 )
 
 # release_build_repo <case-name> <empty-dest-dir>
@@ -59,7 +66,7 @@ release_build_repo() {
 	}
 	(
 		release_git_env
-		git -c commit.gpgsign=false init -q --object-format=sha1 -b main "$dest" || exit 1
+		release_test_git git init -q --object-format=sha1 -b main "$dest" || exit 1
 		cp "$src/CHANGELOG.md" "$dest/CHANGELOG.md"
 		git -C "$dest" add CHANGELOG.md
 		if [[ -f "$src/.release-template.json" ]]; then
@@ -75,7 +82,7 @@ release_build_repo() {
 
 # release_peeled_commits <repo> : prints `<commit1> <commit2>` (oldest first).
 release_peeled_commits() (
-	release_unset_git_locations
+	release_test_clean_git_env
 	git -C "$1" rev-list --reverse HEAD | tr '\n' ' ' | sed 's/ $//'
 	echo
 )
@@ -139,7 +146,7 @@ release_pf_tag() {
 	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	(
 		release_git_env
-		git -C "$1" tag "$2" "${3:-HEAD}"
+		release_test_git git -C "$1" tag "$2" "${3:-HEAD}"
 	)
 }
 
@@ -148,7 +155,7 @@ release_build_preflight_repo() {
 	[[ "$dest" == /* && ! "$dest" -ef / ]] || return 2
 	(
 		release_git_env
-		git -c commit.gpgsign=false init -q --object-format=sha1 -b main "$dest" || exit 1
+		release_test_git git init -q --object-format=sha1 -b main "$dest" || exit 1
 		cp "$RELEASE_FIXTURES_DIR/preflight/CHANGELOG.md" "$dest/CHANGELOG.md" || exit 1
 		case "$profile" in
 		bare) release_pf_commit "$dest" "preflight fixture: bare" ;;

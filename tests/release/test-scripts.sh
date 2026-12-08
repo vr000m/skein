@@ -16,7 +16,7 @@ FIX="$HERE/fixtures"
 GOLDEN="$HERE/golden"
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
-release_unset_git_locations
+release_test_clean_git_env
 
 fail=0
 pass() { echo "PASS: $1"; }
@@ -1646,7 +1646,7 @@ m1_pair() { # recovery current
 	rm -rf "$d" && mkdir -p "$d/repo" "$d/bp" "$d/bg" "$d/xp" "$d/xg" "$d/bn" "$d/bx" "$d/old"
 	(
 		release_git_env
-		"$GIT_REAL" -c commit.gpgsign=false init -q --object-format=sha1 -b main "$d/repo"
+		release_test_git "$GIT_REAL" init -q --object-format=sha1 -b main "$d/repo"
 		{
 			printf '# Changelog\n'
 			for ((n = total + 1; n >= 2; n--)); do printf '\n## [0.%d.0] - 2026-01-01\n\n%s\n' "$n" "${secs[$((n - 2))]}"; done
@@ -1657,14 +1657,14 @@ m1_pair() { # recovery current
 			m1_tpl "$r" >"$d/repo/.release-template.json"
 			"$GIT_REAL" -C "$d/repo" add .release-template.json
 		fi
-		"$GIT_REAL" -C "$d/repo" -c commit.gpgsign=false commit -q --no-verify -m recovery
+		release_test_git "$GIT_REAL" -C "$d/repo" commit -q --no-verify -m recovery
 		if [[ "$c" == notpl ]]; then
 			[[ "$r" == notpl ]] || "$GIT_REAL" -C "$d/repo" rm -q .release-template.json
 		else
 			m1_tpl "$c" >"$d/repo/.release-template.json"
 			"$GIT_REAL" -C "$d/repo" add .release-template.json
 		fi
-		"$GIT_REAL" -C "$d/repo" -c commit.gpgsign=false commit -q --no-verify --allow-empty -m current
+		release_test_git "$GIT_REAL" -C "$d/repo" commit -q --no-verify --allow-empty -m current
 	) || {
 		echo "FAIL: M1 $r->$c: repo build"
 		return
@@ -2135,7 +2135,7 @@ printf '{"v0.1.0": "%s"}\n' "$("$GIT_REAL" -C "$TMP/repo-nh" rev-parse HEAD~1)" 
 	release_git_env
 	printf '{"compare_line_label":"Full diff"}\n' >"$TMP/repo-nh/.release-template.json"
 	"$GIT_REAL" -C "$TMP/repo-nh" add .release-template.json
-	"$GIT_REAL" -C "$TMP/repo-nh" -c commit.gpgsign=false commit -q --no-verify -m current
+	release_test_git "$GIT_REAL" -C "$TMP/repo-nh" commit -q --no-verify -m current
 ) || bad "fixture build nh current"
 for bb in '\000' x; do
 	printf "## What's New\n**Full diff:** literal prose\n\n- Content.\n$bb\n\n<!-- release-template-sha: %s -->\n" "$nh_blob" >"$TMP/r1-nh.md"

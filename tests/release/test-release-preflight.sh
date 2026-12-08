@@ -44,7 +44,7 @@ case "$PF_GROUP" in
 esac
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
-release_unset_git_locations
+release_test_clean_git_env
 
 fail=0 case_bad=0
 pass() { echo "PASS: $1"; }
@@ -208,6 +208,7 @@ t() {
 			exp_names=manifest-versions
 		elif [[ -n "$aborted" && "$want_rows" != *deferred ]]; then
 			exp_names=changelog-section
+			[[ "$want_rows" != *' '* ]] || exp_names+=' manifest-versions'
 		else
 			exp_names="$STD_CHECKS"
 		fi
@@ -593,7 +594,7 @@ if in_group lk; then
 	)"
 	(
 		release_git_env
-		"$GIT_REAL" -C "$R" tag -f v1.2.2 "$side" >/dev/null
+		release_test_git "$GIT_REAL" -C "$R" tag -f v1.2.2 "$side" >/dev/null
 	)
 	t lk-non-ancestor-prev "$R" 0 "ok ok skip deferred"
 	# The highest SemVer tag below the target wins, by number not by text. Tags
@@ -626,7 +627,7 @@ if in_group lk; then
 	(
 		release_git_env
 		"$GIT_REAL" -C "$R" tag -d v1.2.2 >/dev/null
-		"$GIT_REAL" -C "$R" tag -a -m annotated v1.2.2 "$("$GIT_REAL" -C "$R" rev-list --max-parents=0 HEAD)"
+		release_test_git "$GIT_REAL" -C "$R" tag -a -m annotated v1.2.2 "$("$GIT_REAL" -C "$R" rev-list --max-parents=0 HEAD)"
 	)
 	t lk-annotated-prev "$R" 0 "ok ok warn deferred"
 fi
@@ -852,7 +853,97 @@ EOF
 	for rm_status in 1 0; do
 		INJECT=(PATH="$TMP/rm-fault-path" RM_STATUS="$rm_status")
 		EXPECT_SCRATCH_LEAK=1 t "verdict-cleanup-rm-$rm_status" "$R_OK" 2 "ok ok skip deferred" scratch-unavailable verdict-cleanup-rm
+		INJECT=(PATH="$TMP/rm-fault-path" RM_STATUS="$rm_status")
+		EXPECT_SCRATCH_LEAK=1 E_JQ="$EXE/jq127" t "verdict-abort-cleanup-rm-$rm_status" "$R_OK" 2 ok scratch-unavailable verdict-abort-cleanup-rm
 	done
+	mkdir "$TMP/signal-path" || exit 2
+	ln -s "$MINBIN"/{awk,cmp,tr,gh} "$TMP/signal-path/" || exit 2
+	cat >"$TMP/signal-path/rm" <<'EOF'
+#!/bin/sh
+printf '%s\n' cleanup >>"$CLEANUP_LOG"
+exec "$REAL_RM" "$@"
+EOF
+	cat >"$EXE/git-signal" <<'EOF'
+#!/bin/sh
+if [ "$6" = show-ref ]; then
+	: >"$SIGNAL_READY"
+	read -r unblock
+fi
+exec "$REAL_GIT" "$@"
+EOF
+	cat >"$TMP/signal-path/mktemp" <<'EOF'
+#!/bin/sh
+if [ "$SIGNAL_STAGE" = allocation ]; then
+	"$REAL_MKTEMP" "$@" || exit $?
+	: >"$SIGNAL_READY"
+	read -r unblock
+	exit 0
+fi
+exec "$REAL_MKTEMP" "$@"
+EOF
+	chmod +x "$TMP/signal-path/"{rm,mktemp} "$EXE/git-signal" || exit 2
+	# Popen keeps SIGINT from inheriting the ignored disposition of a shell background job.
+	while read -r signal_name signal_stage; do
+		signal_tmp="$TMP/$signal_name-$signal_stage"
+		signal_case="verdict-cleanup-signal-$signal_name-$signal_stage"
+		mkdir "$signal_tmp" || exit 2
+		signal_before="$(snapshot "$R_OK")"
+		if python3 - "$signal_name" "$signal_stage" "$signal_tmp" "$LIB/release-preflight.sh" "$R_OK" \
+			"$("$GIT_REAL" -C "$R_OK" rev-parse HEAD)" "$TMP/signal-path" "$EXE/git-signal" \
+			"$GIT_REAL" "$JQ_REAL" "$MINBIN/rm" "$MINBIN/mktemp" <<'EOF'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+name, stage, tmp, script, repo, sha, path, git_shim, git, jq, rm, mktemp = sys.argv[1:]
+control = Path(tmp)
+scratch = control / "scratch"
+scratch.mkdir()
+ready = control / "ready"
+cleanup = control / "cleanup"
+sig = getattr(signal, name)
+env = dict(
+    PATH=path, TMPDIR=str(scratch), REAL_GIT=git, REAL_RM=rm, REAL_MKTEMP=mktemp,
+    RELEASE_GIT=git_shim, RELEASE_JQ=jq, SIGNAL_READY=str(ready),
+    SIGNAL_STAGE=stage, CLEANUP_LOG=str(cleanup), GIT_CONFIG_GLOBAL=os.devnull,
+    GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+)
+with subprocess.Popen(
+    [script, "--site", "preflight", "--repo", repo, "--head-sha", sha,
+     "--version", "1.2.3", "--changelog", f"{repo}/CHANGELOG.md"],
+    env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+) as child:
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists() and any(scratch.iterdir()), "shim did not block with scratch allocated"
+        child.send_signal(sig)
+        # Bash defers traps until the foreground command finishes.
+        stdout, stderr = child.communicate(timeout=10)
+        assert stdout == b"", stdout
+        assert not list(scratch.iterdir()), "scratch leaked after the signal"
+        assert cleanup.read_text() == "cleanup\n", "cleanup did not run exactly once"
+        assert child.returncode == 128 + sig, (child.returncode, stderr)
+    finally:
+        if child.poll() is None:
+            child.kill()
+EOF
+		then
+			[[ "$(snapshot "$R_OK")" == "$signal_before" && ! -s "$GH_LOG" ]] &&
+				pass "$signal_case" || bad "$signal_case: repo changed or gh ran"
+		else
+			bad "$signal_case: interrupted run did not cleanly exit"
+		fi
+	done <<'EOF'
+SIGTERM allocation
+SIGTERM tag
+SIGINT tag
+SIGHUP tag
+EOF
 	CL="$CLD" t verdict-changelog-directory "$R_OK" 2 - changelog-unreadable verdict-changelog-unreadable
 	mkdir "$CLD/unsearchable"
 	chmod 000 "$CLD/unsearchable"
@@ -870,6 +961,75 @@ EOF
 	printf '#!/bin/sh\nif [ "$6" = ls-tree ]; then exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-tree-error"
 	chmod +x "$EXE/git-tree-error"
 	SITE=step4-manifest E_GIT="$EXE/git-tree-error" t verdict-target-tree-error "$R_OK" 2 - target-unreadable verdict-target-unreadable
+
+	cat >"$EXE/git-tag-fault" <<'EOF'
+#!/bin/bash
+fault() {
+	if ((GIT_STATUS >= 127)); then
+		printf '%s\n' 'partial output before Git failed'
+	fi
+	exit "$GIT_STATUS"
+}
+case "$GIT_PROBE:$6:${7-}" in
+target:show-ref:--exists | list:for-each-ref:* | peel:rev-parse:--verify | ancestry:merge-base:--is-ancestor)
+	fault
+	;;
+lock:diff-tree:*)
+	[[ "${!#}" != uv.lock ]] || fault
+	;;
+project:diff-tree:*)
+	[[ "${!#}" != pyproject.toml ]] || fault
+	;;
+esac
+exec "$REAL_GIT" "$@"
+EOF
+	chmod +x "$EXE/git-tag-fault" || exit 2
+	mk verdict-tags lock
+	tag_repo="$R"
+	while read -r probe status rc rows gate fixture; do
+		INJECT=(REAL_GIT="$GIT_REAL" GIT_PROBE="$probe" GIT_STATUS="$status")
+		[[ "$gate" != - ]] || gate=''
+		E_GIT="$EXE/git-tag-fault" t "verdict-git-$probe-$status" "$tag_repo" "$rc" "${rows//,/ }" "$gate" "$fixture"
+	done <<'EOF'
+target 0 2 ok tags-unreadable verdict-target-tag-unreadable
+target 1 2 ok tags-unreadable verdict-target-tag-unreadable
+target 2 0 ok,ok,ok,deferred - lk-unchanged
+target 127 2 ok tags-unreadable verdict-target-tag-unreadable
+target 128 2 ok tags-unreadable verdict-target-tag-unreadable
+list 0 0 ok,ok,skip,deferred - lk-no-prev-tag
+list 1 2 ok,ok tags-unreadable verdict-tag-list-unreadable
+list 127 2 ok,ok tags-unreadable verdict-tag-list-unreadable
+list 128 2 ok,ok tags-unreadable verdict-tag-list-unreadable
+peel 0 2 ok,ok tags-unreadable verdict-prev-tag-unreadable
+peel 1 2 ok,ok tags-unreadable verdict-prev-tag-unreadable
+peel 127 2 ok,ok tags-unreadable verdict-prev-tag-unreadable
+peel 128 2 ok,ok tags-unreadable verdict-prev-tag-unreadable
+ancestry 0 0 ok,ok,ok,deferred - lk-unchanged
+ancestry 1 0 ok,ok,skip,deferred - lk-non-ancestor-prev
+ancestry 127 2 ok,ok tags-unreadable verdict-tag-ancestry-unreadable
+ancestry 128 2 ok,ok tags-unreadable verdict-tag-ancestry-unreadable
+lock 128 2 ok,ok lockfile-unreadable verdict-lockfile-unreadable
+project 128 2 ok,ok lockfile-unreadable verdict-lockfile-unreadable
+EOF
+	mk verdict-corrupt-target ok
+	mkdir -p "$R/.git/refs/tags"
+	printf 'invalid loose ref\n' >"$R/.git/refs/tags/v1.2.3"
+	t verdict-corrupt-target-tag "$R" 2 ok tags-unreadable verdict-target-tag-unreadable
+	printf '%040d\n' 1 >"$R/.git/refs/tags/v1.2.3"
+	t verdict-dangling-target-tag "$R" 2 ok tags-unreadable verdict-target-tag-unreadable
+	printf 'invalid loose ref\n' >"$tag_repo/.git/refs/tags/v1.2.2"
+	t verdict-corrupt-earlier-tag "$tag_repo" 2 "ok ok" tags-unreadable verdict-tag-list-unreadable
+
+	cat >"$EXE/git-scratch-lost" <<'EOF'
+#!/bin/bash
+if [[ "$6:${7-}" == cat-file:blob ]]; then
+	rm -rf -- "$TMPDIR"/release-preflight.*
+fi
+exec "$REAL_GIT" "$@"
+EOF
+	chmod +x "$EXE/git-scratch-lost" || exit 2
+	INJECT=(REAL_GIT="$GIT_REAL")
+	E_GIT="$EXE/git-scratch-lost" t verdict-strict-template-scratch-lost "$good_template" 2 - scratch-unavailable
 	# Both jq gates require matching status and verdict. A blob read failure
 	# takes precedence over verdict parsing, even with partial bytes on stdout.
 	while read -r outcome manifest_rc manifest_rows template_rc template_rows template_fixture jq_exe git_exe; do
@@ -934,7 +1094,7 @@ EOF
 	for scratch in unset empty missing regular directory; do
 		helper_rc=0
 		helper_out="$(strict_template_with_scratch "$scratch")" || helper_rc=$?
-		helper_expected=2
+		helper_expected=4
 		[[ "$scratch" != directory ]] || helper_expected=0
 		[[ "$helper_rc" == "$helper_expected" && -z "$helper_out" ]] &&
 			pass "verdict-strict-template-scratch-$scratch" ||
@@ -1131,9 +1291,11 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	# changelog-section: a missing or empty section stops being a failure.
 	mutate changelog cl '{ sub(/1\) add_row changelog-section fail/, "1) add_row changelog-section ok") } { print }' 'FAIL: cl-'
 	mutate template-bytes cl '/bytes_safe "\$2" strict \|\| \{/ { skip=1 } skip && /^\t\t\}/ { skip=0; next } !skip' 'FAIL: cl-tpl-bytes-' release-common.sh
-	mutate scratch-path verdict '/\[\[ "\$tmp" == .*release-preflight\.\*/ { sub(/\[\[ .* \]\]/, ":") } { print }' 'FAIL: verdict-scratch-not-created:'
+	mutate scratch-path verdict '/\[\[ "\$scratch_path" == .*release-preflight\.\*/ { sub(/\[\[ .* \]\]/, ":") } { print }' 'FAIL: verdict-scratch-not-created:'
 	mutate cleanup-result verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*/, " || :") } { print }' 'FAIL: verdict-cleanup-rm-1:'
 	mutate cleanup-postcondition verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*/, "") } { print }' 'FAIL: verdict-cleanup-rm-0:'
+	mutate abort-cleanup verdict '{ sub(/if ! cleanup_section; then/, "if false; then") } { print }' 'FAIL: verdict-abort-cleanup-rm-1:'
+	mutate signal-cleanup verdict '!/trap .*exit 143.* TERM/' 'FAIL: verdict-cleanup-signal-SIGTERM-allocation:'
 	mutate inherited-repo-dirs verdict '!/^repo_root=.*repo_git_dir=.*repo_common_dir=/' 'FAIL: verdict-scratch-ignores-inherited-repo-dirs:'
 	mutate normalized-changelog-write verdict '
 		/^prepare_section\(\)/ { normalize = 1 }
@@ -1160,11 +1322,15 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 		{ print }
 	' 'FAIL: verdict-manifest-depth-limit:'
 	mutate template-tool-failure verdict '/gate=.*release_validate_gates/ { print; print "\tif ((rc == 2)); then rc=1; gate=jq-empty; fi"; next } { print }' 'FAIL: verdict-template-empty:'
-	mutate strict-template-scratch verdict '!/\[\[ -d "\$\{tmp:-\}" \]\] \|\| return 2/' 'FAIL: verdict-strict-template-scratch-unset:' release-common.sh
+	mutate strict-template-scratch verdict '/\[\[ -d "\$\{tmp:-\}" \]\] \|\| return 4/ { sub(/return 4/, "return 2") } { print }' 'FAIL: verdict-strict-template-scratch-lost:' release-common.sh
+	mutate strict-template-scratch-mapping verdict '!/4\) environment_failure scratch-unavailable/' 'FAIL: verdict-strict-template-scratch-lost:'
 	mutate manifest-blob-failure verdict '!/environment_failure manifest-unreadable/' 'FAIL: verdict-manifest-unreadable-blob:'
 	mutate changelog-extractor-failure verdict '/out="\$\(section_exact/ { sub(/ \|\| .*/, "") } { print }' 'FAIL: verdict-changelog-exact:' release-common.sh
 	mutate manifest-unpaired-surrogate s4 '/local unicode=/ { $0 = "\tlocal unicode=\047u[0-9a-fA-F]{4}\047" } { print }' 'FAIL: s4-package-unpaired-high ('
 	mutate inherited-git-dir verdict '!/^unset GIT_DIR/ && !/^[[:space:]]+GIT_ALTERNATE_OBJECT_DIRECTORIES/' 'FAIL: verdict-git-dir-keeps-requested-repo:'
+	mutate target-tag-status verdict '/^[[:space:]]+2\) ;;/ { sub(/2\)/, "1 | 2)") } { print }' 'FAIL: verdict-git-target-1:'
+	mutate tag-list-warning verdict '!/== refs\/tags\/\* \]\] \|\| environment_failure/' 'FAIL: verdict-corrupt-earlier-tag:'
+	mutate tag-ancestry-status verdict '/case "\$ancestor_rc" in/ { print "\t((ancestor_rc == 0)) || ancestor_rc=1" } { print }' 'FAIL: verdict-git-ancestry-127:'
 	# lockfile-churn: the unrelated-churn warning is never raised.
 	mutate lockfile lk '{ sub(/\(\(lock_rc == 1 && project_rc == 0\)\)/, "((lock_rc == 9))") } { print }' 'FAIL: lk-'
 	mutate pager lk '{ sub(/ --no-pager /, " ") } { print }' 'FAIL: lk-local-pagers: Git wrapper must pass --no-pager'

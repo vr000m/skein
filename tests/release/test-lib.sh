@@ -5,9 +5,10 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export RELEASE_FIXTURES_DIR="${RELEASE_FIXTURES_DIR:-$HERE/fixtures}"
 # shellcheck source=tests/release/lib.sh
-. "$HERE/lib.sh"
-release_unset_git_locations
+. "${RELEASE_TEST_LIB:-$HERE/lib.sh}"
+release_test_clean_git_env
 
 TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-release-lib.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
@@ -79,6 +80,84 @@ check "preflight lock: v1.2.2 tags the first commit, HEAD is the second" \
 check "preflight lock: HEAD manifests are at 1.2.3" \
 	"$(git -C "$TMP/pf-lock.a" show HEAD:.claude-plugin/plugin.json | jq -r .version)" "1.2.3"
 
+hooks="$TMP/hooks"
+hook_marker="$TMP/hook-ran"
+hostile_config="$TMP/hostile.gitconfig"
+mkdir "$hooks"
+cat >"$hooks/post-commit" <<'EOF'
+#!/bin/sh
+: >"$HOOK_MARKER"
+EOF
+chmod +x "$hooks/post-commit"
+git config --file "$hostile_config" core.hooksPath "$hooks"
+git config --file "$hostile_config" commit.gpgsign true
+git config --file "$hostile_config" tag.gpgsign true
+printf 'direct commit fixture\n' >"$TMP/pf-bare.a/direct.txt"
+git -C "$TMP/pf-bare.a" add direct.txt
+for origin in global system command local; do
+	hook_rc=0
+	(
+		export HOOK_MARKER="$hook_marker"
+		case "$origin" in
+		global)
+			release_git_env
+			GIT_CONFIG_GLOBAL="$hostile_config" release_commit "$TMP/pf-bare.a" "direct fixture commit" "2026-03-02T00:00:00Z"
+			;;
+		system)
+			GIT_CONFIG_NOSYSTEM=0 GIT_CONFIG_SYSTEM="$hostile_config" \
+				release_build_preflight_repo lock "$TMP/hostile-$origin"
+			;;
+		command)
+			GIT_CONFIG_GLOBAL="$hostile_config" GIT_CONFIG_COUNT=2 \
+				GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$hooks" \
+				GIT_CONFIG_KEY_1=tag.gpgsign GIT_CONFIG_VALUE_1=true \
+				release_build_preflight_repo lock "$TMP/hostile-$origin"
+			;;
+		local)
+			release_build_preflight_repo bare "$TMP/hostile-$origin"
+			git -C "$TMP/hostile-$origin" config core.hooksPath "$hooks"
+			git -C "$TMP/hostile-$origin" config commit.gpgsign true
+			git -C "$TMP/hostile-$origin" config tag.gpgsign true
+			release_pf_write "$TMP/hostile-$origin" local.txt "local config fixture"
+			release_pf_commit "$TMP/hostile-$origin" "local fixture commit" || exit 1
+			release_pf_tag "$TMP/hostile-$origin" v1.2.3
+			;;
+		esac
+	) >"$TMP/hostile.log" 2>&1 || hook_rc=$?
+	hook_state=untouched
+	if [[ -e "$hook_marker" ]]; then
+		hook_state=ran
+		rm -f -- "$hook_marker"
+	fi
+	check "fixture config isolation ($origin): hook" "$hook_state" untouched
+	check "fixture config isolation ($origin): build" "$hook_rc" 0
+done
+
+product_git_locations="$(awk '
+	/^unset GIT_DIR / { active = 1 }
+	active {
+		for (i = 1; i <= NF; i++) if ($i ~ /^GIT_[A-Z_]+$/) print $i
+		if ($NF != "\\") exit
+	}
+' "$HERE/../../plugins/skein-codex/skills/release/lib/release-preflight.sh")"
+check 'product Git location list found' "${product_git_locations%%$'\n'*}" GIT_DIR
+while IFS= read -r location; do
+	scrubbed="$(
+		printf -v "$location" '%s' inherited
+		export "${location?}"
+		release_test_clean_git_env
+		printf '%s' "${!location-unset}"
+	)"
+	check "fixture Git location scrub ($location)" "$scrubbed" unset
+done <<<"$product_git_locations"$'\n'GIT_PREFIX
+config_scrubbed="$(
+	export GIT_CONFIG_GLOBAL="$hostile_config" GIT_CONFIG_SYSTEM="$hostile_config" GIT_CONFIG_NOSYSTEM=0
+	export GIT_CONFIG_COUNT=1 GIT_CONFIG_PARAMETERS=hostile
+	release_test_clean_git_env
+	printf '%s\n' "$GIT_CONFIG_GLOBAL:$GIT_CONFIG_SYSTEM:$GIT_CONFIG_NOSYSTEM:${GIT_CONFIG_COUNT-unset}:${GIT_CONFIG_PARAMETERS-unset}"
+)"
+check 'fixture Git config scrub' "$config_scrubbed" /dev/null:/dev/null:1:unset:unset
+
 # Simulate hook Git state with a disposable caller and an alternate index.
 caller="$TMP/untemplated.a"
 caller_head="$(git -C "$caller" rev-parse HEAD)"
@@ -110,5 +189,26 @@ for builder in release_build_repo release_build_preflight_repo release_pf_commit
 		check "$builder ($origin): built fixture" "$rc" 0
 	done
 done
+
+if [[ -z "${RELEASE_TEST_LIB:-}" ]]; then
+	for mutation in hooks locations; do
+		case "$mutation" in
+		hooks)
+			program='{ sub(/ -c core.hooksPath=\/dev\/null/, "") } { print }'
+			want='FAIL: fixture config isolation (local): hook'
+			;;
+		locations)
+			program='{ sub(/GIT_CEILING_DIRECTORIES /, "") } { print }'
+			want='FAIL: fixture Git location scrub (GIT_CEILING_DIRECTORIES)'
+			;;
+		esac
+		mutated_lib="$TMP/lib-$mutation.sh"
+		awk "$program" "$HERE/lib.sh" >"$mutated_lib"
+		test_rc=0
+		RELEASE_TEST_LIB="$mutated_lib" bash "${BASH_SOURCE[0]}" >"$TMP/$mutation.log" 2>&1 || test_rc=$?
+		check "fixture isolation mutation ($mutation): exit" "$test_rc" 1
+		check "fixture isolation mutation ($mutation): detected" "$(grep -Fc "$want" "$TMP/$mutation.log")" 1
+	done
+fi
 
 exit "$fail"

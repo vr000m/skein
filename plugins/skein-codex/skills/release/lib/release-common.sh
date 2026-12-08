@@ -11,10 +11,10 @@
 # the section inputs, with optional SECTION_SRC overriding CHANGELOG_LF.
 # The caller provides its scratch directory as tmp.
 #
-# Script exit-code vocabulary (grilled decision 20): 0 ok, 1 validation failure,
+# Script exit-code vocabulary: 0 ok, 1 validation failure,
 # 2 environment failure. Strict helper return codes:
 #   release_validate_gates: 0 all gates pass, 1 failed gate (name on stdout),
-#     2 scratch directory or jq verdict unavailable, 3 byte-check I/O failure.
+#     2 jq verdict unavailable, 3 byte-check I/O failure, 4 scratch directory unavailable.
 #   section_publishable: 0 publishable, 1 missing or empty after filtering,
 #     2 invalid UTF-8 or NUL bytes, 3 extraction, filter or byte-check failure.
 
@@ -26,8 +26,8 @@ release_physical_dir() {
 	CDPATH='' cd -P -- "$dir" 2>/dev/null && printf '%s\001' "$PWD"
 }
 
-# release_require_exe <VAR_NAME> — the pinned-executable re-check (grilled
-# decision 17): the env var must hold an absolute path to an existing,
+# release_require_exe <VAR_NAME> — the pinned-executable re-check:
+# the env var must hold an absolute path to an existing,
 # executable, non-symlink regular file **whose parent components are also
 # symlink-free**. A non-symlink leaf under a symlinked directory is still a
 # redirectable path (SKILL.md's "require every executable and path component to
@@ -93,10 +93,8 @@ release_emit() {
 	# character and falls back to `[]` when that character isn't `[`/`{`, which
 	# is sufficient to catch the empty-pipeline-failure case above, but it does
 	# not parse or otherwise validate what follows — a value such as
-	# `[] ,"decision":"bogus"` passes this gate and is spliced verbatim (round-3
-	# deep-review security finding, defensive hardening only: not exploitable
-	# today, since every non-null caller passes `jq -c` output, never free-form
-	# or externally-influenced text, into this parameter).
+	# `[] ,"decision":"bogus"` passes this gate and is spliced verbatim.
+	# Callers must supply structured JSON, never free-form text.
 	[[ "$code" =~ ^-?[0-9]+$ ]] || code=1
 	[[ -n "$rows" && ("$rows" == null || "$rows" =~ ^[[:space:]]*[\[{]) ]] || rows="[]"
 	printf '{"case":"%s","decision":"%s","exit_code":%s,"failed_gate":%s,"rows":%s,"script":"%s","site":"%s"}\n' \
@@ -138,7 +136,7 @@ release_validate_gates() {
 	local rc
 	local -a probe=("${3-}" "$1" "$2")
 	if [[ "${3-}" == strict ]]; then
-		[[ -d "${tmp:-}" ]] || return 2
+		[[ -d "${tmp:-}" ]] || return 4
 		# jq can repair invalid UTF-8 before the JSON gates inspect it.
 		bytes_safe "$2" strict || {
 			rc=$?
@@ -175,7 +173,7 @@ section() {
 	fi
 	return 0
 }
-# Complete-header-shape match (round-3 Codex finding): require the exact
+# Complete-header-shape match: require the exact
 # canonical `## [X.Y.Z] - ` prefix (with its single trailing space before the
 # date), never a bare `## [X.Y.Z]` prefix. A bare prefix let a malformed line
 # such as `## [0.1.0]bogus` — not even whitespace/punctuation drift, just

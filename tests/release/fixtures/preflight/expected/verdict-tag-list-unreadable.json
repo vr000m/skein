@@ -1,0 +1,20 @@
+{
+  "case": "untemplated",
+  "decision": "environment-failure",
+  "exit_code": 2,
+  "failed_gate": "tags-unreadable",
+  "rows": [
+    {
+      "check": "changelog-section",
+      "detail": "Publishable CHANGELOG section for 1.2.3",
+      "status": "ok"
+    },
+    {
+      "check": "manifest-versions",
+      "detail": "All 3 version manifests match 1.2.3. Only committed files were checked.",
+      "status": "ok"
+    }
+  ],
+  "script": "release-preflight",
+  "site": "preflight"
+}
