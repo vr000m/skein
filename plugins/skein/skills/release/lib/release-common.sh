@@ -16,7 +16,10 @@
 
 # The sentinel preserves trailing newlines in physical paths through $(...).
 release_physical_dir() {
-	CDPATH='' cd -P -- "$1" 2>/dev/null && printf '%s\001' "$PWD"
+	local dir="$1"
+	# Bash treats a literal "-" as OLDPWD even after --.
+	[[ "$dir" == /* ]] || dir="./$dir"
+	CDPATH='' cd -P -- "$dir" 2>/dev/null && printf '%s\001' "$PWD"
 }
 
 # release_require_exe <VAR_NAME> — the pinned-executable re-check (grilled

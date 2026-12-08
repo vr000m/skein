@@ -12,6 +12,7 @@ lib_dir=${BASH_SOURCE[0]%/*}
 script=release-preflight
 site='' repo='' head_sha='' version='' changelog='' section_out=''
 case_name=untemplated rows='' failed_gate='' jq_path=''
+repo_root='' repo_git_dir='' repo_common_dir=''
 
 abort() {
 	local code="$1" decision="$2" gate="$3" detail="$4" report_rows=null
@@ -203,9 +204,11 @@ prepare_section() {
 	# and marks NULs with an invalid UTF-8 byte, as resync-gate does.
 	tr '\000' '\377' <"$changelog" >"$CHANGELOG_RAW" ||
 		environment_failure changelog-unreadable 'Could not read the CHANGELOG'
-	while IFS= read -r line || [[ -n "$line" ]]; do
-		printf '%s\n' "${line%$'\r'}" || environment_failure scratch-unavailable 'Could not write the normalized CHANGELOG'
-	done <"$CHANGELOG_RAW" >"$CHANGELOG_LF" ||
+	(
+		while IFS= read -r line || [[ -n "$line" ]]; do
+			printf '%s\n' "${line%$'\r'}" || exit 1
+		done
+	) <"$CHANGELOG_RAW" >"$CHANGELOG_LF" ||
 		environment_failure scratch-unavailable 'Could not prepare the normalized CHANGELOG'
 	: >"$exclusions" || environment_failure scratch-unavailable 'Could not initialize the exclusion list'
 }

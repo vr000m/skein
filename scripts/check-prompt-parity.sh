@@ -332,6 +332,9 @@ release_call_line() {
 	local harness="$1" site="$2" name guard call args tail
 	local pins='`RELEASE_JQ`/`RELEASE_GIT` set to the pinned absolute paths'
 	name="$(release_call_script "$site")"
+	if [[ "$name" == release-preflight ]]; then
+		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when manifest discovery requires jq'
+	fi
 	if [[ "$site" == step3-editorial ]]; then
 		if [[ "$harness" == claude ]]; then
 			printf '%s\n' 'Claude transport: require `[ -x "${CLAUDE_PLUGIN_ROOT}/skills/release/lib/editorial-preflight.sh" ]` or hard-stop with `release lib script missing: reinstall the skein plugin`; then use the pinned `env` path with `-i` and the already-pinned Bash path in fixed trusted shell source to run `${CLAUDE_PLUGIN_ROOT}/skills/release/lib/editorial-preflight.sh` with stdin redirected from the locked body file and stdout redirected directly to the guarded raw-result file, then run its `--validate` mode with stdin from that locked raw result and stdout redirected directly to the guarded canonical-result file. Both checker launches must receive an empty environment before Bash starts, excluding `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, and exported functions. Body/result bytes never enter model-authored shell source, argv, environment, or a heredoc.'
@@ -378,7 +381,6 @@ release_call_line() {
 		;;
 	step4-manifest)
 		args='--repo <source top-level> --head-sha <confirmed target SHA> --version X.Y.Z'
-		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when manifest discovery requires jq'
 		tail=" \`--head-sha\` is the confirmed target SHA from Step 4's live-tip check, never a fresh resolution."
 		;;
 	a2-classify)

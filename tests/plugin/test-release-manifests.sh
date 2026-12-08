@@ -11,6 +11,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=tests/release/lib.sh disable=SC1091
+. "$ROOT_DIR/tests/release/lib.sh"
 
 CLAUDE_PLUGIN="plugins/skein/.claude-plugin/plugin.json"
 CODEX_PLUGIN="plugins/skein-codex/.codex-plugin/plugin.json"
@@ -62,11 +64,7 @@ else
 fi
 
 # --- 3. Negative self-check --------------------------------------------------
-if ! scratch="$(mktemp -d "${TMPDIR:-/tmp}/skein-manifests.XXXXXX")" ||
-	[[ "$scratch" != /* || ! -d "$scratch" || "$scratch" -ef / ]]; then
-	printf 'FAIL: could not allocate an absolute manifest test scratch directory\n' >&2
-	exit 2
-fi
+scratch="$(release_test_scratch "${TMPDIR:-/tmp}/skein-manifests.XXXXXX")" || exit 2
 trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/$(dirname "$CLAUDE_PLUGIN")" "$scratch/$(dirname "$CODEX_PLUGIN")" || exit 2
 cp "$ROOT_DIR/$CLAUDE_PLUGIN" "$scratch/$CLAUDE_PLUGIN"

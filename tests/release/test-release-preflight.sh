@@ -114,7 +114,7 @@ snapshot() {
 # the arrays and RAWSET are cleared by `t` after every case.
 SITE=preflight VER=1.2.3 CL='' HEADSHA='' E_GIT="$GIT_REAL" E_JQ="$JQ_REAL"
 EXTRA=() RAW=() RAWSET=''
-INJECT=()
+INJECT=() RUNNER=()
 OUT='' ERR='' RC=0
 CASES=0
 STD_CHECKS='changelog-section manifest-versions lockfile-churn notes-size'
@@ -132,12 +132,26 @@ run_script() {
 	local -a envv=(PATH="$MINBIN" HOME="$TMP/home" TMPDIR="$SCR" LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1)
 	[[ "$E_GIT" == UNSET ]] || envv+=(RELEASE_GIT="$E_GIT")
 	[[ "$E_JQ" == UNSET ]] || envv+=(RELEASE_JQ="$E_JQ")
-	OUT="$(env -i "${envv[@]}" ${INJECT[@]+"${INJECT[@]}"} "$LIB/release-preflight.sh" "$@" 2>"$TMP/stderr")"
+	OUT="$(env -i "${envv[@]}" ${INJECT[@]+"${INJECT[@]}"} ${RUNNER[@]+"${RUNNER[@]}"} "$LIB/release-preflight.sh" "$@" 2>"$TMP/stderr")"
 	RC=$?
 	ERR="$(cat "$TMP/stderr")"
 }
 
-jqc() { "$JQ_REAL" -cS . 2>/dev/null; }
+jqc() {
+	# A normal parse collapses duplicate keys. Require a lossless stream round trip.
+	"$JQ_REAL" -ncSe --stream '
+		[inputs] as $events
+		| [$events | fromstream(.[])] as $docs
+		| select(($docs | length) == 1 and ($docs[0] | type) == "object"
+			and $events == ($docs[0] | [tostream]))
+		| $docs[0]
+	' 2>/dev/null
+}
+
+golden_matches() {
+	local actual expected
+	actual="$(jqc <<<"$1")" && expected="$(jqc <<<"$2")" && [[ "$actual" == "$expected" ]]
+}
 
 # t <name> <repo> <rc> <rows> [gate] [fixture] : run one case and assert the exit code,
 # the row statuses ("-" for rows:null), failed_gate (default: the first failing
@@ -161,7 +175,7 @@ t() {
 	before="$(snapshot "$repo" "$cl")"
 	run_script ${args[@]+"${args[@]}"}
 	after="$(snapshot "$repo" "$cl")"
-	EXTRA=() RAW=() RAWSET='' INJECT=()
+	EXTRA=() RAW=() RAWSET='' INJECT=() RUNNER=()
 	CASES=$((CASES + 1))
 
 	[[ "$RC" == "$want_rc" ]] || bad "$name: exit $RC, want $want_rc (stderr: $ERR)"
@@ -206,7 +220,7 @@ t() {
 	[[ "$got_gate" == "${want_gate:-null}" ]] || bad "${name}: failed_gate '$got_gate', want '${want_gate:-null}'"
 
 	if [[ -f "$exp" ]]; then
-		[[ "$(jqc <<<"$OUT")" == "$(jqc <"$exp")" ]] || bad "$name: output differs from $exp: $OUT"
+		golden_matches "$OUT" "$(<"$exp")" || bad "$name: output differs from $exp: $OUT"
 	elif [[ -n "${RELEASE_PREFLIGHT_WRITE_EXPECTED:-}" ]]; then
 		"$JQ_REAL" -S . <<<"$OUT" >"$exp"
 	else
@@ -280,6 +294,15 @@ R_OK="$R"
 mk bare bare
 R_BARE="$R"
 if in_group base; then
+	canonical='{"rows":[{"check":"a"}]}'
+	golden_matches "$canonical" '{ "rows": [ { "check": "a" } ] }' ||
+		bad 'golden comparer: equivalent documents should match'
+	for duplicate in '{"rows":[],"rows":[{"check":"a"}]}' '{"rows":[{"check":"b","che\u0063k":"a"}]}'; do
+		! golden_matches "$duplicate" "$canonical" && ! golden_matches "$canonical" "$duplicate" ||
+			bad "golden comparer: accepted a duplicate key on one side: $duplicate"
+	done
+	[[ "$case_bad" != 0 ]] || pass 'golden comparer: duplicate keys are rejected on either side'
+
 	mkdir -p "$TMP/setup-bin" || exit 2
 	cat >"$TMP/setup-bin/mktemp" <<'EOF'
 #!/bin/sh
@@ -743,10 +766,34 @@ fi
 
 # --- verdict: tool results are distinct from content failures ----------------
 if in_group verdict; then
+	# Allow the raw copy to reach the file size limit. Normalizing the last line
+	# adds a byte, so the write fails after the stdout redirection has succeeded.
+	cat >"$TMP/limit-file.py" <<'EOF'
+import os
+import resource
+import signal
+import sys
+
+limit = int(sys.argv[1])
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+os.execv(sys.argv[2], sys.argv[2:])
+EOF
+	printf '## [1.2.3] - 2026-01-01\n\n- %04096d' 0 >"$CLD/write-limit.input"
+	RUNNER=("$(real python3)" "$TMP/limit-file.py" "$(wc -c <"$CLD/write-limit.input")")
+	CL="$CLD/write-limit.input" t verdict-changelog-normalization-write "$R_OK" 2 - scratch-unavailable verdict-scratch-not-created
+	[[ "$ERR" == *'Could not prepare the normalized CHANGELOG'* ]] ||
+		bad 'verdict-changelog-normalization-write: the raw write should succeed before normalization fails'
+	INJECT=(TMPDIR="$R_OK" repo_root="$R_BARE" repo_git_dir="$R_BARE/.git" repo_common_dir="$R_BARE/.git")
+	t verdict-scratch-ignores-inherited-repo-dirs "$R_OK" 2 - scratch-unavailable verdict-scratch-not-created
+
 	for status in 0 1 4 5; do
 		printf '#!/bin/sh\nexit %s\n' "$status" >"$EXE/jq$status"
 		chmod +x "$EXE/jq$status"
 	done
+	printf '#!/bin/sh\nprintf "false\\n"\nexit 0\n' >"$EXE/jq-false-on-success"
+	printf '#!/bin/sh\nprintf "true\\n"\nexit 1\n' >"$EXE/jq-true-on-failure"
+	chmod +x "$EXE/"{jq-false-on-success,jq-true-on-failure}
 	printf '#!/bin/sh\nif [ "$6:$7" = cat-file:blob ]; then printf "%%s" '\''{"version":"1.2.3"}'\''; exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-blob-error"
 	chmod +x "$EXE/git-blob-error"
 	mk verdict-bad-manifest ok "$PM" "$(M 1.2.2)"
@@ -801,6 +848,8 @@ EOF
 	printf '#!/bin/sh\nif [ "$6" = ls-tree ]; then exit 128; fi\nexec "%s" "$@"\n' "$GIT_REAL" >"$EXE/git-tree-error"
 	chmod +x "$EXE/git-tree-error"
 	SITE=step4-manifest E_GIT="$EXE/git-tree-error" t verdict-target-tree-error "$R_OK" 2 - target-unreadable verdict-target-unreadable
+	# Both jq gates require matching status and verdict. A blob read failure
+	# takes precedence over verdict parsing, even with partial bytes on stdout.
 	while read -r outcome manifest_rc manifest_rows template_rc template_rows template_fixture jq_exe git_exe; do
 		manifest_repo="$R_OK" template_repo="$good_template"
 		if [[ "$jq_exe" == - ]]; then jq_exe="$JQ_REAL"; else jq_exe="$EXE/$jq_exe"; fi
@@ -827,6 +876,8 @@ bad 1 fail 1 fail,ok,skip,deferred cl-tpl-invalid-unknown-key - -
 empty 2 - 2 - verdict-template-jq-abort jq0 -
 failure-without-verdict 2 - 2 - verdict-template-jq-abort jq1 -
 no-result 2 - 2 - verdict-template-jq-abort jq4 -
+false-on-success 2 - 2 - verdict-template-jq-abort jq-false-on-success -
+true-on-failure 2 - 2 - verdict-template-jq-abort jq-true-on-failure -
 exec-failure 2 - 2 - verdict-template-jq-abort jq127 -
 unexpected-exit 2 - 2 - verdict-template-jq-abort jq5 -
 unreadable-blob 2 - 2 - verdict-template-unreadable-blob - git-blob-error
@@ -843,6 +894,20 @@ if in_group so; then
 	extra --section-out "$OUTD/plain.md"
 	CL="$FIX/CHANGELOG.md" t so-plain "$R_OK" 0 "ok ok skip deferred"
 	so_bytes "$OUTD/plain.md" '### Added\n\n- Thing.\n' && pass "so-plain: exact bytes" || bad "so-plain: section bytes differ"
+	mkdir "$OUTD/-"
+	(
+		cd "$OUTD" || exit 2
+		INJECT=(OLDPWD="$R_OK")
+		extra --section-out -/notes.md
+		CL="$FIX/CHANGELOG.md" t so-dash-section-parent "$R_OK" 0 "ok ok skip deferred" '' so-plain
+		so_bytes "$OUTD/-/notes.md" '### Added\n\n- Thing.\n' ||
+			bad 'so-dash-section-parent: section bytes written to the wrong path'
+		rm -f "$OUTD/-/notes.md"
+		INJECT=(TMPDIR=- OLDPWD="$R_OK")
+		t so-dash-scratch-parent "$R_OK" 0 "ok ok skip deferred" '' ok-all-pass
+		[[ -z "$(ls -A "$OUTD/-")" ]] || bad 'so-dash-scratch-parent: scratch space was left behind'
+		exit "$fail"
+	) || bad 'so-dash-relative-paths: a dash directory case failed'
 	extra --section-out "$OUTD/crlf.md"
 	CL="$CLD/crlf.md" t so-crlf "$R_OK" 0 "ok ok skip deferred"
 	so_bytes "$OUTD/crlf.md" '### Added\r\n\r\n- Thing.\r\n' && pass "so-crlf: CRs preserved" || bad "so-crlf: section bytes differ"
@@ -1009,6 +1074,21 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate changelog cl '{ sub(/1\) add_row changelog-section fail/, "1) add_row changelog-section ok") } { print }' 'FAIL: cl-'
 	mutate template-bytes cl '/bytes_safe "\$2" strict \|\| \{/ { skip=1 } skip && /^\t\t\}/ { skip=0; next } !skip' 'FAIL: cl-tpl-bytes-' release-common.sh
 	mutate scratch-path verdict '/tmp=.*mktemp/ { sub(/ &&$/, " ||") } !/\[\[ "\$tmp" == .*release-preflight\.\*/' 'FAIL: verdict-scratch-not-created:'
+	mutate inherited-repo-dirs verdict '!/^repo_root=.*repo_git_dir=.*repo_common_dir=/' 'FAIL: verdict-scratch-ignores-inherited-repo-dirs:'
+	mutate normalized-changelog-write verdict '
+		/^prepare_section\(\)/ { normalize = 1 }
+		/^read_exclusions\(\)/ { normalize = 0 }
+		normalize && /^\t\($/ { next }
+		normalize && /^\t\twhile / { sub(/^\t/, "") }
+		normalize && /\|\| exit 1$/ {
+			sub(/^\t/, "")
+			sub(/exit 1$/, "environment_failure scratch-unavailable \047Could not write the normalized CHANGELOG\047")
+		}
+		normalize && /^\t\tdone$/ { next }
+		normalize && /^\t\) </ { sub(/\)/, "done") }
+		{ print }
+	' 'FAIL: verdict-changelog-normalization-write: stdout is not exactly one JSON object:'
+	mutate dash-relative-directory so '!/^\t\[\[ "\$dir" == \/\* \]\] \|\| dir="\.\/\$dir"$/' 'FAIL: so-dash-section-parent:' release-common.sh
 	mutate inherited-section-src cl '!/^unset SECTION_SRC$/' 'FAIL: cl-inherited-section-src:'
 	mutate section-out-validation so '!/^[[:space:]]+validate_section_out$/; /^write_section\(\) \{/ { print "\tvalidate_section_out" }' 'FAIL: so-refuses-existing-file (missing-section):'
 	# manifest-versions: any version string, not the target, is accepted.
