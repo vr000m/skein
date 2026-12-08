@@ -5100,6 +5100,15 @@ def test_release_preflight_call_site_appears_once_in_its_region(
         else '"$SKILL_DIR"/lib/release-preflight.sh'
     )
     assert f"then `{script} {site_flag}--repo <source top-level> {args}`" in call
+    trigger = (
+        "manifest discovery requires jq or the target commit holds `.release-template.json`"
+        if site == "preflight"
+        else "the discovered manifest inputs require jq"
+    )
+    assert (
+        " with `RELEASE_GIT` set to its pinned absolute path and "
+        f"`RELEASE_JQ` set to its pinned absolute path when {trigger}."
+    ) in call
 
 
 def _assert_no_unbraced_refspec(text: str) -> None:

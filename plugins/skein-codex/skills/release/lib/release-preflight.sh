@@ -13,9 +13,22 @@ script=release-preflight
 site='' repo='' head_sha='' version='' changelog='' section_out=''
 case_name=untemplated rows='' failed_gate='' jq_path=''
 repo_root='' repo_git_dir='' repo_common_dir=''
+tmp=''
+
+cleanup_section() {
+	local scratch="$tmp"
+	[[ -n "$scratch" ]] || return 0
+	tmp=''
+	trap - EXIT
+	rm -rf -- "$scratch" && [[ ! -e "$scratch" && ! -L "$scratch" ]]
+}
 
 abort() {
 	local code="$1" decision="$2" gate="$3" detail="$4" report_rows=null
+	if ! cleanup_section; then
+		printf '%s.sh: %s\n' "$script" "$detail" >&2
+		code=2 decision=environment-failure gate=scratch-unavailable detail='Could not remove the section scratch directory'
+	fi
 	case "$site" in preflight | step4-manifest) ;; *) site=unknown ;; esac
 	if [[ "$decision" == environment-failure ]]; then
 		[[ -z "$rows" ]] || report_rows="[$rows]"
@@ -194,9 +207,11 @@ prepare_section() {
 	outside_repo "$scratch_parent" || environment_failure scratch-unavailable 'Section scratch space must be outside the repository'
 	# The shared section helpers work on files. Keep their scratch bytes outside the checkout.
 	tmp="$(mktemp -d "$scratch_parent/release-preflight.XXXXXX")" &&
-		[[ "$tmp" == "$scratch_parent"/release-preflight.* && -d "$tmp" ]] ||
+		[[ "$tmp" == "$scratch_parent"/release-preflight.* && -d "$tmp" ]] || {
+		tmp=''
 		environment_failure scratch-unavailable 'Could not allocate section scratch space'
-	trap 'rm -rf -- "$tmp"' EXIT
+	}
+	trap cleanup_section EXIT
 	CHANGELOG_LF="$tmp/changelog-lf.txt"
 	CHANGELOG_RAW="$tmp/changelog-raw.txt"
 	exclusions="$tmp/exclusions.txt"
@@ -421,11 +436,13 @@ check_manifests() {
 			continue
 		fi
 		# Keep a differing package version JSON-quoted so control bytes survive the shell.
+		# The scanner has already checked the JSON syntax. A jq parser error
+		# here (e.g. its nesting limit) must not stand in for a version verdict.
 		# shellcheck disable=SC2016 # $want and $path are jq variables.
 		verdict="$(printf '%s' "$bytes" | "$jq_path" -nce --arg want "$version" --arg path "$entry_path" '
-			try (input | if .version == $want then true
+			input | if .version == $want then true
 			elif $path == "package.json" and (.version | type) == "string" then .version
-			else false end) catch false
+			else false end
 		' 2>/dev/null)"
 		rc=$?
 		case "$rc:$verdict" in
@@ -531,6 +548,7 @@ if [[ "$site" == preflight ]]; then
 	add_row notes-size deferred 'Editorial measurement is deferred to the release skill'
 fi
 
+cleanup_section || environment_failure scratch-unavailable 'Could not remove the section scratch directory'
 if [[ -n "$failed_gate" ]]; then
 	release_emit "$script" "$site" gate-failed 1 "$failed_gate" "[$rows]" "$case_name"
 	exit 1

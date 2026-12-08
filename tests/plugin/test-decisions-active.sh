@@ -3,6 +3,8 @@
 # set of paths, how they are ordered, capped and escaped, and that the selector
 # and validator ship where the plan says (invariant I4).
 set -euo pipefail
+unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SEL="$REPO_ROOT/scripts/decisions-active.sh"
@@ -546,7 +548,7 @@ done
 # with a random path) stands in for it on every platform.
 root="$tmp/r6-mktemp"
 scratch_repo "$root"
-git -C "$root" add -A
+git -C "$root" add -- docs/decisions/20260101-scratch.md docs/dev_plans/plan.md
 git -C "$root" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm init
 mkdir -p "$tmp/failing-mktemp"
 printf '#!/bin/sh\necho "mktemp: failed to create file via template /dev/null/tmp.$$: Not a directory" >&2\nexit 1\n' >"$tmp/failing-mktemp/mktemp"

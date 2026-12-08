@@ -74,6 +74,8 @@
 # then refused to remove.
 
 set -euo pipefail
+unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FANOUT_SH="$REPO_ROOT/plugins/skein/skills/fan-out/fan-out.sh"

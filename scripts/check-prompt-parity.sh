@@ -332,9 +332,6 @@ release_call_line() {
 	local harness="$1" site="$2" name guard call args tail
 	local pins='`RELEASE_JQ`/`RELEASE_GIT` set to the pinned absolute paths'
 	name="$(release_call_script "$site")"
-	if [[ "$name" == release-preflight ]]; then
-		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when manifest discovery requires jq'
-	fi
 	if [[ "$site" == step3-editorial ]]; then
 		if [[ "$harness" == claude ]]; then
 			printf '%s\n' 'Claude transport: require `[ -x "${CLAUDE_PLUGIN_ROOT}/skills/release/lib/editorial-preflight.sh" ]` or hard-stop with `release lib script missing: reinstall the skein plugin`; then use the pinned `env` path with `-i` and the already-pinned Bash path in fixed trusted shell source to run `${CLAUDE_PLUGIN_ROOT}/skills/release/lib/editorial-preflight.sh` with stdin redirected from the locked body file and stdout redirected directly to the guarded raw-result file, then run its `--validate` mode with stdin from that locked raw result and stdout redirected directly to the guarded canonical-result file. Both checker launches must receive an empty environment before Bash starts, excluding `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, and exported functions. Body/result bytes never enter model-authored shell source, argv, environment, or a heredoc.'
@@ -376,10 +373,12 @@ release_call_line() {
 		tail=" \`--body-file\` holds the exact composed body; \`--prev\` is Step 2's PREV tag, omitted when there is none; \`--head-sha\` is the same already-resolved \`TEMPLATE_HEAD_COMMIT\`, never a fresh resolution."
 		;;
 	preflight)
+		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when manifest discovery requires jq or the target commit holds `.release-template.json`'
 		args='--repo <source top-level> --head-sha <PREFLIGHT_HEAD_COMMIT> --version X.Y.Z --changelog <file> [--section-out <file>]'
 		tail=" \`--head-sha\` is mandatory: the script never self-resolves \`HEAD\`, so pass the HEAD commit this mode resolved once. \`--section-out\` takes a new \`mktemp\` path outside the repository; the script writes the filtered notes-size bytes there and nothing else."
 		;;
 	step4-manifest)
+		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when the discovered manifest inputs require jq'
 		args='--repo <source top-level> --head-sha <confirmed target SHA> --version X.Y.Z'
 		tail=" \`--head-sha\` is the confirmed target SHA from Step 4's live-tip check, never a fresh resolution."
 		;;

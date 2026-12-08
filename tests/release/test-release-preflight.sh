@@ -44,6 +44,7 @@ case "$PF_GROUP" in
 esac
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
+release_unset_git_locations
 
 fail=0 case_bad=0
 pass() { echo "PASS: $1"; }
@@ -205,7 +206,7 @@ t() {
 		got_names="$("$JQ_REAL" -r '[.rows[].check]|join(" ")' <<<"$OUT")"
 		if [[ "$SITE" == step4-manifest ]]; then
 			exp_names=manifest-versions
-		elif [[ -n "$aborted" ]]; then
+		elif [[ -n "$aborted" && "$want_rows" != *deferred ]]; then
 			exp_names=changelog-section
 		else
 			exp_names="$STD_CHECKS"
@@ -229,7 +230,12 @@ t() {
 
 	[[ "$before" == "$after" ]] || bad "$name: the repo (or the CHANGELOG) changed during the run"
 	[[ ! -s "$GH_LOG" ]] || bad "$name: gh was called: $(cat "$GH_LOG")"
-	[[ -z "$(ls -A "$SCR")" ]] || bad "$name: scratch space left behind in TMPDIR"
+	if [[ -n "${EXPECT_SCRATCH_LEAK:-}" ]]; then
+		[[ "$(ls -A "$SCR")" == release-preflight.* ]] || bad "$name: cleanup fault did not leave the allocated directory"
+		rm -rf -- "$SCR"/release-preflight.*
+	else
+		[[ -z "$(ls -A "$SCR")" ]] || bad "$name: scratch space left behind in TMPDIR"
+	fi
 	[[ "$case_bad" == 0 ]] && pass "$name"
 	return 0
 }
@@ -798,6 +804,10 @@ EOF
 	chmod +x "$EXE/git-blob-error"
 	mk verdict-bad-manifest ok "$PM" "$(M 1.2.2)"
 	bad_manifest="$R"
+	# Exceed jq's parser limit with valid JSON and a matching version.
+	deep_arrays="$(python3 -c 'print("[" * 10001 + "0" + "]" * 10001)')"
+	mk verdict-deep-manifest bare "$PM" "{\"version\":\"1.2.3\",\"nested\":$deep_arrays}"
+	deep_manifest="$R"
 	mk verdict-good-template ok .release-template.json '{}'
 	good_template="$R"
 	mk verdict-bad-template ok .release-template.json '{"bogus":1}'
@@ -831,6 +841,18 @@ EOF
 	mv -f "$TMP/awk-fault-path/mktemp-stub" "$TMP/awk-fault-path/mktemp" || exit 2
 	INJECT=(PATH="$TMP/awk-fault-path")
 	t verdict-scratch-not-created "$R_OK" 2 - scratch-unavailable
+	# The dedicated TMPDIR must be empty after all three normal exit paths.
+	t verdict-cleanup-success "$R_OK" 0 "ok ok skip deferred" '' ok-all-pass
+	CL="$CLD/missing-section.md" t verdict-cleanup-validation-failure "$R_OK" 1 "fail ok skip deferred" '' cl-missing-section
+	E_JQ="$EXE/jq127" t verdict-cleanup-environment-failure "$R_OK" 2 ok jq-unresolvable ev-jq-exit-127-with-manifests
+	mkdir "$TMP/rm-fault-path" || exit 2
+	ln -s "$MINBIN"/{awk,cmp,tr,mktemp,gh} "$TMP/rm-fault-path/" || exit 2
+	printf '#!/bin/sh\nexit "$RM_STATUS"\n' >"$TMP/rm-fault-path/rm"
+	chmod +x "$TMP/rm-fault-path/rm" || exit 2
+	for rm_status in 1 0; do
+		INJECT=(PATH="$TMP/rm-fault-path" RM_STATUS="$rm_status")
+		EXPECT_SCRATCH_LEAK=1 t "verdict-cleanup-rm-$rm_status" "$R_OK" 2 "ok ok skip deferred" scratch-unavailable verdict-cleanup-rm
+	done
 	CL="$CLD" t verdict-changelog-directory "$R_OK" 2 - changelog-unreadable verdict-changelog-unreadable
 	mkdir "$CLD/unsearchable"
 	chmod 000 "$CLD/unsearchable"
@@ -858,18 +880,25 @@ EOF
 		case "$outcome" in
 		ok) ;;
 		bad) manifest_repo="$bad_manifest" template_repo="$bad_template" manifest_fixture=s4-behind ;;
+		depth-limit)
+			manifest_repo="$deep_manifest"
+			manifest_gate='jq-unresolvable'
+			manifest_fixture='verdict-manifest-jq-abort'
+			;;
 		unreadable-blob)
 			manifest_gate=manifest-unreadable
 			template_gate='template-unreadable'
 			;;
 		*)
-			manifest_gate=jq-unresolvable
-			manifest_fixture=verdict-manifest-jq-abort
-			template_gate=jq-unresolvable
+			manifest_gate='jq-unresolvable'
+			manifest_fixture='verdict-manifest-jq-abort'
+			template_gate='jq-unresolvable'
 			;;
 		esac
 		SITE=step4-manifest E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-manifest-$outcome" "$manifest_repo" "$manifest_rc" "$manifest_rows" "$manifest_gate" "$manifest_fixture"
-		E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-template-$outcome" "$template_repo" "$template_rc" "${template_rows//,/ }" "$template_gate" "$template_fixture"
+		if [[ "$template_rc" != - ]]; then
+			E_JQ="$jq_exe" E_GIT="$git_exe" t "verdict-template-$outcome" "$template_repo" "$template_rc" "${template_rows//,/ }" "$template_gate" "$template_fixture"
+		fi
 	done <<'EOF'
 ok 0 ok 0 ok,ok,skip,deferred cl-tpl-valid-no-exclusions - -
 bad 1 fail 1 fail,ok,skip,deferred cl-tpl-invalid-unknown-key - -
@@ -881,7 +910,36 @@ true-on-failure 2 - 2 - verdict-template-jq-abort jq-true-on-failure -
 exec-failure 2 - 2 - verdict-template-jq-abort jq127 -
 unexpected-exit 2 - 2 - verdict-template-jq-abort jq5 -
 unreadable-blob 2 - 2 - verdict-template-unreadable-blob - git-blob-error
+depth-limit 2 - - - - - -
 EOF
+
+	printf '{}\n' >"$TMP/valid-template.json"
+	mkdir "$TMP/gate-scratch" || exit 2
+	strict_template_with_scratch() {
+		# shellcheck source=plugins/skein/skills/release/lib/release-common.sh
+		. "$LIB/release-common.sh"
+		unset tmp
+		case "$1" in
+		empty) tmp='' ;;
+		missing) tmp="$TMP/missing-gate-scratch" ;;
+		regular) tmp="$TMP/valid-template.json" ;;
+		directory) tmp="$TMP/gate-scratch" ;;
+		esac
+		# A missing scratch directory must be rejected before any byte checks.
+		if [[ "$1" != directory ]]; then
+			bytes_safe() { return 3; }
+		fi
+		release_validate_gates "$JQ_REAL" "$TMP/valid-template.json" strict
+	}
+	for scratch in unset empty missing regular directory; do
+		helper_rc=0
+		helper_out="$(strict_template_with_scratch "$scratch")" || helper_rc=$?
+		helper_expected=2
+		[[ "$scratch" != directory ]] || helper_expected=0
+		[[ "$helper_rc" == "$helper_expected" && -z "$helper_out" ]] &&
+			pass "verdict-strict-template-scratch-$scratch" ||
+			bad "verdict-strict-template-scratch-$scratch: exit $helper_rc, want $helper_expected, stdout '$helper_out'"
+	done
 fi
 
 # --- so: --section-out -------------------------------------------------------
@@ -1073,7 +1131,9 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	# changelog-section: a missing or empty section stops being a failure.
 	mutate changelog cl '{ sub(/1\) add_row changelog-section fail/, "1) add_row changelog-section ok") } { print }' 'FAIL: cl-'
 	mutate template-bytes cl '/bytes_safe "\$2" strict \|\| \{/ { skip=1 } skip && /^\t\t\}/ { skip=0; next } !skip' 'FAIL: cl-tpl-bytes-' release-common.sh
-	mutate scratch-path verdict '/tmp=.*mktemp/ { sub(/ &&$/, " ||") } !/\[\[ "\$tmp" == .*release-preflight\.\*/' 'FAIL: verdict-scratch-not-created:'
+	mutate scratch-path verdict '/\[\[ "\$tmp" == .*release-preflight\.\*/ { sub(/\[\[ .* \]\]/, ":") } { print }' 'FAIL: verdict-scratch-not-created:'
+	mutate cleanup-result verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*/, " || :") } { print }' 'FAIL: verdict-cleanup-rm-1:'
+	mutate cleanup-postcondition verdict '/rm -rf -- "\$scratch" &&/ { sub(/ && .*/, "") } { print }' 'FAIL: verdict-cleanup-rm-0:'
 	mutate inherited-repo-dirs verdict '!/^repo_root=.*repo_git_dir=.*repo_common_dir=/' 'FAIL: verdict-scratch-ignores-inherited-repo-dirs:'
 	mutate normalized-changelog-write verdict '
 		/^prepare_section\(\)/ { normalize = 1 }
@@ -1094,7 +1154,13 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	# manifest-versions: any version string, not the target, is accepted.
 	mutate manifest mf '{ sub(/\.version == \$want/, ".version != null") } { print }' 'FAIL: mf-'
 	mutate empty-manifest-verdict verdict '/case "\$rc:\$verdict" in/ { print "\t\t[[ -n \"$verdict\" || \"$rc\" != 0 ]] || verdict=true" } { print }' 'FAIL: verdict-manifest-empty:'
+	mutate manifest-parser-error verdict '
+		/input \| if \.version/ { sub(/input \|/, "try (input |") }
+		/else false end/ { sub(/else false end/, "else false end) catch false") }
+		{ print }
+	' 'FAIL: verdict-manifest-depth-limit:'
 	mutate template-tool-failure verdict '/gate=.*release_validate_gates/ { print; print "\tif ((rc == 2)); then rc=1; gate=jq-empty; fi"; next } { print }' 'FAIL: verdict-template-empty:'
+	mutate strict-template-scratch verdict '!/\[\[ -d "\$\{tmp:-\}" \]\] \|\| return 2/' 'FAIL: verdict-strict-template-scratch-unset:' release-common.sh
 	mutate manifest-blob-failure verdict '!/environment_failure manifest-unreadable/' 'FAIL: verdict-manifest-unreadable-blob:'
 	mutate changelog-extractor-failure verdict '/out="\$\(section_exact/ { sub(/ \|\| .*/, "") } { print }' 'FAIL: verdict-changelog-exact:' release-common.sh
 	mutate manifest-unpaired-surrogate s4 '/local unicode=/ { $0 = "\tlocal unicode=\047u[0-9a-fA-F]{4}\047" } { print }' 'FAIL: s4-package-unpaired-high ('

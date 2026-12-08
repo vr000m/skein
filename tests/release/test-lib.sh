@@ -7,6 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tests/release/lib.sh
 . "$HERE/lib.sh"
+release_unset_git_locations
 
 TMP="$(release_test_scratch "${TMPDIR:-/tmp}/skein-release-lib.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
@@ -77,5 +78,37 @@ check "preflight lock: v1.2.2 tags the first commit, HEAD is the second" \
 	"$(git -C "$TMP/pf-lock.a" rev-list --max-parents=0 HEAD) 2"
 check "preflight lock: HEAD manifests are at 1.2.3" \
 	"$(git -C "$TMP/pf-lock.a" show HEAD:.claude-plugin/plugin.json | jq -r .version)" "1.2.3"
+
+# Simulate hook Git state with a disposable caller and an alternate index.
+caller="$TMP/untemplated.a"
+caller_head="$(git -C "$caller" rev-parse HEAD)"
+caller_index="$TMP/caller.index"
+for builder in release_build_repo release_build_preflight_repo release_pf_commit; do
+	for origin in index index-and-repo; do
+		dest="$TMP/$builder-$origin"
+		case "$builder" in
+		release_build_repo) args=(templated "$dest") ;;
+		release_build_preflight_repo) args=(lock "$dest") ;;
+		release_pf_commit)
+			release_build_preflight_repo bare "$dest"
+			printf 'new fixture file\n' >"$dest/added.txt"
+			args=("$dest" "add fixture file")
+			;;
+		esac
+		cp "$caller/.git/index" "$caller_index"
+		rc=0
+		if [[ "$origin" == index ]]; then
+			GIT_INDEX_FILE="$caller_index" "$builder" "${args[@]}" >"$TMP/inherited.log" 2>&1 || rc=$?
+		else
+			GIT_INDEX_FILE="$caller_index" GIT_DIR="$caller/.git" GIT_WORK_TREE="$caller" \
+				"$builder" "${args[@]}" >"$TMP/inherited.log" 2>&1 || rc=$?
+		fi
+		index_state=changed
+		cmp -s "$caller_index" "$caller/.git/index" && index_state=unchanged
+		check "$builder ($origin): caller index untouched" "$index_state" unchanged
+		check "$builder ($origin): caller HEAD untouched" "$(git -C "$caller" rev-parse HEAD)" "$caller_head"
+		check "$builder ($origin): built fixture" "$rc" 0
+	done
+done
 
 exit "$fail"

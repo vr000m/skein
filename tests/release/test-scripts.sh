@@ -16,6 +16,7 @@ FIX="$HERE/fixtures"
 GOLDEN="$HERE/golden"
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
+release_unset_git_locations
 
 fail=0
 pass() { echo "PASS: $1"; }

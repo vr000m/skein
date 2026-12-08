@@ -11,8 +11,12 @@
 # the section inputs, with optional SECTION_SRC overriding CHANGELOG_LF.
 # The caller provides its scratch directory as tmp.
 #
-# Exit-code vocabulary (grilled decision 20): 0 ok, 1 validation failure,
-# 2 environment failure.
+# Script exit-code vocabulary (grilled decision 20): 0 ok, 1 validation failure,
+# 2 environment failure. Strict helper return codes:
+#   release_validate_gates: 0 all gates pass, 1 failed gate (name on stdout),
+#     2 scratch directory or jq verdict unavailable, 3 byte-check I/O failure.
+#   section_publishable: 0 publishable, 1 missing or empty after filtering,
+#     2 invalid UTF-8 or NUL bytes, 3 extraction, filter or byte-check failure.
 
 # The sentinel preserves trailing newlines in physical paths through $(...).
 release_physical_dir() {
@@ -127,12 +131,14 @@ release_template_gate() {
 # each gate reading the template bytes on stdin only (redirect from <file>, no
 # file operand, nothing spliced into a command line). Prints the failing gate
 # name on stdout and returns 1; prints nothing and returns 0 when every gate
-# passes. Preflight requests strict verdicts and gets 2 on jq failure or 3
-# when the byte check cannot read or compare its input.
+# passes. Strict mode requires the caller's `tmp` to name an existing scratch
+# directory for the byte check. Regular-file scratch paths are valid for callers
+# using the default mode, which does not use this directory.
 release_validate_gates() {
 	local rc
 	local -a probe=("${3-}" "$1" "$2")
 	if [[ "${3-}" == strict ]]; then
+		[[ -d "${tmp:-}" ]] || return 2
 		# jq can repair invalid UTF-8 before the JSON gates inspect it.
 		bytes_safe "$2" strict || {
 			rc=$?

@@ -23,6 +23,7 @@ LIB="${RELEASE_LIB_DIR:-$ROOT/plugins/skein/skills/release/lib}"
 FIX="$HERE/fixtures"
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
+release_unset_git_locations
 
 fail=0
 pass() { echo "PASS: $1"; }

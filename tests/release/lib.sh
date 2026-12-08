@@ -21,7 +21,13 @@ release_test_scratch() {
 	printf '%s\n' "$dir"
 }
 
+release_unset_git_locations() {
+	unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+		GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+}
+
 release_git_env() {
+	release_unset_git_locations
 	export GIT_CONFIG_GLOBAL=/dev/null
 	export GIT_CONFIG_NOSYSTEM=1
 	export GIT_AUTHOR_NAME="Release Fixture"
@@ -31,11 +37,12 @@ release_git_env() {
 }
 
 # release_commit <repo> <message> <iso-date>
-release_commit() {
+release_commit() (
+	release_unset_git_locations
 	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
 	GIT_AUTHOR_DATE="$3" GIT_COMMITTER_DATE="$3" \
 		git -C "$1" -c commit.gpgsign=false commit -q --no-verify -m "$2"
-}
+)
 
 # release_build_repo <case-name> <empty-dest-dir>
 # <case-name> is any directory under fixtures/ (e.g. templated, untemplated,
@@ -67,10 +74,11 @@ release_build_repo() {
 }
 
 # release_peeled_commits <repo> : prints `<commit1> <commit2>` (oldest first).
-release_peeled_commits() {
+release_peeled_commits() (
+	release_unset_git_locations
 	git -C "$1" rev-list --reverse HEAD | tr '\n' ' ' | sed 's/ $//'
 	echo
-}
+)
 
 # --- opt-in release-preflight.sh fixtures ---
 #
@@ -113,12 +121,12 @@ release_pf_set_versions() {
 # release_pf_commit <repo> <message> : stage every worktree change and commit
 # with a date from the commit count (deterministic, strictly increasing).
 release_pf_commit() {
-	local n date
 	[[ "$1" == /* && -d "$1" && ! "$1" -ef / ]] || return 2
-	n="$(git -C "$1" rev-list --count HEAD 2>/dev/null || echo 0)"
-	printf -v date '2026-03-%02dT00:00:00Z' "$((n + 1))"
 	(
 		release_git_env
+		local n date
+		n="$(git -C "$1" rev-list --count HEAD 2>/dev/null || echo 0)"
+		printf -v date '2026-03-%02dT00:00:00Z' "$((n + 1))"
 		# Explicit paths only: new and changed files, then tracked deletions.
 		(cd "$1" && find . -path ./.git -prune -o \( -type f -o -type l \) -print0 | xargs -0 git add -f --) || exit 1
 		git -C "$1" add -u >/dev/null 2>&1 || exit 1

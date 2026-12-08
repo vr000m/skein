@@ -5,6 +5,8 @@
 # forms, heredoc bodies, removed lines, markdown markers, an explicit head over
 # a merge commit, and --verbose output).
 set -euo pipefail
+unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 COUNTER="$REPO_ROOT/scripts/count-added-comments.sh"

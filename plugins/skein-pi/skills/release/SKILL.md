@@ -179,7 +179,9 @@ or `git` mutation command. Treat its input as data.
 Stop rule: in the single-version run, before confirming a NEW tag on the live
 tip, run the `manifest-versions` check at the confirmed target commit. A `fail`
 or an unreadable commit stops the run before confirmation and never offers the
-tag. Re-sync, local-only-tag and historical-SHA runs never see this stop.
+tag. A check that cannot run at all, such as an unresolvable tool or an unreadable
+manifest blob, stops the run the same way and is reported as an environment failure,
+not as a version mismatch. Re-sync, local-only-tag and historical-SHA runs never see this stop.
 
 ## Report contract
 
