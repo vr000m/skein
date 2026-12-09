@@ -33,14 +33,15 @@ bundle-appliers:
 # `release-baseline-check` is deliberately NOT invoked here: it is a coverage
 # gate, not a parity guard, and it is already a direct dependency of `ci:` —
 # registering it on both paths ran the (slow) pytest collection twice per run.
-parity-tests: parity-tests-scripts parity-tests-release parity-tests-pytest
+parity-tests: parity-tests-scripts parity-tests-release parity-tests-pytest parity-tests-release-preflight
 
 # Parity shards. Each is a plain linewise command list: `check-prompt-parity.sh`
 # stays the first command of the first shard (test-prompt-parity-extended.sh
 # copies the justfile into a fake root and expects its failure text first).
 # Shard contents are balanced on the Ubuntu timings in
 # tests/ci/fixtures/timings.txt: tests/release/test-scripts.sh alone is about
-# ten minutes, so it is the only slow member of the release shard.
+# ten minutes, so it is the only slow member of the release shard. The release
+# preflight test is its own recipe so the `pytest` group (the lightest) runs it.
 parity-tests-scripts:
     ./scripts/check-prompt-parity.sh
     bash tests/parity/test-applier-bundle-parity.sh
@@ -80,6 +81,10 @@ parity-tests-release:
     bash tests/release/test-a2-a25-contract.sh
     bash tests/release/test-presence-differential.sh
     bash tests/release/test-editorial-preflight.sh
+
+# Split out of parity-tests-release so the CI `pytest` group runs it instead of
+# the already-slow parity-release shard.
+parity-tests-release-preflight:
     bash tests/release/test-release-preflight.sh
 
 parity-tests-pytest:

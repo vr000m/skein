@@ -384,6 +384,13 @@ Resolved with the user before the final code-review. None edits text above the r
 - Git floor: stays 2.31; the partial-clone caveat for builds that ignore `GIT_NO_LAZY_FETCH` is documented.
 - Argument errors: exit 1 with `failed_gate: bad-arguments` stays; documented.
 
+### Post-gauntlet code-review outcomes (2026-12-08)
+
+`/code-review xhigh --fix` found 3 important and 8 minor issues. None edits text above the review marker.
+
+- Fixed: the Codex executable-preflight adapter now names Preflight Mode; the Preflight Mode prose no longer claims a pinned Bash (the script runs under its `#!/bin/bash` shebang, which is deliberate); a symlinked or directory root `package.json` no longer needs jq; a manifest over 131072 bytes is reported instead of scanned (plugin manifest `fail`, root `package.json` `warn`); a test pins the duplicated parser context (`VH_AWK`, `VH_AWK_ARGS`, `TRIM_AWK`, `COMPARE_SHAPED_RE`, `UTF8_HIGH`) byte-identical between preflight and the resolver; the preflight test runs in the `pytest` CI group instead of the already-slow `parity-release` group.
+- Documented as known limits, no behaviour change: Step 4 stops when any discovered plugin manifest differs from the target (Decision 2), so independently versioned plugins cannot confirm a new tag through the skill; the lockfile warning can be a false positive in a uv workspace; a root `.codex-plugin/plugin.json` is not discovered.
+
 ## Promoted Decisions
 
 - `docs/decisions/20261207-release-preflight-report-only.md`: Release preflight is a read-only mode of skein:release
@@ -409,7 +416,7 @@ Resolved with the user before the final code-review. None edits text above the r
 
 ### Follow-up Work
 
-- `scan_manifest` is a second hand-written JSON parser (it catches duplicate `version` keys) with a quadratic scan.
+- `scan_manifest` is a second hand-written JSON parser (it catches duplicate `version` keys) with a quadratic scan; the 131072-byte cap bounds the cost but does not remove it.
 - Pi's notes-size wording cannot match the other mirrors because Pi cannot measure.
 - Minor: the CHANGELOG and `site/graph.json` mention checks are weak, and the mutation suite depends on source layout.
 - Plan wording left unchanged because it sits above the review marker: Decision 2 still says every discovered manifest must equal X.Y.Z (a root `package.json` mismatch is now a warning; see the design deltas), and the Test Results and Edge Cases Tested placeholders are unfilled.

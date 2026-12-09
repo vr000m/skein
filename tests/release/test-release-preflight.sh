@@ -605,6 +605,20 @@ if in_group mf; then
 	E_JQ=UNSET t mf-root-package-version-no-jq "$R" 2 "ok" jq-unresolvable
 	mk mf-pkg-malformed bare package.json '{"name":'
 	E_JQ=UNSET t mf-root-package-malformed-no-jq "$R" 1 "ok fail skip deferred"
+	mk mf-pkg-symlink bare
+	ln -s CHANGELOG.md "$R/package.json" || exit 2
+	release_pf_commit "$R" "symlinked package.json" || bad "commit mf-pkg-symlink"
+	E_JQ=UNSET t mf-root-package-symlink-no-jq "$R" 1 "ok fail skip deferred" '' mf-root-package-non-regular-no-jq
+	mk mf-pkg-directory bare package.json/entry '{}'
+	E_JQ=UNSET t mf-root-package-directory-no-jq "$R" 1 "ok fail skip deferred" '' mf-root-package-non-regular-no-jq
+	manifest_body="$(M 1.2.3)"
+	oversize_manifest="$(printf '%s%*s' "$manifest_body" "$((131073 - ${#manifest_body}))" '')"
+	mk mf-plugin-oversize bare "$PM" "$oversize_manifest"
+	E_JQ=UNSET t mf-plugin-oversize "$R" 1 "ok fail skip deferred"
+	mk mf-pkg-oversize bare package.json "$oversize_manifest"
+	E_JQ=UNSET t mf-root-package-oversize "$R" 0 "ok warn skip deferred"
+	mk mf-pkg-at-limit bare package.json "${oversize_manifest% }"
+	t mf-root-package-at-limit "$R" 0 "ok ok skip deferred" '' mf-root-package-version-ok
 	mk mf-pkg-dup bare package.json '{"version":"1.2.2","version":"1.2.3"}'
 	t mf-root-package-duplicate-key "$R" 1 "ok fail skip deferred"
 	mk mf-pkg-non-string bare package.json '{"version":123}'
@@ -1563,6 +1577,17 @@ fi
 
 # --- diff: the changelog-section verdict equals resync-gate's ----------------
 if in_group diff; then
+	for definition in VH_AWK VH_AWK_ARGS TRIM_AWK COMPARE_SHAPED_RE UTF8_HIGH; do
+		case "$definition" in
+		VH_AWK) extract="/^VH_AWK=/,/^}'\$/p" ;;
+		*) extract="/^$definition=/p" ;;
+		esac
+		sed -n "$extract" "$LIB/release-preflight.sh" >"$TMP/parser-preflight" || exit 2
+		sed -n "$extract" "$LIB/resolve-template-marker.sh" >"$TMP/parser-resolver" || exit 2
+		[[ -s "$TMP/parser-preflight" ]] && cmp -s "$TMP/parser-preflight" "$TMP/parser-resolver" &&
+			pass "diff: $definition matches the resolver byte-for-byte" ||
+			bad "diff: $definition missing or differs between preflight and the resolver"
+	done
 	mk diff-tpl ok .release-template.json '{"excluded_sections":["### Internal"]}'
 	R_DT="$R"
 	mk diff-tpl-bad ok .release-template.json '{"bogus":1}'

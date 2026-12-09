@@ -29,7 +29,8 @@ ci_group_exists() {
 # Recipes of one group, one per line. A group lists an aggregate or its leaves,
 # never both. Shards are balanced on the Ubuntu timings in
 # tests/ci/fixtures/timings.txt: tests/release/test-scripts.sh alone takes
-# about ten minutes, so it is the only member of its shard.
+# about ten minutes, so parity-release holds only the slow-leaning release
+# recipe; the release preflight test runs in the lightest regular group, pytest.
 ci_group_recipes() {
 	case "${1:-}" in
 	core) printf '%s\n' lint check-sync check-decisions check-trunk-snippet-parity release-baseline-check check-ci-coverage ;;
@@ -37,7 +38,7 @@ ci_group_recipes() {
 	parity) printf '%s\n' parity-tests-scripts parity-tests-pytest lens-tests reconciliation-tests ci-tests ;;
 	gauntlet-a) printf '%s\n' gauntlet-tests-a pi-tests ;;
 	gauntlet-b) printf '%s\n' gauntlet-tests-b plugin-tests site-tests ;;
-	pytest) printf '%s\n' pytest-tests ;;
+	pytest) printf '%s\n' pytest-tests parity-tests-release-preflight ;;
 	py313) printf '%s\n' pytest-py313-tests ;;
 	*) return 1 ;;
 	esac

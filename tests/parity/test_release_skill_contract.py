@@ -51,7 +51,10 @@ def test_codex_executable_adapter_is_a_single_positioned_divergence() -> None:
     )
     paragraph = lines[position]
     for token in (
-        "Step 1b bootstrap and Audit Step A1",
+        (
+            "Step 1b bootstrap, Audit Step A1 and Preflight Mode apply this paragraph "
+            "together with the invariant immediately above."
+        ),
         "[native-launch.md](native-launch.md)",
         "`node:child_process.spawn` with `shell:false` and an explicit `env:{}`",
         "do not use an ambient shell fallback",

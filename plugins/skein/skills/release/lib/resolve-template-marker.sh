@@ -497,13 +497,12 @@ HEADING_INDENT_RE='^ ? ? ?'
 # optional ones, not `#+` (7+ hashes is paragraph text) and not an interval
 # expression (not every awk supports one).
 HEADING_START_RE="${HEADING_INDENT_RE}##?#?#?#?#?([[:space:]]|\$)"
-# VERSION_HEADER_START_RE is the shared first stage of both header predicates
+# The `vhs` regex is the shared first stage of both header predicates
 # below: a line that opens like a `## [` header modulo whitespace
 # (`    ## [0.0.1] example` stays content). Bracket expressions, not `\[`, so
 # the text survives an awk `-v` value's escape processing. Never a boundary on
 # its own: a Markdown link heading such as `  ## [Migration guide](guide.md)`
 # opens the same way and is content.
-VERSION_HEADER_START_RE="${HEADING_INDENT_RE}##[[:space:]]*[[]"
 # VH_AWK -- the CHANGELOG's TWO header predicates, shared as one awk function
 # prefix. They answer two different questions, so they are two functions:
 #
@@ -551,7 +550,7 @@ function is_boundary(l,   s, j, rest) {
 	rest = substr(s, j + 1)
 	return substr(rest, 1, 1) == "-" || index(rest, vhed) == 1
 }'
-VH_AWK_ARGS=(-v "vhs=$VERSION_HEADER_START_RE" -v "vhed=$(printf '\xe2\x80\x93')")
+VH_AWK_ARGS=(-v 'vhs=^ ? ? ?##[[:space:]]*[[]' -v $'vhed=\xe2\x80\x93')
 # Canonical Format item 2's ONE heading comparison: leading/trailing whitespace
 # trimmed on both sides. Shared, as an awk function prefix, by every program that
 # compares a line against an excluded_sections entry (excluded_headings,

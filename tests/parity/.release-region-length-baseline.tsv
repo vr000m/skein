@@ -141,3 +141,5 @@ audit-mode-end	plugins/skein/skills/release/SKILL.md	31
 preflight-mode	plugins/skein/skills/release/SKILL.md	3164	
 preflight-mode-end	plugins/skein/skills/release/SKILL.md	35	
 step4-manifest	plugins/skein/skills/release/SKILL.md	1470	
+# preflight-mode grew by the shebang/pinned-Bash wording fix (code-review finding)
+preflight-mode	plugins/skein/skills/release/SKILL.md	3519	

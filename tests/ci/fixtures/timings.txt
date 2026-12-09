@@ -60,7 +60,8 @@ command	bash tests/release/test-scripts.sh	587.9
 command	bash tests/release/test-a2-a25-contract.sh	1.4
 command	bash tests/release/test-presence-differential.sh	0.4
 command	bash tests/release/test-editorial-preflight.sh	0.3
-command	bash tests/release/test-release-preflight.sh	60.0
+# Derived from PR #79 CI, not the original timing run: parity-release group 994 s minus test-scripts.sh 587.9 s.
+command	bash tests/release/test-release-preflight.sh	406.0
 command	uv run --with pytest python -m pytest tests/parity/test_skill_md_presence.py -q	0.3
 command	uv run --with pytest python -m pytest tests/parity/test_release_skill_contract.py -q	14.1
 command	uv run --with pytest python -m pytest plugins/skein-codex/skills/release/tests/test_executable_policy.py -q	0.2

@@ -465,7 +465,7 @@ After the report, ask the user which **fixable** versions to act on (`missing-ta
 
 `/release preflight X.Y.Z` runs advisory checks on the current checkout, including feature branches. Require an explicit `X.Y.Z` that matches Step 1 item 2's strict SemVer regex (`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`). Reject `latest` or a missing argument as a usage error (exit `1`). Stop before bootstrapping.
 
-Bootstrap the pinned executables and explicit source Git context as Step 2 specifies, using only the local read path. Pin Git, Bash and the script's helpers (`awk`, `cmp`, `tr`, `mktemp` and `rm`). Use a fixed trusted `PATH` for those helpers.
+Bootstrap the pinned executables and explicit source Git context as Step 2 specifies, using only the local read path. Pin Git and the script's helpers (`awk`, `cmp`, `tr`, `mktemp` and `rm`), and run the script under its `#!/bin/bash` shebang with the operator's trusted system Bash. Use a fixed trusted `PATH` for those helpers.
 
 Resolve `HEAD` once as `PREFLIGHT_HEAD_COMMIT` and require a full SHA-1 commit ID under the scope rule above. Use the working-tree `CHANGELOG.md` under Step 1's data boundary. Read the manifests, release template and lockfile from that commit. Show the commit in the report and say that uncommitted edits to those files were ignored.
 

@@ -207,6 +207,7 @@ function is_boundary(l,   s, j, rest) {
 	return substr(rest, 1, 1) == "-" || index(rest, vhed) == 1
 }'
 TRIM_AWK='function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }'
+# Unlike the resolver, preflight's EXCL_AWK propagates exclusion-list read errors.
 EXCL_AWK="$TRIM_AWK"'
 function load_excl(f, l, rc) { while ((rc = getline l < f) > 0) ex[l] = 1; if (rc < 0) exit 2 }
 function is_h3(t) { return t ~ /^###([[:space:]]|$)/ }'
@@ -435,6 +436,7 @@ scan_manifest() {
 
 check_manifests() {
 	local entry bytes path_display verdict package_detail='' package_warning='' problems='' count=0 rc
+	local blob_size too_large manifest_limit=131072
 	local target_ref="refs/tags/v${version}" found_refs ref found_ref='' target_oid
 	local scope='Only committed files were checked.'
 	if [[ "$site" == preflight ]]; then
@@ -466,13 +468,25 @@ check_manifests() {
 	for entry in ${manifest_entries[@]+"${manifest_entries[@]}"}; do
 		read_entry "$entry"
 		printf -v path_display '%q' "$entry_path"
-		if [[ "$entry_path" != package.json ]]; then
-			need_jq
-		fi
 		if [[ "$entry_mode" != 100644 && "$entry_mode" != 100755 ]]; then
-			need_jq
 			problems+="${problems:+; }$path_display is not a regular-file blob"
 			continue
+		fi
+		blob_size="$(g cat-file -s "$entry_blob" 2>/dev/null)" &&
+			[[ "$blob_size" =~ ^(0|[1-9][0-9]*)$ ]] ||
+			environment_failure manifest-unreadable "Could not read the committed manifest $path_display"
+		if ((${#blob_size} > ${#manifest_limit} || blob_size > manifest_limit)); then
+			too_large="$path_display is too large to scan ($blob_size bytes, limit $manifest_limit)"
+			if [[ "$entry_path" == package.json ]]; then
+				package_warning="$too_large"
+				package_detail="$package_warning"
+			else
+				problems+="${problems:+; }$too_large"
+			fi
+			continue
+		fi
+		if [[ "$entry_path" != package.json ]]; then
+			need_jq
 		fi
 		bytes="$(
 			g cat-file blob "$entry_blob" 2>/dev/null | (
