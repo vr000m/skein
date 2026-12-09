@@ -3,6 +3,7 @@
 import json
 import os
 import selectors
+import shlex
 import shutil
 import subprocess
 import sys
@@ -126,6 +127,54 @@ def rpc_worker(
 
 def tool_results(records):
     return [record for record in records if record.get("type") == "tool_execution_end"]
+
+
+@pytest.mark.parametrize(
+    "command,blocked",
+    [
+        # Match the case table in tests/plugin/test-block-add-all.sh.
+        ("git add -A", True),
+        ("git add --all", True),
+        ("git add .", True),
+        ("git add -A && git commit -m x", True),
+        ("cd x; git add .", True),
+        ("git checkout -b f && git add -A", True),
+        ("git add scripts/a.sh", False),
+        ("git add ./a.sh", False),
+        ("git add -N a.sh", False),
+        ("git commit -am x", False),
+        ("git status", False),
+        ("echo git add", False),
+        ("git add .&&git status", True),
+        ("git add -- ./a.sh", False),
+    ],
+)
+def test_installed_extension_guards_agent_bash(sandbox, tmp_path, command, blocked):
+    pi, env, cwd, agent = sandbox
+    (cwd / "x").mkdir()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_git = fake_bin / "git"
+    fake_git.write_text("#!/bin/sh\nexit 0\n")
+    fake_git.chmod(0o755)
+    # The marker proves whether any part of the Bash tool call executed.
+    shell_command = f'printf started > bash-started\nexport PATH={shlex.quote(str(fake_bin))}:"$PATH"\n{command}'
+    call = {"name": "bash", "arguments": json.dumps({"command": shell_command})}
+    with endpoint(tool_call=call) as (url, requests, _):
+        configure(sandbox, url)
+        package = package_fixture(tmp_path / "installed package")
+        run([pi, "install", str(package)], env, cwd)
+        assert not (agent / "extensions").exists()
+        records, stderr = rpc_worker(
+            sandbox, approve=False, explicit_extension=False, tool_name="bash"
+        )
+    assert stderr == ""
+    assert requests[0]["tools"][0]["function"]["name"] == "bash"
+    (result,) = tool_results(records)
+    assert result["isError"] is blocked
+    assert (cwd / "bash-started").exists() is not blocked
+    if blocked:
+        assert "Stage explicit paths" in result["result"]["content"][0]["text"]
 
 
 def test_extension_approved_worker_end_to_end(sandbox, tmp_path):
