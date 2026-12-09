@@ -2,30 +2,6 @@
 
 Skein provides namespaced skills for Claude Code, Codex and Pi. Use the [contributor reference](docs/contributor-reference.md) for detailed CI, architecture, release and skill workflow contracts.
 
-## Contributing Hygiene
-
-These rules apply to every contributor and agent working in this repo, independent of any personal `~/.claude/CLAUDE.md`.
-
-- **Work on feature branches.** Never commit directly to `main`: branch, implement, update docs, then open a PR.
-- **Never `git add -A`, `git add --all`, or `git add .`.** They sweep untracked scratch and dev-plan files into commits. Stage explicit paths. A PreToolUse hook blocks these for Claude Code, but the rule holds regardless of harness.
-- **Never squash-merge PRs.** Use `gh pr merge --merge --delete-branch` so individual commit history survives.
-- **Check staged files for secrets before committing** — PII, private keys, credentials, tokens. Never commit them.
-- **Run `ruff format` AND `ruff check` before pushing Python changes**, not just `check`.
-- **Run `just ci` before opening or updating a PR**, and background it (a full run exceeds a 2-minute foreground timeout).
-
-### Commit & push cadence
-
-Commit at verified checkpoints (a finished logical unit with lint and targeted tests green) on a feature branch; push only at a gate: the full local suite is green and the work is converged, or the user asks for CI. Skills never push on their own, so a skill prompt must not tell an agent or the conductor to `git push`. The allowlisted exceptions are the `release` skills (tag push, after explicit confirmation), the two pushes in each mirror's `fan-out.sh publish` (the base branch, then the approved task tip OID, run from the base branch's checkout root after the user picks option 2; the fan-out SKILL.md files hold no push), and existing "Do NOT run `git push`" prohibitions. `tests/parity/test-no-ungated-push.sh` pins the per-file push counts under `plugins/`; `fan-out.sh` is the only non-Markdown file exempt from zero tolerance, at a pinned count of two. A new push needs a deliberate allowlist edit. `just push` runs `ci-fast` before `git push` and does not satisfy the push-cadence gate.
-
-### Comment policy
-
-Comment only a non-obvious why. Never add a comment that restates the code, and never add a comment that excuses a hack: fix the hack, or report it.
-
-- Exempt: docstrings, linter and type pragmas, license headers, and TODOs that link an issue (a full issue URL or `#N`).
-- When you touch code, delete a touched comment only if it is a tautology or stale and lies inside a hunk or function the change already touches. No sweeping cleanup; minimal impact still applies.
-- The Documentation Lens reports an added excuse comment (hack, workaround, temporary, "for now", or a TODO without an issue link) as an Important finding whose summary begins with exactly `Excuse:`. It reports a tautology or a stale comment as Minor.
-- A comment that records a cross-file or long-lived decision stays in place. Report it as `Decision candidate: <file:line> <why>` so a person can promote it. Where a comment would explain a design choice a record covers, point at the record instead: `see docs/decisions/<file>` (the form is defined in `docs/decisions/README.md`).
-
 ## Commands
 
 ```bash
@@ -39,7 +15,7 @@ just lens-tests                  # disk-first lens results: persist-lens-result 
 just release-script-tests         # Release library, schema, template and read-only release preflight checks
 just reconciliation-tests        # Reconciliation parity + fixture + renderer + determinism suite + review-plan state persistence + report-template lint
 just lint-scripts                # shellcheck + shfmt on scripts/ and review-gauntlet's lib/
-just plugin-tests                # Plugin-level guards + skill-script guard suites: CLAUDE.md hygiene + manifest checks (incl. AGENTS.md recipe registration and the skein both-manifests-equal-version check, `test-release-manifests.sh`) + temp-path lint + fan-out slug/base-branch guards
+just plugin-tests                # Plugin-level guards + skill-script guard suites: the `git add -A` hook guard + manifest checks (incl. AGENTS.md recipe registration and the skein both-manifests-equal-version check, `test-release-manifests.sh`) + temp-path lint + fan-out slug/base-branch guards
 just noqa-probe                  # Diagnostic (not a suite member): does ~/.claude/hooks/format-on-edit.sh strip `# noqa`? Hook is sync-computer-owned
 just lint-python                 # ruff format --check + ruff check (rule set = ruff defaults at the `SKEIN_CI_RUFF` pin in `ci-tools.env`; docs/ excluded, see ruff.toml)
 just lint                        # lint-python + lint-scripts
