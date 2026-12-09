@@ -1,9 +1,9 @@
 # skein — project instructions
 
-Global preferences live in `~/.claude/CLAUDE.md` (owned by sync-computer). This file holds only what is specific to skein. Architecture, mirror conventions, and the full release procedure are in `AGENTS.md`; read it before editing skills.
+Global preferences live in `~/.claude/CLAUDE.md` (owned by sync-computer). This file holds only what is specific to skein. Read [AGENTS.md](../AGENTS.md) before editing skills. See the [contributor reference](../docs/contributor-reference.md) for architecture, mirror conventions, and release details.
 
 ## Releases
-- **Cut and re-sync releases through `skein:release`.** Use `/release X.Y.Z` after the release-bearing PR is merged and local `main` is current; do not hand-run `git tag` + `gh release create`. Bump the version in both plugin manifests (see AGENTS.md "Cutting a release").
+- **Cut and re-sync releases through `skein:release`.** Use `/release X.Y.Z` after the release-bearing PR is merged and local `main` is current; do not hand-run `git tag` + `gh release create`. Bump the version in both plugin manifests (see the [release procedure](../docs/contributor-reference.md#cutting-a-release)).
 
 ## Review gates
 - When the skein plugin is available, run `skein:review-gauntlet` (or set a dev-plan's **Review Gates:** field) rather than hand-running the gates. Otherwise hand-run `/code-review` and `/security-review` before merging (`/deep-review` is a skein skill and is not available either).
