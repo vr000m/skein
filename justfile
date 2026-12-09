@@ -197,7 +197,7 @@ lint-scripts:
 # arbitrary HEAD. tests/plugin/noqa-probe.sh is not listed either -- see the
 # `noqa-probe` recipe below.)
 plugin-tests:
-    bash tests/plugin/test-claude-md-hygiene.sh
+    bash tests/plugin/test-block-add-all.sh
     bash tests/plugin/test_manifests.sh
     bash tests/plugin/test-lint-temp-paths.sh
     bash tests/plugin/test-fanout-slug-guard.sh

@@ -109,7 +109,7 @@ command	bash tests/reconciliation/test-review-plan-state.sh	1.1
 command	bash tests/reconciliation/test-deep-review-state.sh	1.2
 command	./scripts/check-report-templates.sh	0.0
 command	bash tests/reconciliation/test-check-report-templates.sh	0.1
-command	bash tests/plugin/test-claude-md-hygiene.sh	0.0
+command	bash tests/plugin/test-block-add-all.sh	0.0
 command	bash tests/plugin/test_manifests.sh	0.1
 command	bash tests/plugin/test-lint-temp-paths.sh	0.1
 command	bash tests/plugin/test-fanout-slug-guard.sh	2.2
