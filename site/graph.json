@@ -56,7 +56,7 @@
       "kind": "skill",
       "lane": "build",
       "summary": "Runs the plan phase by phase.",
-      "detail": "Walks a reviewed plan one phase at a time. Each phase's implementation, test, and fix loop runs in a clean-context subagent, so the main session stays a conductor and does not run out of context. The skill writes state to `.conduct/`, so `--resume` picks up an interrupted run.",
+      "detail": "Walks a reviewed plan one phase at a time. Each phase's implementation, test, and fix loop runs in a clean-context subagent, so the main session stays a conductor and does not run out of context. The skill writes state to `.conduct/`, so `--resume` picks up an interrupted run. A phase stops before any worker runs if no test command resolves; pass `--test-cmd` or opt out with `--no-tests`.",
       "cmd": "/skein:conduct docs/dev_plans/my-plan.md"
     },
     {
