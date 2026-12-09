@@ -53,7 +53,7 @@ jobs:
     if: ${{ needs.plan.outputs.should_run == 'true' }}
     name: group (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    # Slowest leg is parity-release (the one member of its shard, 497 to 671 s measured on the branch runs including setup); 20 minutes is about 1.8 times the longest.
+    # Slowest leg is parity-release (test-scripts.sh, about 588 s of command time plus setup; the 497 to 671 s measured on earlier branch runs predate the release preflight test, which now runs in the pytest group); 20 minutes leaves wide margin.
     timeout-minutes: 20
     strategy:
       fail-fast: false

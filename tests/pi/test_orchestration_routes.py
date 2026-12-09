@@ -1,6 +1,7 @@
 """Pi conduct/release route safety contracts; no provider or remote mutation."""
 
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -177,6 +178,46 @@ def test_release_editorial_policy_is_advisory_without_fake_measurement():
         "replace the second explicit confirmation",
     ):
         assert phrase in text
+
+
+def test_release_preflight_states_checks_stop_rule_and_report_only_as_prose():
+    raw = read_skill("release")
+    text = " ".join(raw.split())
+    assert "preflight X.Y.Z|audit]" in raw.split("---\n", 2)[1]
+    assert "- `preflight X.Y.Z` runs release preflight" in raw
+    # The four checks, in the same order the Claude/Codex script reports them.
+    checks = ("changelog-section", "manifest-versions", "lockfile-churn", "notes-size")
+    positions = [text.index(f"`{name}`") for name in checks]
+    assert positions == sorted(positions)
+    for phrase in (
+        "ok|fail|warn|skip|deferred",
+        "requires an explicit strict SemVer `X.Y.Z`; `latest` or no argument is a usage error",
+        "uncommitted edits to those committed inputs are ignored",
+        "name `/update-docs` as the owner of the CHANGELOG shape",
+        "Every plugin manifest version must equal `X.Y.Z`",
+        "A root `package.json` string version that differs is only `warn`",
+        'labelled "local tag, unverified against origin"',
+        "advisory only and an estimate",
+        "writes nothing, drafts no CHANGELOG section and prints no `gh` or `git` mutation command",
+        # Stop rule: new tag only, never re-sync / local-only / historical-SHA.
+        "before confirming a NEW tag",
+        "A `fail` or an unreadable commit stops the run before confirmation",
+        "never offers the tag",
+        "Re-sync, local-only-tag and historical-SHA runs never see this stop",
+        "`dry-run`, `audit` or `preflight` for read-only results",
+    ):
+        assert phrase in text, phrase
+    # Pi has no script and no measurement: no measured counts in the section.
+    section = text.split("## Release preflight", 1)[1].split("## Report contract", 1)[0]
+    assert "release-preflight.sh" not in text
+    assert "--notes-file" not in text
+    assert "never a measured count" in section
+    assert not re.search(r"\d[\d,]*\s*(characters|chars|bytes)", section)
+    # Braced-refspec rule: no unbraced dollar-name-colon-refs anywhere in the
+    # Pi prose. The pattern is assembled at runtime so this test file never
+    # contains the unbraced form itself.
+    unbraced = re.compile(re.escape(chr(36)) + r"[A-Za-z_]\w*" + ":" + "refs/")
+    assert not unbraced.search(raw)
 
 
 def test_release_valid_body_contract_matches_the_claude_codex_mirrors():

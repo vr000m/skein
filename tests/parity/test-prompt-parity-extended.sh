@@ -197,12 +197,12 @@ EOF
 	local harness file
 	for harness in skein skein-codex; do
 		file="$root/plugins/$harness/skills/release/SKILL.md"
-		awk -v harness="$harness" -v policy="$RELEASE_CODEX_EXECUTABLE_POLICY" '
+		awk -v harness="$harness" -v policy="$RELEASE_CODEX_EXECUTABLE_POLICY" -v jq_rule="$RELEASE_JQ_SITE_RULE" '
 			/Shared workflow contract\./ {
 				print
 				print ""
 				print "<!-- skein:step-2 -->"
-				print "   **Pinned-executable and source-repository invariant:** Fixture invariant."
+				print "   **Pinned-executable and source-repository invariant:** " jq_rule
 				print ""
 				if (harness == "skein-codex") { print policy; print "" }
 				print "<!-- skein:step-3 -->"
@@ -645,6 +645,32 @@ test_release_documented_harness_differences_are_normalized() {
 		return
 	fi
 	_pass "release-documented-harness-differences-are-normalized"
+}
+
+test_release_jq_triggers_are_required_in_both_mirrors() {
+	local tmp out mirror file label diagnostic
+	for mirror in skein skein-codex; do
+		tmp="$(new_test_tmp_dir)"
+		make_fake_root "$tmp"
+		seed_release_pair_with_documented_divergence "$tmp"
+		file="$tmp/plugins/$mirror/skills/release/SKILL.md"
+		label="release-jq-triggers-required-on-$mirror"
+		awk -v rule="$RELEASE_JQ_SITE_RULE" '
+			index($0, rule) { $0 = substr($0, 1, index($0, rule) - 1) "Fixture invariant." }
+			{ print }
+		' "$file" >"$file.new"
+		mv "$file.new" "$file"
+		if out="$(run_script "$tmp" release 2>&1)"; then
+			_fail "$label" "$out"
+			continue
+		fi
+		diagnostic="$(grep -F 'drift: release Step 2 jq pin triggers differ from the call sites in ' <<<"$out" || :)"
+		if [[ "$diagnostic" == *"/plugins/$mirror/skills/release/SKILL.md" ]]; then
+			_pass "$label"
+		else
+			_fail "$label" "$out"
+		fi
+	done
 }
 
 test_release_workflow_drift_fails_parity() {
@@ -1307,6 +1333,7 @@ test_aggregate_parity_gate_fails_on_live_one_sided_mirror_drift
 test_aggregate_parity_gate_fails_on_missing_managed_mirror_skill_md
 test_release_codex_executable_policy_boundary
 test_release_documented_harness_differences_are_normalized
+test_release_jq_triggers_are_required_in_both_mirrors
 test_release_workflow_drift_fails_parity
 test_release_tamper_inside_normalized_divergence_fails_parity
 test_release_divergence_line_deletion_fails_before_normalization

@@ -238,6 +238,7 @@ def assert_discovery(sandbox, package):
             ("review-gauntlet", "--refresh"),
             ("conduct", "docs/dev_plans/fixture.md --status"),
             ("release", "audit"),
+            ("release", "preflight 1.2.3"),
         ):
             skill_path = f"plugins/skein-pi/skills/{name}/SKILL.md"
             request("steer", message=f"/skill:skein-{name} {argument}")

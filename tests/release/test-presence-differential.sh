@@ -23,6 +23,7 @@ LIB="${RELEASE_LIB_DIR:-$ROOT/plugins/skein/skills/release/lib}"
 FIX="$HERE/fixtures"
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
+test_clean_git_env
 
 fail=0
 pass() { echo "PASS: $1"; }
@@ -34,7 +35,7 @@ bad() {
 real() { python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$(command -v "$1")"; }
 JQ_REAL="$(real jq)"
 GIT_REAL="$(real git)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/skein-presence-diff.XXXXXX")"
+TMP="$(test_scratch "${TMPDIR:-/tmp}/skein-presence-diff.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
 TPL_CONTENT='{"title_format":"canonical"}'
@@ -45,18 +46,18 @@ build_state() {
 	local state="$1" dest="$2"
 	(
 		release_git_env
-		"$GIT_REAL" -c commit.gpgsign=false init -q --object-format=sha1 -b main "$dest" || exit 1
+		test_git "$GIT_REAL" init -q --object-format=sha1 -b main "$dest" || exit 1
 		printf '# Changelog\n' >"$dest/CHANGELOG.md"
 		"$GIT_REAL" -C "$dest" add CHANGELOG.md
 		GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
-			"$GIT_REAL" -C "$dest" -c commit.gpgsign=false commit -q --no-verify -m "base" || exit 1
+			test_git "$GIT_REAL" -C "$dest" commit -q --no-verify -m "base" || exit 1
 		case "$state" in
 		i) : ;; # never committed, never in the worktree
 		ii)
 			printf '%s' "$TPL_CONTENT" >"$dest/.release-template.json"
 			"$GIT_REAL" -C "$dest" add .release-template.json
 			GIT_AUTHOR_DATE="2026-01-02T00:00:00Z" GIT_COMMITTER_DATE="2026-01-02T00:00:00Z" \
-				"$GIT_REAL" -C "$dest" -c commit.gpgsign=false commit -q --no-verify -m "add template" || exit 1
+				test_git "$GIT_REAL" -C "$dest" commit -q --no-verify -m "add template" || exit 1
 			rm "$dest/.release-template.json" # uncommitted worktree deletion
 			;;
 		iii)
@@ -66,7 +67,7 @@ build_state() {
 			printf '%s' "$TPL_CONTENT" >"$dest/.release-template.json"
 			"$GIT_REAL" -C "$dest" add .release-template.json
 			GIT_AUTHOR_DATE="2026-01-02T00:00:00Z" GIT_COMMITTER_DATE="2026-01-02T00:00:00Z" \
-				"$GIT_REAL" -C "$dest" -c commit.gpgsign=false commit -q --no-verify -m "add template" || exit 1
+				test_git "$GIT_REAL" -C "$dest" commit -q --no-verify -m "add template" || exit 1
 			printf '%s' '{"title_format":"bare"}' >"$dest/.release-template.json" # dirty vs HEAD
 			;;
 		*)
@@ -129,7 +130,7 @@ for s in i ii iii iv; do
 	# fallback (`ok`/`drifted`, i.e. CUR_STATE=absent) or fails closed
 	# (`template-marker-unresolvable`, i.e. CUR_STATE=invalid)).
 	bodies_dir="$TMP/bodies-$s"
-	mkdir -p "$bodies_dir"
+	mkdir -p "$bodies_dir" || exit 2
 	printf 'no marker here\n' >"$bodies_dir/v9.9.9.md"
 	printf '[{"tagName":"v9.9.9","name":"v9.9.9"}]' >"$TMP/list-$s.json"
 	printf '["v9.9.9"]' >"$TMP/tags-$s.json"

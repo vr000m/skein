@@ -1018,7 +1018,7 @@ cp "$ROOT/justfile" "$SCRATCH/justfile-unlisted"
 printf '\nunlisted-tests:\n    bash tests/x/unlisted.sh\n' >>"$SCRATCH/justfile-unlisted"
 manifest_case "an unlisted non-shard test recipe fails" fail "$ROOT/AGENTS.md" "$SCRATCH/justfile-unlisted" "unlisted-tests"
 
-awk '{ sub(/^parity-tests: parity-tests-scripts parity-tests-release parity-tests-pytest$/, "parity-tests: parity-tests-scripts parity-tests-release") } { print }' "$ROOT/justfile" >"$SCRATCH/justfile-orphan-shard"
+awk '{ sub(/^parity-tests: parity-tests-scripts parity-tests-release parity-tests-pytest parity-tests-release-preflight$/, "parity-tests: parity-tests-scripts parity-tests-release parity-tests-release-preflight") } { print }' "$ROOT/justfile" >"$SCRATCH/justfile-orphan-shard"
 manifest_case "a shard that is no longer a direct dependency of an aggregate fails" fail "$ROOT/AGENTS.md" "$SCRATCH/justfile-orphan-shard" "parity-tests-pytest"
 
 # --- 7b. tool-failure paths and the ci-reachable.sh subcommands ------------

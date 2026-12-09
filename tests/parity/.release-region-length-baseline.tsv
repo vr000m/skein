@@ -127,3 +127,19 @@ step-1-item-1	plugins/skein/skills/release/SKILL.md	2295
 # ports the same text.
 canonical-format	plugins/skein/skills/release/SKILL.md	8703
 step-1-item-1	plugins/skein/skills/release/SKILL.md	3051
+# Release preflight Phase 3: the New-tag manifest stop splits Step 4 into three
+# anchored spans (step-4 ends at the step4-manifest anchor, the manifest stop is
+# its own region, step4-manifest-end carries the rest of Step 4 up to step-5), so
+# the step-4 row shrinks from 13179 to the pre-manifest span with no prose loss.
+# Preflight Mode is appended after audit-mode-end as its own two-anchor region.
+# The Codex mirror carries the same text and differs only by its call-line
+# path anchor (~48 bytes), within tolerance.
+step-4	plugins/skein/skills/release/SKILL.md	4215	
+step4-manifest	plugins/skein/skills/release/SKILL.md	1260	
+step4-manifest-end	plugins/skein/skills/release/SKILL.md	10082	
+audit-mode-end	plugins/skein/skills/release/SKILL.md	31	
+preflight-mode	plugins/skein/skills/release/SKILL.md	3164	
+preflight-mode-end	plugins/skein/skills/release/SKILL.md	35	
+step4-manifest	plugins/skein/skills/release/SKILL.md	1470	
+# preflight-mode grew by the shebang/pinned-Bash wording fix (code-review finding)
+preflight-mode	plugins/skein/skills/release/SKILL.md	3519	
