@@ -519,12 +519,13 @@ check_manifests() {
 		# Keep a differing package version JSON-quoted so control bytes survive the shell.
 		# The scanner has already checked the JSON syntax. A jq parser error
 		# here (e.g. its nesting limit) must not stand in for a version verdict.
+		# jq can stop before draining trailing whitespace. Its status alone determines the verdict.
 		# shellcheck disable=SC2016 # $want and $path are jq variables.
-		verdict="$(printf '%s' "$bytes" | "$jq_path" -nce --arg want "$version" --arg path "$entry_path" '
+		verdict="$("$jq_path" -nce --arg want "$version" --arg path "$entry_path" '
 			input | if .version == $want then true
 			elif $path == "package.json" and (.version | type) == "string" then .version
 			else false end
-		' 2>/dev/null)"
+		' 2>/dev/null < <(printf '%s' "$bytes" 2>/dev/null))"
 		rc=$?
 		case "$rc:$verdict" in
 		0:true)

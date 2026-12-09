@@ -93,6 +93,13 @@ ln -s "$GIT_REAL" "$EXE/git-link"
 ln -s "$JQ_REAL" "$EXE/jq-link"
 printf '#!/bin/sh\nexit 127\n' >"$EXE/jq127"
 chmod +x "$EXE/jq127"
+cat >"$EXE/jq-read-prefix" <<'SH'
+#!/bin/bash
+IFS= read -r -n 1 byte || exit 2
+[[ "$byte" == '{' ]] || exit 2
+printf 'true\n'
+SH
+chmod +x "$EXE/jq-read-prefix" || exit 2
 
 # --- harness -----------------------------------------------------------------
 if command -v sha256sum >/dev/null 2>&1; then SHA256=(sha256sum); else SHA256=(shasum -a 256); fi
@@ -619,6 +626,8 @@ if in_group mf; then
 	E_JQ=UNSET t mf-root-package-oversize "$R" 0 "ok warn skip deferred"
 	mk mf-pkg-at-limit bare package.json "${oversize_manifest% }"
 	t mf-root-package-at-limit "$R" 0 "ok ok skip deferred" '' mf-root-package-version-ok
+	# Leave more padding unread than a macOS or Linux CI pipe can buffer.
+	E_JQ="$EXE/jq-read-prefix" t mf-root-package-jq-reads-prefix "$R" 0 "ok ok skip deferred" '' mf-root-package-version-ok
 	mk mf-pkg-dup bare package.json '{"version":"1.2.2","version":"1.2.3"}'
 	t mf-root-package-duplicate-key "$R" 1 "ok fail skip deferred"
 	mk mf-pkg-non-string bare package.json '{"version":123}'
