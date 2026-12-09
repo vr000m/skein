@@ -3,7 +3,7 @@
 #
 # AGENTS.md, README.md and CHANGELOG.md must each state the upgrade-together rule
 # and the Pi install guidance verbatim; AGENTS.md must describe the masked rule
-# and the 12-copy mirror count; both plugin manifests must be at 0.15.0 and the
+# and the 12-copy mirror count; both plugin manifests must be at 0.16.0 and the
 # changelog must carry the 0.15.0 heading.
 set -euo pipefail
 
@@ -59,8 +59,8 @@ lacks "AGENTS.md" \
 	"take the plan with the marker line and everything after it stripped" \
 	"old byte-faithful-only recipe gone"
 
-has "plugins/skein/.claude-plugin/plugin.json" '"version": "0.15.0"' "Claude manifest version"
-has "plugins/skein-codex/.codex-plugin/plugin.json" '"version": "0.15.0"' "Codex manifest version"
+has "plugins/skein/.claude-plugin/plugin.json" '"version": "0.16.0"' "Claude manifest version"
+has "plugins/skein-codex/.codex-plugin/plugin.json" '"version": "0.16.0"' "Codex manifest version"
 has "CHANGELOG.md" "## [0.15.0]" "changelog 0.15.0 heading"
 
 echo ""

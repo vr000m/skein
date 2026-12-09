@@ -4,6 +4,8 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
 ### Added
 - `/release preflight X.Y.Z`: a read-only readiness report for a release, covering the changelog section, plugin manifest versions and lockfile churn, plus an advisory release-notes size estimate. Each check reports ok, fail, warn, skip or deferred. A differing root `package.json` version is a warning, not a failure. It writes nothing to the repository and is user-invoked only on Claude (the Codex mirror's whole `release` skill stays model-invocable).
 - `/release preflight` fails closed on a committed template or manifest that is a symlink, a submodule or not valid UTF-8, and on a template with an unpaired surrogate escape. It exits 2, instead of reporting a version verdict, when git, jq (including its nesting limit) or the scratch directory cannot be used.
@@ -411,7 +413,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/vr000m/skein/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/vr000m/skein/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/vr000m/skein/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/vr000m/skein/compare/v0.12.0...v0.13.0
