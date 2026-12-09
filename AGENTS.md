@@ -4,11 +4,11 @@ Skein provides namespaced skills for Claude Code, Codex and Pi. Use the [contrib
 
 ## Contributor rules
 
-AGENTS.md is the only instruction file Codex loads; Claude has a hook for the staging rule, Codex and Pi have no enforcement.
+Claude enforces the staging rule with a project hook (`.claude/hooks/block-add-all.sh`). This checkout ships no Codex or Pi guard, so those harnesses rely on this prose.
 
 - Work on a feature branch. Stage explicit paths; never `git add -A`, `--all` or `.`.
 - Check staged files for secrets, PII and keys before committing.
-- Commit at verified checkpoints. Push only at a gate: the full local suite is green and the work has converged, or the user asks for CI. Skills never push on their own; `tests/parity/test-no-ungated-push.sh` pins the allowlist.
+- Commit at verified checkpoints. Push only at a gate: the full local suite is green and the work has converged, or the user asks for CI. Skills may push only through the exceptions `tests/parity/test-no-ungated-push.sh` pins.
 - Run `just ci` before opening or updating a PR.
 - Comment only a non-obvious why; never a comment that restates the code or excuses a hack.
 
