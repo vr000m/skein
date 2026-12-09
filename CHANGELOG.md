@@ -11,7 +11,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `release-preflight.sh` and `references/preflight.md` ship in both the Claude and Codex mirrors, with a `tests/release/test-release-preflight.sh` suite (fixture-driven expected-JSON cases) and an opt-in `release_build_preflight_repo` builder in `tests/release/lib.sh`.
 
 ### Changed
-- `release`: the changelog section helpers `section_exact`, `section_tolerant` and `section_publishable` moved from `resolve-template-marker.sh` into `release-common.sh`, so `release-preflight.sh` and the resolver share one definition. Behaviour is unchanged.
+- `release`: the changelog section helpers `section_exact`, `section_tolerant` and `section_publishable` moved from `resolve-template-marker.sh` into `release-common.sh`, so `release-preflight.sh` and the resolver share one definition. The committed-template exclusion list (`excluded_headings`) moved there too. Behaviour is unchanged.
 - `release` (Pi): the Pi mirror describes `preflight` and the Step 4 manifest stop in prose only.
 - `check-prompt-parity.sh` and the release region-length baseline now cover the `preflight` and `step4-manifest` call sites.
 

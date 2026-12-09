@@ -380,7 +380,7 @@ Resolved with the user before the final code-review. None edits text above the r
 - Template bytes: keep the strict `template-bytes` gate (it reports `fail` under `changelog-section`, with `template-bytes` in the row detail) and document that Step 1b's jq repair lets the same template through. Documented in `references/preflight.md`.
 - `--section-out`: the parent-swap race stays; documented as the trusted-parent assumption shared with Step 5's payload parent.
 - Plan wording: Decision 2 and the Test Results / Edge Cases Tested placeholders above the marker stay as signed. This section and Final Results record the drift.
-- Duplication: `read_exclusions` was removed; preflight and the resolver share one `excluded_headings` in `release-common.sh`. `scan_manifest` stays.
+- Duplication: the inline jq/awk exclusion pipeline is now one `excluded_headings` in `release-common.sh`, called by both `release-preflight.sh` and `resolve-template-marker.sh`. `read_exclusions` stays in `release-preflight.sh` as a thin wrapper (template-blob read, strict validation, then the shared call). `scan_manifest` stays.
 - Git floor: stays 2.31; the partial-clone caveat for builds that ignore `GIT_NO_LAZY_FETCH` is documented.
 - Argument errors: exit 1 with `failed_gate: bad-arguments` stays; documented.
 
