@@ -1,0 +1,9 @@
+{
+  "case": "templated",
+  "decision": "environment-failure",
+  "exit_code": 2,
+  "failed_gate": "scratch-unavailable",
+  "rows": null,
+  "script": "release-preflight",
+  "site": "preflight"
+}

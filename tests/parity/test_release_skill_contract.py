@@ -51,7 +51,10 @@ def test_codex_executable_adapter_is_a_single_positioned_divergence() -> None:
     )
     paragraph = lines[position]
     for token in (
-        "Step 1b bootstrap and Audit Step A1",
+        (
+            "Step 1b bootstrap, Audit Step A1 and Preflight Mode apply this paragraph "
+            "together with the invariant immediately above."
+        ),
         "[native-launch.md](native-launch.md)",
         "`node:child_process.spawn` with `shell:false` and an explicit `env:{}`",
         "do not use an ambient shell fallback",
@@ -438,9 +441,23 @@ release create v9.9.9 \\
 
 @pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
 def test_release_frontmatter_advertises_audit_mode(skill_path: Path) -> None:
-    text = _release_text(skill_path)
+    frontmatter = skill_path.read_text().split("\n---\n", 1)[0]
 
-    assert 'argument-hint: "[X.Y.Z|latest|unreleased|audit [--infer-template]]"' in text
+    assert _line_with(frontmatter, "argument-hint:") == (
+        'argument-hint: "[X.Y.Z|latest|unreleased|preflight X.Y.Z|audit [--infer-template]]"'
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_frontmatter_advertises_preflight_mode(skill_path: Path) -> None:
+    frontmatter = skill_path.read_text().split("\n---\n", 1)[0]
+
+    assert "/release preflight X.Y.Z" in _line_with(frontmatter, "description:")
+    if skill_path == RELEASE_SKILLS[0]:
+        assert (
+            _line_with(frontmatter, "disable-model-invocation:")
+            == "disable-model-invocation: true"
+        )
 
 
 @pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
@@ -1409,6 +1426,19 @@ def _resolve_template_marker_script(skill_path: Path) -> Path:
     return _release_lib_script(skill_path, "resolve-template-marker")
 
 
+def _resolver_text_with_section_helpers(skill_path: Path) -> str:
+    """Resolver source plus release-common.sh, where the section helpers live.
+
+    The pins below grep function bodies and call shapes; those bodies moved
+    verbatim from the resolver into the sourced common library.
+    """
+    resolver = _resolve_template_marker_script(skill_path).read_text(encoding="utf-8")
+    common = (skill_path.parent / "lib" / "release-common.sh").read_text(
+        encoding="utf-8"
+    )
+    return resolver + "\n" + common
+
+
 def _resolve_template_marker_recovery(
     skill_path: Path, tag: str, body: str, *, peeled: str = "{}"
 ) -> dict:
@@ -1699,18 +1729,24 @@ def test_release_lib_gate_tests_fail_under_deliberate_mutation(
     gate: str, tmp_path: Path
 ) -> None:
     """Mutation evidence for the Phase 2 retargets (mapping table): with one
-    gate's failure branch neutered in a scratch copy of the Claude lib/, the
-    retargeted fixture verdict flips from rejected to accepted, so the
-    script-level tests cannot pass vacuously.
+    gate bypassed in a scratch copy of the Claude lib/, the retargeted fixture
+    no longer reports that gate as the failure.
     """
     claude_lib = RELEASE_SKILLS[0].parent / "lib"
     scratch = tmp_path / "lib"
     shutil.copytree(claude_lib, scratch)
     common = scratch / "release-common.sh"
-    text = common.read_text()
-    needle = f'echo "{gate}"\n\t\treturn 1'
-    assert text.count(needle) == 1, gate
-    common.write_text(text.replace(needle, ":"))
+    call = f'release_template_gate "${{probe[@]}}" {gate} '
+    if gate == "jq-empty":
+        call += "empty "  # Step 1b runs the gate without strict verdicts.
+    mutated, count = re.subn(
+        rf"^(\t+){re.escape(call)}[^\n]*$",
+        r"\1:",
+        common.read_text(),
+        flags=re.MULTILINE,
+    )
+    assert count == 1, gate
+    common.write_text(mutated)
     fixture = _GATE_MUTATION_FIXTURES[gate]
     assert _release_lib_validate(RELEASE_SKILLS[0], fixture)[1] == gate
     _, failed_gate = _release_lib_validate(RELEASE_SKILLS[0], fixture, lib_dir=scratch)
@@ -2646,6 +2682,22 @@ def test_release_summary_discard_rule_is_defined_once(skill_path: Path) -> None:
         assert stale not in text, stale
 
 
+_SECTION_PUBLISHABLE_BYTES_CHECK = (
+    '\n\tbytes_safe "$f.bytes" "$mode" || {\n'
+    "\t\trc=$?\n"
+    '\t\t[[ "$rc" == 3 ]] && return 3\n'
+    "\t\treturn 2\n"
+    "\t}"
+)
+
+
+def _section_publishable_body(script: str) -> str:
+    _, opening, tail = script.partition("\nsection_publishable() {\n")
+    body, closing, _ = tail.partition("\n}\n")
+    assert opening and closing, "missing section_publishable function body"
+    return body
+
+
 @pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
 def test_release_section_boundary_and_publishable_bytes_contract(
     skill_path: Path,
@@ -2658,9 +2710,7 @@ def test_release_section_boundary_and_publishable_bytes_contract(
     publishes from a section must be NUL-free valid UTF-8.
     """
     text = skill_path.read_text(encoding="utf-8")
-    script = (skill_path.parent / "lib/resolve-template-marker.sh").read_text(
-        encoding="utf-8"
-    )
+    script = _resolver_text_with_section_helpers(skill_path)
     item3 = _line_with(text, "3. Extract everything between that header")
     assert "the next release header line (or EOF)" in item3
     assert (
@@ -2690,7 +2740,9 @@ def test_release_section_boundary_and_publishable_bytes_contract(
     # Publishable bytes: NUL maps to a never-valid byte in the publish view,
     # and one predicate validates the published block and the composed body.
     assert "tr '\\000' '\\377' <\"$changelog\" >\"$CHANGELOG_RAW\"" in script
-    assert 'bytes_safe "$f.bytes" || return 2' in script
+    assert _SECTION_PUBLISHABLE_BYTES_CHECK in _section_publishable_body(script), (
+        "section_publishable must return 2 on byte validation failure"
+    )
     assert 'if ! bytes_safe "$body_file"; then' in script
     assert 'bytes_safe "$1" || return 1' in script
 
@@ -2838,7 +2890,7 @@ def test_release_resync_decisions_are_script_output(skill_path: Path) -> None:
         "--headingless-summary <file>` so the summary-discard rule runs over it"
         in step3
     )
-    script = _resolve_template_marker_script(skill_path).read_text()
+    script = _resolver_text_with_section_helpers(skill_path)
     assert (
         "a2-classify | step3-recovery | resync-gate | resync-summary | body-check)"
         in script
@@ -2863,7 +2915,12 @@ def test_release_resync_decisions_are_script_output(skill_path: Path) -> None:
     # cut of the publishable bytes that clause (a)'s byte test also validates.
     assert 'SECTION_SRC="$CHANGELOG_RAW" section "$1"' in script
     assert 'section_block "$ver" "$excl_list" >"$1"' in script
-    assert 'section_block "$1" "$2" >"$f.bytes"' in script
+    assert (
+        '\n\tsection_block "$1" "$2" "$mode" >"$f.bytes" || '
+        '{ [[ "$mode" != strict ]] || return 3; }' + _SECTION_PUBLISHABLE_BYTES_CHECK
+    ) in _section_publishable_body(script), (
+        "section_publishable must compose the section before validating its bytes"
+    )
     assert 'regenerate_safe: ($rr == "")' in script
     # failed_gate stays exit-1-only: resync-summary's exit-0 emit passes "".
     assert 'release_emit "$SCRIPT" "$site" "resync-summary" 0 "" ' in script
@@ -3394,6 +3451,7 @@ def test_release_jq_pin_is_conditional_on_template_presence(
         region.index("1. **Pin `jq`") : region.index("2. **Check existence")
     ]
     assert "only on the branch where item 2 has already established" in item_1
+    assert "In this step, only the template gates need `jq`" in item_1
     assert re.search(
         r"conditional\*\* member of the\s+pinned-executable set", item_1
     ) or ("conditional** member of the pinned-executable set" in item_1)
@@ -3417,6 +3475,17 @@ def test_release_jq_pin_is_conditional_on_template_presence(
     assert '`jq` is deliberately absent from that unconditional "at minimum" list' in (
         pinned
     )
+    for site, region in (
+        ("preflight", "preflight-mode"),
+        ("step4-manifest", "step4-manifest"),
+    ):
+        call = _line_with(
+            _region_between(text, region, f"{region}-end"), f"--site {site} "
+        )
+        trigger = call.split("`RELEASE_JQ` set to its pinned absolute path when ", 1)[
+            1
+        ].split(". ", 1)[0]
+        assert f"at `{site}` when {trigger}" in pinned
     # Phase 2 (grilled decision 18): RELEASE_JQ may be unset only when the
     # template is absent; the extracted script keeps that no-op byte-identical.
     untemplated = subprocess.run(
@@ -4895,6 +4964,211 @@ def test_release_lagging_window_is_closed() -> None:
         if path.is_file() and "RELEASE_LAGGING_MIRROR_OK" in path.read_text():
             hits.append(path.relative_to(ROOT).as_posix())
     assert not hits, f"RELEASE_LAGGING_MIRROR_OK set/mentioned in: {hits}"
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_step4_manifest_stop_is_scoped_to_the_new_tag_branch(
+    skill_path: Path,
+) -> None:
+    step4 = _region_between(skill_path.read_text(), "step-4", "step-5")
+    new_tag = step4.index("\n- **New tag**")
+    live_tip = step4.index(
+        "only when `HEAD` equals that live remote default-branch tip"
+    )
+    manifest = _anchor_at(step4, "step4-manifest")
+    manifest_end = _anchor_at(step4, "step4-manifest-end", manifest)
+    local_only = step4.index("\n- **Local-only tag**")
+    resync = step4.index("\n- **Existing tag on origin**")
+    confirmation = step4.index("\nPer this repo's own hard-to-reverse-action policy")
+    assert (
+        new_tag
+        < live_tip
+        < manifest
+        < manifest_end
+        < local_only
+        < resync
+        < confirmation
+    )
+
+    scope = _line_with(step4[manifest:manifest_end], "**New-tag manifest stop.**")
+    assert "only for the ordinary live-tip case" in scope
+    assert (
+        "after the New-tag branch's live-tip check and before asking for confirmation"
+        in scope
+    )
+    assert (
+        "Re-sync, local-only-tag and explicit historical-SHA runs skip this check."
+        in scope
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_step4_manifest_failures_stop_before_confirmation(
+    skill_path: Path,
+) -> None:
+    manifest = _region_between(
+        skill_path.read_text(), "step4-manifest", "step4-manifest-end"
+    )
+    failure = _line_with(manifest, "On exit ")
+    assert (
+        "On exit `1` or `2`, stop before confirmation and never offer to create the tag."
+        in failure
+    )
+    assert "Continue to confirmation on exit `0`." in failure
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_requires_an_explicit_strict_semver(skill_path: Path) -> None:
+    preflight = _region_between(
+        skill_path.read_text(), "preflight-mode", "preflight-mode-end"
+    )
+    invocation = _line_with(preflight, "`/release preflight X.Y.Z`")
+    assert (
+        "Require an explicit `X.Y.Z` that matches Step 1 item 2's strict SemVer regex"
+        in invocation
+    )
+    assert r"`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`" in invocation
+    assert (
+        "Reject `latest` or a missing argument as a usage error (exit `1`)."
+        in invocation
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_reports_four_checks_in_script_order(
+    skill_path: Path,
+) -> None:
+    preflight = _region_between(
+        skill_path.read_text(), "preflight-mode", "preflight-mode-end"
+    )
+    rows = _line_with(
+        preflight, "Render each check's status and detail in script order"
+    )
+    assert (
+        "(`changelog-section`, `manifest-versions`, `lockfile-churn`, `notes-size`)."
+        in rows
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_notes_size_is_advisory(skill_path: Path) -> None:
+    preflight = _region_between(
+        skill_path.read_text(), "preflight-mode", "preflight-mode-end"
+    )
+    editorial = _line_with(preflight, "run the existing Step 3 editorial transport")
+    assert "`notes-size` row as advisory `warn`" in editorial
+    assert (
+        "Estimate for the filtered section. Step 3 may condense it and add a "
+        "summary, compare line or template marker. Step 4 assesses the exact release body"
+        in editorial
+    )
+    assert (
+        "If the checker is unavailable, show `Editorial preflight unavailable`."
+        in editorial
+    )
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_is_report_only(skill_path: Path) -> None:
+    preflight = _region_between(
+        skill_path.read_text(), "preflight-mode", "preflight-mode-end"
+    )
+    report = _line_with(preflight, "Release preflight is report-only.")
+    for phrase in (
+        "writes no repository files",
+        "drafts no CHANGELOG section",
+        "prints no `gh` or `git` mutation command",
+        "For a missing or empty section, report the failure and name `/update-docs`",
+    ):
+        assert phrase in report
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+@pytest.mark.parametrize(
+    ("site", "region", "args"),
+    [
+        (
+            "preflight",
+            "preflight-mode",
+            (
+                "--head-sha <PREFLIGHT_HEAD_COMMIT> --version X.Y.Z "
+                "--changelog <file> [--section-out <file>]"
+            ),
+        ),
+        (
+            "step4-manifest",
+            "step4-manifest",
+            "--head-sha <confirmed target SHA> --version X.Y.Z",
+        ),
+    ],
+)
+def test_release_preflight_call_site_appears_once_in_its_region(
+    skill_path: Path, site: str, region: str, args: str
+) -> None:
+    text = skill_path.read_text()
+    site_flag = f"--site {site} "
+    assert text.count(site_flag) == 1
+    call = _line_with(_region_between(text, region, f"{region}-end"), site_flag)
+    script = (
+        '"${CLAUDE_PLUGIN_ROOT}/skills/release/lib/release-preflight.sh"'
+        if skill_path == RELEASE_SKILLS[0]
+        else '"$SKILL_DIR"/lib/release-preflight.sh'
+    )
+    assert f"then `{script} {site_flag}--repo <source top-level> {args}`" in call
+    trigger = (
+        "manifest discovery requires jq or the target commit holds `.release-template.json`"
+        if site == "preflight"
+        else "the discovered manifest inputs require jq"
+    )
+    assert (
+        " with `RELEASE_GIT` set to its pinned absolute path and "
+        f"`RELEASE_JQ` set to its pinned absolute path when {trigger}."
+    ) in call
+
+
+def _assert_no_unbraced_refspec(text: str) -> None:
+    match = re.search(r"\$[a-zA-Z_][a-zA-Z0-9_]*:refs/", text)
+    assert match is None, "unbraced zsh refspec"
+
+
+def test_release_preflight_refspec_guard_rejects_unbraced_and_accepts_braced() -> None:
+    sigil = "$"
+    with pytest.raises(AssertionError, match="unbraced zsh refspec"):
+        _assert_no_unbraced_refspec('refspec "' + sigil + 'ver:refs/tags/v"')
+    _assert_no_unbraced_refspec('refspec "${sha}:refs/tags/v${ver}"')
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_prose_avoids_notes_file_and_unbraced_refspecs(
+    skill_path: Path,
+) -> None:
+    text = skill_path.read_text()
+    reference = skill_path.parent / "references/preflight.md"
+    changelog_row = _line_with(reference.read_text(), "| `changelog-section` |")
+    assert (
+        "A committed `.release-template.json` that is a symlink, directory or gitlink "
+        "yields `fail`." in changelog_row
+    )
+    for body in (
+        _region_between(text, "step4-manifest", "step4-manifest-end"),
+        _region_between(text, "preflight-mode", "preflight-mode-end"),
+        reference.read_text(),
+    ):
+        assert "--notes-file" not in body
+        _assert_no_unbraced_refspec(body)
+
+
+def test_release_preflight_reference_is_byte_identical() -> None:
+    claude, codex = (path.parent / "references/preflight.md" for path in RELEASE_SKILLS)
+    assert claude.read_bytes() == codex.read_bytes()
+
+
+@pytest.mark.parametrize("skill_path", RELEASE_SKILLS)
+def test_release_preflight_reference_carries_no_anchors(skill_path: Path) -> None:
+    reference = (skill_path.parent / "references/preflight.md").read_text()
+    assert "CLAUDE_PLUGIN_ROOT" not in reference
+    assert "SKILL_DIR" not in reference
+    assert not re.search(r"<!--\s*skein:ref-", reference)
 
 
 @pytest.mark.parametrize("skill_path", RELEASE_SKILLS)

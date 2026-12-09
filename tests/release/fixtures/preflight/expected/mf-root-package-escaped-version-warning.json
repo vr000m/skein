@@ -1,0 +1,30 @@
+{
+  "case": "untemplated",
+  "decision": "passed",
+  "exit_code": 0,
+  "failed_gate": null,
+  "rows": [
+    {
+      "check": "changelog-section",
+      "detail": "Publishable CHANGELOG section for 1.2.3",
+      "status": "ok"
+    },
+    {
+      "check": "manifest-versions",
+      "detail": "package.json has version \"0.0.0\\u0000\\n\", expected \"1.2.3\". Only committed files were checked.",
+      "status": "warn"
+    },
+    {
+      "check": "lockfile-churn",
+      "detail": "No tracked uv.lock at the target commit",
+      "status": "skip"
+    },
+    {
+      "check": "notes-size",
+      "detail": "Editorial measurement is deferred to the release skill",
+      "status": "deferred"
+    }
+  ],
+  "script": "release-preflight",
+  "site": "preflight"
+}

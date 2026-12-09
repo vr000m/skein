@@ -1,0 +1,15 @@
+{
+  "case": "untemplated",
+  "decision": "environment-failure",
+  "exit_code": 2,
+  "failed_gate": "jq-unresolvable",
+  "rows": [
+    {
+      "check": "changelog-section",
+      "detail": "Missing or empty CHANGELOG section for 1.2.3. Run /update-docs.",
+      "status": "fail"
+    }
+  ],
+  "script": "release-preflight",
+  "site": "preflight"
+}

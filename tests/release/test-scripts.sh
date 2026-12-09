@@ -16,6 +16,7 @@ FIX="$HERE/fixtures"
 GOLDEN="$HERE/golden"
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
+test_clean_git_env
 
 fail=0
 pass() { echo "PASS: $1"; }
@@ -30,7 +31,7 @@ GIT_REAL="$(real git)"
 # --head-sha is mandatory (SKILL.md Scope / Step 1b single-HEAD resolution), so
 # every read-release-template.sh call in this suite supplies a valid SHA-1.
 FAKE_HEAD_SHA="$(printf '0%.0s' {1..40})"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/skein-release-scripts.XXXXXX")"
+TMP="$(test_scratch "${TMPDIR:-/tmp}/skein-release-scripts.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 # A symlink-free scratch root: release_require_exe rejects symlinked PARENT
 # components too, and $TMPDIR itself is symlinked on macOS (/var -> /private/var).
@@ -38,7 +39,7 @@ trap 'rm -rf "$TMP"' EXIT
 # checks (missing/nonexec/symlink) must be built under this, not raw $TMP — a
 # symlinked $TMP would let the parent-symlink check short-circuit before the
 # leaf condition the test claims to exercise ever runs, passing vacuously.
-TMP_REAL="$(cd -P "$TMP" && pwd -P)"
+TMP_REAL="$(cd -P "$TMP" && pwd -P)" && [[ "$TMP_REAL" == /* && -d "$TMP_REAL" ]] || exit 2
 
 # compare_golden <golden-file> <actual-json> <actual-exit>
 # Key-set equality against schema.json, then a `jq -S` projection equality.
@@ -1645,7 +1646,7 @@ m1_pair() { # recovery current
 	rm -rf "$d" && mkdir -p "$d/repo" "$d/bp" "$d/bg" "$d/xp" "$d/xg" "$d/bn" "$d/bx" "$d/old"
 	(
 		release_git_env
-		"$GIT_REAL" -c commit.gpgsign=false init -q --object-format=sha1 -b main "$d/repo"
+		test_git "$GIT_REAL" init -q --object-format=sha1 -b main "$d/repo"
 		{
 			printf '# Changelog\n'
 			for ((n = total + 1; n >= 2; n--)); do printf '\n## [0.%d.0] - 2026-01-01\n\n%s\n' "$n" "${secs[$((n - 2))]}"; done
@@ -1656,14 +1657,14 @@ m1_pair() { # recovery current
 			m1_tpl "$r" >"$d/repo/.release-template.json"
 			"$GIT_REAL" -C "$d/repo" add .release-template.json
 		fi
-		"$GIT_REAL" -C "$d/repo" -c commit.gpgsign=false commit -q --no-verify -m recovery
+		test_git "$GIT_REAL" -C "$d/repo" commit -q --no-verify -m recovery
 		if [[ "$c" == notpl ]]; then
 			[[ "$r" == notpl ]] || "$GIT_REAL" -C "$d/repo" rm -q .release-template.json
 		else
 			m1_tpl "$c" >"$d/repo/.release-template.json"
 			"$GIT_REAL" -C "$d/repo" add .release-template.json
 		fi
-		"$GIT_REAL" -C "$d/repo" -c commit.gpgsign=false commit -q --no-verify --allow-empty -m current
+		test_git "$GIT_REAL" -C "$d/repo" commit -q --no-verify --allow-empty -m current
 	) || {
 		echo "FAIL: M1 $r->$c: repo build"
 		return
@@ -1909,7 +1910,7 @@ printf '[{"tagName":"v0.1.0","name":"%s v0.1.0 — Highlight"}]\n' "${WEB##*/}" 
 printf '["v0.1.0"]\n' >"$TMP/r1-tags-un.json"
 r1_a2() { # repo-case body-file changelog -> a2's status|note for the one version
 	local d v=0.1.0
-	d="$(mktemp -d "$TMP/r1-a2.XXXXXX")"
+	d="$(test_scratch "$TMP/r1-a2.XXXXXX")" || exit 2
 	if [[ "$1" == untemplated ]]; then
 		cp "$2" "$d/v0.1.0.md"
 		note_of "$(a2_run untemplated "$TMP/r1-list-un.json" "$d" "$FIX/untemplated/peeled-commits.json" "$3" "" "$TMP/r1-tags-un.json")" "$v"
@@ -2134,7 +2135,7 @@ printf '{"v0.1.0": "%s"}\n' "$("$GIT_REAL" -C "$TMP/repo-nh" rev-parse HEAD~1)" 
 	release_git_env
 	printf '{"compare_line_label":"Full diff"}\n' >"$TMP/repo-nh/.release-template.json"
 	"$GIT_REAL" -C "$TMP/repo-nh" add .release-template.json
-	"$GIT_REAL" -C "$TMP/repo-nh" -c commit.gpgsign=false commit -q --no-verify -m current
+	test_git "$GIT_REAL" -C "$TMP/repo-nh" commit -q --no-verify -m current
 ) || bad "fixture build nh current"
 for bb in '\000' x; do
 	printf "## What's New\n**Full diff:** literal prose\n\n- Content.\n$bb\n\n<!-- release-template-sha: %s -->\n" "$nh_blob" >"$TMP/r1-nh.md"

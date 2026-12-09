@@ -18,6 +18,7 @@ FIX="$HERE/fixtures"
 GOLDEN="$HERE/golden"
 # shellcheck source=tests/release/lib.sh disable=SC1091
 . "$HERE/lib.sh"
+test_clean_git_env
 
 fail=0
 bad() {
@@ -28,7 +29,7 @@ bad() {
 real() { python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$(command -v "$1")"; }
 JQ_REAL="$(real jq)"
 GIT_REAL="$(real git)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/skein-a2-a25.XXXXXX")"
+TMP="$(test_scratch "${TMPDIR:-/tmp}/skein-a2-a25.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
 # Documented names: backticked leading token of each bullet in the subsection.

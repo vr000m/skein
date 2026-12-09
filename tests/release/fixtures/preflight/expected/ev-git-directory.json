@@ -1,0 +1,9 @@
+{
+  "case": "untemplated",
+  "decision": "environment-failure",
+  "exit_code": 2,
+  "failed_gate": "git-unresolvable",
+  "rows": null,
+  "script": "release-preflight",
+  "site": "preflight"
+}

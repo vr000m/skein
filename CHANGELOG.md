@@ -4,6 +4,21 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
+### Added
+- `/release preflight X.Y.Z`: a read-only readiness report for a release, covering the changelog section, plugin manifest versions and lockfile churn, plus an advisory release-notes size estimate. Each check reports ok, fail, warn, skip or deferred. A differing root `package.json` version is a warning, not a failure. It writes nothing to the repository and is user-invoked only on Claude (the Codex mirror's whole `release` skill stays model-invocable).
+- `/release preflight` fails closed on a committed template or manifest that is a symlink, a submodule or not valid UTF-8, and on a template with an unpaired surrogate escape. It exits 2, instead of reporting a version verdict, when git, jq (including its nesting limit) or the scratch directory cannot be used.
+- `/release preflight` reports a manifest over 131072 bytes instead of scanning it (a plugin manifest fails; a root `package.json` warns), and a symlinked root `package.json` no longer needs jq.
+- `/release X.Y.Z` now stops in Step 4, on the live-tip new-tag path only, when the plugin manifest versions are not bumped to X.Y.Z.
+- `tests/plugin/test-release-manifests.sh` asserts both plugin manifests carry the same version and that the docs mention the release preflight.
+- `release-preflight.sh` and `references/preflight.md` ship in both the Claude and Codex mirrors, with a `tests/release/test-release-preflight.sh` suite (fixture-driven expected-JSON cases) and an opt-in `release_build_preflight_repo` builder in `tests/release/lib.sh`.
+
+### Changed
+- `release`: the changelog section helpers `section_exact`, `section_tolerant` and `section_publishable` moved from `resolve-template-marker.sh` into `release-common.sh`, so `release-preflight.sh` and the resolver share one definition. The committed-template exclusion list (`excluded_headings`) moved there too. Behaviour is unchanged.
+- `release` (Pi): the Pi mirror describes `preflight` and the Step 4 manifest stop in prose only.
+- `check-prompt-parity.sh` and the release region-length baseline now cover the `preflight` and `step4-manifest` call sites.
+
 ## [0.15.0] - 2026-12-05
 
 ### Added
@@ -398,7 +413,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/vr000m/skein/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/vr000m/skein/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/vr000m/skein/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/vr000m/skein/compare/v0.12.0...v0.13.0

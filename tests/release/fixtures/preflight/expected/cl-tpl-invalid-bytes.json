@@ -1,0 +1,30 @@
+{
+  "case": "templated",
+  "decision": "gate-failed",
+  "exit_code": 1,
+  "failed_gate": "changelog-section",
+  "rows": [
+    {
+      "check": "changelog-section",
+      "detail": "Committed .release-template.json failed validation (template-bytes)",
+      "status": "fail"
+    },
+    {
+      "check": "manifest-versions",
+      "detail": "All 3 version manifests match 1.2.3. Only committed files were checked.",
+      "status": "ok"
+    },
+    {
+      "check": "lockfile-churn",
+      "detail": "No tracked uv.lock at the target commit",
+      "status": "skip"
+    },
+    {
+      "check": "notes-size",
+      "detail": "Editorial measurement is deferred to the release skill",
+      "status": "deferred"
+    }
+  ],
+  "script": "release-preflight",
+  "site": "preflight"
+}

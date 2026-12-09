@@ -6,7 +6,9 @@ SCRIPT=${EDITORIAL_PREFLIGHT_SCRIPT:-"$ROOT/plugins/skein-codex/skills/release/l
 MIRROR=${EDITORIAL_PREFLIGHT_MIRROR:-"$ROOT/plugins/skein/skills/release/lib/editorial-preflight.sh"}
 CHECK_BASH=${TEST_BASH:-/bin/bash}
 LEGACY_SCRIPT=${EDITORIAL_PREFLIGHT_LEGACY:-}
-TMP="$(mktemp -d)"
+# shellcheck source=tests/lib/scratch.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/scratch.sh"
+TMP="$(test_scratch "${TMPDIR:-/tmp}/skein-editorial.XXXXXX")" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
 passes=0

@@ -141,7 +141,7 @@
       "kind": "skill",
       "lane": "ship",
       "summary": "Cuts a release from the changelog.",
-      "detail": "Creates or re-syncs a GitHub release from a `CHANGELOG.md` section, and audits tags, releases, and changelog versions for drift.",
+      "detail": "Creates or re-syncs a GitHub release from a `CHANGELOG.md` section, audits tags, releases, and changelog versions for drift, and runs a read-only `preflight` readiness report (changelog section, manifest versions, lockfile churn, plus an advisory notes-size estimate) before you tag.",
       "cmd": "/skein:release 1.2.3"
     }
   ],

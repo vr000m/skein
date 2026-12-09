@@ -1,0 +1,15 @@
+{
+  "case": "untemplated",
+  "decision": "passed",
+  "exit_code": 0,
+  "failed_gate": null,
+  "rows": [
+    {
+      "check": "manifest-versions",
+      "detail": "No version manifests found. Only committed files were checked.",
+      "status": "skip"
+    }
+  ],
+  "script": "release-preflight",
+  "site": "step4-manifest"
+}

@@ -1,0 +1,9 @@
+{
+  "case": "untemplated",
+  "decision": "gate-failed",
+  "exit_code": 1,
+  "failed_gate": "bad-arguments",
+  "rows": null,
+  "script": "release-preflight",
+  "site": "step4-manifest"
+}

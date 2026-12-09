@@ -1,0 +1,30 @@
+{
+  "case": "untemplated",
+  "decision": "gate-failed",
+  "exit_code": 1,
+  "failed_gate": "manifest-versions",
+  "rows": [
+    {
+      "check": "changelog-section",
+      "detail": "Publishable CHANGELOG section for 1.2.3",
+      "status": "ok"
+    },
+    {
+      "check": "manifest-versions",
+      "detail": "plugins/demo/.claude-plugin/plugin.json has a duplicate version key. Only committed files were checked.",
+      "status": "fail"
+    },
+    {
+      "check": "lockfile-churn",
+      "detail": "No tracked uv.lock at the target commit",
+      "status": "skip"
+    },
+    {
+      "check": "notes-size",
+      "detail": "Editorial measurement is deferred to the release skill",
+      "status": "deferred"
+    }
+  ],
+  "script": "release-preflight",
+  "site": "preflight"
+}

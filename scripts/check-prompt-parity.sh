@@ -275,7 +275,7 @@ fi
 
 # BEGIN release-codex-executable-policy (sourced by parity fixtures)
 # shellcheck disable=SC2016
-RELEASE_CODEX_EXECUTABLE_POLICY='   **Codex executable-preflight adapter (intentional harness divergence):** Step 1b bootstrap and Audit Step A1 apply this paragraph together with the invariant immediately above. On macOS, follow [native-launch.md](native-launch.md) using a verified runtime-native direct-argv launcher that supplies the child environment before process creation. A native Node REPL can use `node:child_process.spawn` with `shell:false` and an explicit `env:{}`; require these supported capabilities rather than inventing a tool API. Bootstrap the authored metadata adapter with fixed `/usr/bin/env -i /usr/bin/python3 -I -S "$SKILL_DIR"/executable_policy.py` argv; never discover bootstrap tools through PATH. This first metadata-only launch explicitly trusts the installed operating system and its system-interpreter loader before application-tool pinning; the installed adapter is trusted plugin code. The adapter performs only canonicalization, no-follow stat, system-admin-group lookup and content hashing: it never executes selected tools, changes permissions or contacts a network. Missing adapter, system bootstrap or verified native-launch support fails closed. An `exec_command` shell override or exit-zero probe is not launch-isolation proof; do not use an ambient shell fallback. Other hosts require verified native filesystem and launch primitives. Pass selected absolute paths from fixed trusted roots as separate `--candidate` argv values; record its JSON pins and use `--verify-stdin` with that trusted JSON immediately before each subsequent application-tool launch, then launch only the recorded canonical path through the same native launcher with its exact admitted environment. Preserve pin documents losslessly; device/inode identities are decimal strings. Exit 2 or identity drift stops the run. Entrypoint and transport-helper symlinks are resolved as data before pinning; every component of the final canonical path remains non-symlink and root/current-user-owned. The sole application-tool permission exception is for macOS directories at or below `/opt/homebrew` or `/usr/local`, with the executable inside the matching prefix'\''s `Cellar`, when the directory group is the system `admin` group with gid 80: those directories may be group-writable. Ancestors above the prefix retain the strict rule. World-writable components and group/other-writable executable files remain rejected. All other executable-identity, isolated-source/transport, conditional-jq and confirmation rules are unchanged. This trusts installation administrators and retains the verification-to-launch race; it changes no filesystem permissions.'
+RELEASE_CODEX_EXECUTABLE_POLICY='   **Codex executable-preflight adapter (intentional harness divergence):** Step 1b bootstrap, Audit Step A1 and Preflight Mode apply this paragraph together with the invariant immediately above. On macOS, follow [native-launch.md](native-launch.md) using a verified runtime-native direct-argv launcher that supplies the child environment before process creation. A native Node REPL can use `node:child_process.spawn` with `shell:false` and an explicit `env:{}`; require these supported capabilities rather than inventing a tool API. Bootstrap the authored metadata adapter with fixed `/usr/bin/env -i /usr/bin/python3 -I -S "$SKILL_DIR"/executable_policy.py` argv; never discover bootstrap tools through PATH. This first metadata-only launch explicitly trusts the installed operating system and its system-interpreter loader before application-tool pinning; the installed adapter is trusted plugin code. The adapter performs only canonicalization, no-follow stat, system-admin-group lookup and content hashing: it never executes selected tools, changes permissions or contacts a network. Missing adapter, system bootstrap or verified native-launch support fails closed. An `exec_command` shell override or exit-zero probe is not launch-isolation proof; do not use an ambient shell fallback. Other hosts require verified native filesystem and launch primitives. Pass selected absolute paths from fixed trusted roots as separate `--candidate` argv values; record its JSON pins and use `--verify-stdin` with that trusted JSON immediately before each subsequent application-tool launch, then launch only the recorded canonical path through the same native launcher with its exact admitted environment. Preserve pin documents losslessly; device/inode identities are decimal strings. Exit 2 or identity drift stops the run. Entrypoint and transport-helper symlinks are resolved as data before pinning; every component of the final canonical path remains non-symlink and root/current-user-owned. The sole application-tool permission exception is for macOS directories at or below `/opt/homebrew` or `/usr/local`, with the executable inside the matching prefix'\''s `Cellar`, when the directory group is the system `admin` group with gid 80: those directories may be group-writable. Ancestors above the prefix retain the strict rule. World-writable components and group/other-writable executable files remain rejected. All other executable-identity, isolated-source/transport, conditional-jq and confirmation rules are unchanged. This trusts installation administrators and retains the verification-to-launch race; it changes no filesystem permissions.'
 # END release-codex-executable-policy
 
 RELEASE_CLAUDE_DISABLE_MODEL_LINE='disable-model-invocation: true'
@@ -302,13 +302,19 @@ RELEASE_CODEX_AI_SIGNS_PATH='"$SKILL_DIR"/../content-review/references/ai-writin
 # gated to occur exactly once per mirror below. The Codex half of the mirror
 # lands in Phase 3.5 (RELEASE_LAGGING_MIRROR_OK plane release-skill-md).
 # BEGIN release-call-lines (sourced by tests/parity/test-prompt-parity-extended.sh)
-RELEASE_CALL_SITES=(step1b-precondition step1b-validate step3-recovery step3-editorial step5-reverify step6-reverify a2-classify resync-summary resync-gate body-check)
+RELEASE_CALL_SITES=(step1b-precondition step1b-validate step3-recovery step3-editorial step5-reverify step6-reverify a2-classify resync-summary resync-gate body-check preflight step4-manifest)
+# shellcheck disable=SC2016
+RELEASE_PREFLIGHT_JQ_TRIGGER='manifest discovery requires jq or the target commit holds `.release-template.json`'
+RELEASE_STEP4_JQ_TRIGGER='the discovered manifest inputs require jq'
+# shellcheck disable=SC2016
+RELEASE_JQ_SITE_RULE='Pin `jq` at `preflight` when '"$RELEASE_PREFLIGHT_JQ_TRIGGER"', and at `step4-manifest` when '"$RELEASE_STEP4_JQ_TRIGGER"'.'
 
 release_call_script() {
 	case "$1" in
 	step1b-* | step5-reverify | step6-reverify) echo "read-release-template" ;;
 	step3-recovery | a2-classify | resync-summary | resync-gate | body-check) echo "resolve-template-marker" ;;
 	step3-editorial) echo "editorial-preflight" ;;
+	preflight | step4-manifest) echo "release-preflight" ;;
 	esac
 }
 
@@ -329,6 +335,7 @@ RELEASE_FLOW_HEAD_TAIL=' `<FLOW_HEAD_COMMIT>` is the HEAD commit already resolve
 # shellcheck disable=SC2016
 release_call_line() {
 	local harness="$1" site="$2" name guard call args tail
+	local pins='`RELEASE_JQ`/`RELEASE_GIT` set to the pinned absolute paths'
 	name="$(release_call_script "$site")"
 	if [[ "$site" == step3-editorial ]]; then
 		if [[ "$harness" == claude ]]; then
@@ -370,13 +377,23 @@ release_call_line() {
 		args='--repo <source top-level> --head-sha <TEMPLATE_HEAD_COMMIT> --changelog <file> --tag <vX.Y.Z> --body-file <file> --web-base-url <WEB_BASE_URL> [--prev <vPREV>]'
 		tail=" \`--body-file\` holds the exact composed body; \`--prev\` is Step 2's PREV tag, omitted when there is none; \`--head-sha\` is the same already-resolved \`TEMPLATE_HEAD_COMMIT\`, never a fresh resolution."
 		;;
+	preflight)
+		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when '"$RELEASE_PREFLIGHT_JQ_TRIGGER"
+		args='--repo <source top-level> --head-sha <PREFLIGHT_HEAD_COMMIT> --version X.Y.Z --changelog <file> [--section-out <file>]'
+		tail=" \`--head-sha\` is mandatory: the script never self-resolves \`HEAD\`, so pass the HEAD commit this mode resolved once. \`--section-out\` takes a new \`mktemp\` path outside the repository; the script writes the filtered notes-size bytes there and nothing else."
+		;;
+	step4-manifest)
+		pins='`RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when '"$RELEASE_STEP4_JQ_TRIGGER"
+		args='--repo <source top-level> --head-sha <confirmed target SHA> --version X.Y.Z'
+		tail=" \`--head-sha\` is the confirmed target SHA from Step 4's live-tip check, never a fresh resolution."
+		;;
 	a2-classify)
 		args='--repo <source top-level> --release-list <file> --bodies-dir <dir> --peeled <file> --tags <file> --changelog <file> --web-base-url <url> --head-sha <A2_HEAD_COMMIT>'
 		tail=" (\`<file>\` here is the release list already filtered per the paragraph above — never the raw, unfiltered list; \`--peeled <file>\` is Step A1's origin peeled-commit map serialized as a JSON object of bare \`{\"vX.Y.Z\": \"<40-hex sha>\"}\` entries — never \`refs/tags/vX.Y.Z^{}\` ls-remote-style keys; \`--tags <file>\` is Step A1.1's full origin-authoritative tag inventory serialized as a JSON array of the same bare \`vX.Y.Z\` strings — every strict-SemVer origin tag A1.1 recorded, independent of which of those tags also got a resolved \`--peeled\` entry, since A1.1 permits a tag's peeled identity to be recorded unavailable while the tag itself stays in the inventory; the script derives Audit PREV from this array, never from \`--peeled\`'s keys). \`--head-sha\` is mandatory: the script never self-resolves \`HEAD\`."
 		;;
 	esac
-	printf 'Run `%s`, then `%s --site %s %s` with `RELEASE_JQ`/`RELEASE_GIT` set to the pinned absolute paths.%s Exit 0 = ok, 1 = validation failure (`failed_gate` in stdout), 2 = environment failure; stdout is one JSON object.\n' \
-		"$guard" "$call" "$site" "$args" "$tail"
+	printf 'Run `%s`, then `%s --site %s %s` with %s.%s Exit 0 = ok, 1 = validation failure (`failed_gate` in stdout), 2 = environment failure; stdout is one JSON object.\n' \
+		"$guard" "$call" "$site" "$args" "$pins" "$tail"
 }
 
 # release_call_map <harness> <out-file> — `placeholder<TAB>line` per call site.
@@ -592,6 +609,19 @@ if [[ "$release_is_managed" -eq 1 ]]; then
 			PARITY_DIFF=1
 			release_divergence_contract_valid=0
 		fi
+		for release_workflow in "$release_claude" "$release_codex"; do
+			if ! awk -v rule="$RELEASE_JQ_SITE_RULE" '
+				index($0, "**Pinned-executable and source-repository invariant:**") && index($0, rule) { count++ }
+				END { exit (count != 1) }
+			' "$release_workflow"; then
+				if [[ "$release_workflow" == "$release_codex" ]] && release_plane_acknowledged release-skill-md; then
+					echo "expected lagging-mirror drift: release-skill-md Codex Step 2 jq pin triggers (RELEASE_LAGGING_MIRROR_OK)" >&2
+				else
+					echo "drift: release Step 2 jq pin triggers differ from the call sites in $release_workflow"
+					PARITY_DIFF=1
+				fi
+			fi
+		done
 		if [[ "$claude_disable_model_frontmatter_count" -ne 1 ]]; then
 			echo "drift: release Claude frontmatter disable-model-invocation line count is $claude_disable_model_frontmatter_count (expected exactly 1)"
 			PARITY_DIFF=1
@@ -814,8 +844,8 @@ fi
 # --- release references parity (Phase 3 of the release-skill restructure) --
 #
 # The release skill's progressive-disclosure `references/` files must be
-# byte-identical across mirrors: one arm per file (template-subsystem.md and
-# audit-inference.md), each modeled on the content-review block above. Neither
+# byte-identical across mirrors: one arm per file (template-subsystem.md,
+# audit-inference.md and preflight.md), each modeled on the content-review block above. Neither
 # file carries a path anchor, so plain byte identity suffices and no normalizer
 # is needed. A file missing on either side (or any extra file) is drift too. Acknowledgeable via the
 # `release-references` plane of RELEASE_LAGGING_MIRROR_OK until the Codex copies
@@ -832,7 +862,7 @@ if [[ -d "$rr_claude" || -d "$rr_codex" ]]; then
 		fi
 	fi
 fi
-for rr_name in template-subsystem.md audit-inference.md; do
+for rr_name in template-subsystem.md audit-inference.md preflight.md; do
 	if [[ -f "$rr_claude/$rr_name" || -f "$rr_codex/$rr_name" ]]; then
 		if ! cmp -s "$rr_claude/$rr_name" "$rr_codex/$rr_name" 2>/dev/null; then
 			if release_plane_acknowledged release-references; then

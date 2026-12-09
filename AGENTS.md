@@ -33,13 +33,13 @@ just check-sync                  # canonical scripts/ <-> bundled skill scripts 
 just check-prompt-parity         # Claude vs Codex SKILL.md prompt parity (bundle skills)
 just check-trunk-snippet-parity  # trunk-resolution snippet parity
 just bundle-appliers             # Regenerate the bundled auto-fix pipeline inside each skill
-just parity-tests                # Bundle, mirror, release and workflow contract checks
+just parity-tests                # Bundle, mirror, release and workflow contracts (includes parity-tests-release-preflight)
 just gauntlet-tests              # Review gates, ledger, reports, design deltas, gate-timeout (expiry), lens-budget (scaling), regression-stop (terminal gate), finding-key (stable hash), status-row (rendering)
 just lens-tests                  # disk-first lens results: persist-lens-result + collect-lens-results + --from-collector state + deep-review/review-plan SKILL.md shape (both mirrors)
-just release-script-tests         # Release library, schema and template preflight checks
+just release-script-tests         # Release library, schema, template and read-only release preflight checks
 just reconciliation-tests        # Reconciliation parity + fixture + renderer + determinism suite + review-plan state persistence + report-template lint
 just lint-scripts                # shellcheck + shfmt on scripts/ and review-gauntlet's lib/
-just plugin-tests                # Plugin-level guards + skill-script guard suites: CLAUDE.md hygiene + manifest checks (incl. AGENTS.md recipe registration) + temp-path lint + fan-out slug/base-branch guards
+just plugin-tests                # Plugin-level guards + skill-script guard suites: CLAUDE.md hygiene + manifest checks (incl. AGENTS.md recipe registration and the skein both-manifests-equal-version check, `test-release-manifests.sh`) + temp-path lint + fan-out slug/base-branch guards
 just noqa-probe                  # Diagnostic (not a suite member): does ~/.claude/hooks/format-on-edit.sh strip `# noqa`? Hook is sync-computer-owned
 just lint-python                 # ruff format --check + ruff check (rule set = ruff defaults at the `SKEIN_CI_RUFF` pin in `ci-tools.env`; docs/ excluded, see ruff.toml)
 just lint                        # lint-python + lint-scripts
@@ -90,7 +90,7 @@ Use the harness plugin CLI. See the [install and refresh commands](docs/contribu
 
 ### Cutting a release
 
-Promote the changelog and bump both plugin manifests in the release-bearing PR. Once it is merged and local `main` is at the release SHA, check the workflow with `gh workflow list --all --json path,state` and re-enable it with `gh workflow enable ci.yml` if disabled. Confirm a full run with `scripts/ci-last-full-run.sh <sha>` before invoking `skein:release X.Y.Z`. The skill handles tag and release mutations after confirmation. See the [full release procedure](docs/contributor-reference.md#cutting-a-release).
+Promote the changelog and bump both plugin manifests in the release-bearing PR. Use `/release preflight X.Y.Z` for a report-only changelog and manifest check and an advisory notes-size estimate. Once it is merged and local `main` is at the release SHA, check the workflow with `gh workflow list --all --json path,state` and re-enable it with `gh workflow enable ci.yml` if disabled. Confirm a full run with `scripts/ci-last-full-run.sh <sha>` before invoking `skein:release X.Y.Z`. The skill handles tag and release mutations after confirmation. See the [full release procedure](docs/contributor-reference.md#cutting-a-release).
 
 ## Skill Workflow
 
