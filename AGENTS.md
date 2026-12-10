@@ -4,7 +4,7 @@ Skein provides namespaced skills for Claude Code, Codex and Pi. Use the [contrib
 
 ## Contributor rules
 
-Claude enforces the staging rule with a project hook (`.claude/hooks/block-add-all.sh`). This checkout ships no Codex or Pi guard, so those harnesses rely on this prose.
+Claude (project hook `.claude/hooks/block-add-all.sh`) and Pi (the skein-pi extension's tool-call guard) block literal sweeping `git add` in agent Bash calls. This checkout ships no Codex guard, so Codex relies on this prose.
 
 - Work on a feature branch. Stage explicit paths; never `git add -A`, `--all` or `.`.
 - Check staged files for secrets, PII and keys before committing.
