@@ -7,7 +7,7 @@ Skein provides namespaced skills for Claude Code, Codex and Pi. Use the [contrib
 Claude (project hook `.claude/hooks/block-add-all.sh`) and Pi (the skein-pi extension's tool-call guard) block literal sweeping `git add` in agent Bash calls. This checkout ships no Codex guard, so Codex relies on this prose.
 
 - Work on a feature branch. Stage explicit paths; never `git add -A`, `--all` or `.`.
-- Check staged files for secrets, PII and keys before committing.
+- Check staged files for secrets, PII and keys before committing. The optional pre-commit gitleaks hook catches keys and tokens, not PII.
 - Commit at verified checkpoints. Push only at a gate: the full local suite is green and the work has converged, or the user asks for CI. Skills may push only through the exceptions `tests/parity/test-no-ungated-push.sh` pins.
 - Run `just ci` before opening or updating a PR.
 - Comment only a non-obvious why; never a comment that restates the code or excuses a hack.
