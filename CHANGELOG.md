@@ -4,6 +4,11 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-10
+
+### Added
+- `skein-pi`: the extension blocks agent Bash calls containing a literal `git add -A`, `git add --all` or `git add .`; explicit paths still stage. It guards literal command text, not shell semantics, and applies to the main agent only (isolated workers have no Bash).
+
 ## [0.16.0] - 2026-12-09
 
 ### Added
@@ -413,7 +418,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/vr000m/skein/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/vr000m/skein/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/vr000m/skein/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/vr000m/skein/compare/v0.13.0...v0.14.0
