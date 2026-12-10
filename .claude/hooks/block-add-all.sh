@@ -4,7 +4,7 @@
 # Stage explicit paths instead. `git add ./path` is allowed.
 cmd="$(jq -r '.tool_input.command // empty')"
 [[ -n "$cmd" ]] || exit 0
-if grep -qE '(^|[;&|[:space:]])git[[:space:]]+add[[:space:]]+(-A([[:space:]]|$)|--all([[:space:]]|$)|\.([[:space:]]|$|;))' <<<"$cmd"; then
+if grep -qE '(^|[;&|()<>[:space:]])git[[:space:]]+add[[:space:]]+(-A|--all|\.)([;&|()<>[:space:]]|$)' <<<"$cmd"; then
 	echo "Blocked: stage explicit paths, not 'git add -A', '--all' or '.'." >&2
 	exit 2
 fi

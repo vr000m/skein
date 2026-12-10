@@ -14,9 +14,16 @@ expect() { # expect <rc> <command>
 		fails=$((fails + 1))
 	fi
 }
-for c in 'git add -A' 'git add --all' 'git add .' 'git add -A && git commit -m x' 'cd x; git add .' 'git checkout -b f && git add -A'; do expect 2 "$c"; done
-for c in 'git add scripts/a.sh' 'git add ./a.sh' 'git add -N a.sh' 'git commit -am x' 'git status' 'echo git add'; do expect 0 "$c"; done
-if jq -e '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | endswith("block-add-all.sh"))' "$REPO_ROOT/.claude/settings.json" >/dev/null; then
+for c in 'git add -A' 'git add --all' 'git add .' 'git add -A && git commit -m x' 'cd x; git add .' 'git checkout -b f && git add -A' \
+	'git add -A; git commit -m x' 'git add --all;git status' 'git add .&&git status' 'git add .|cat' '(git add -A)'; do expect 2 "$c"; done
+for c in 'git add scripts/a.sh' 'git add ./a.sh' 'git add -- ./a.sh' 'git add .gitignore' 'git add -N a.sh' 'git commit -am x' 'git status' 'echo git add'; do expect 0 "$c"; done
+if [[ -x "$HOOK" ]]; then
+	echo "ok: hook is executable"
+else
+	echo "FAIL: $HOOK is not executable" >&2
+	fails=$((fails + 1))
+fi
+if jq -e '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | endswith("/.claude/hooks/block-add-all.sh"))' "$REPO_ROOT/.claude/settings.json" >/dev/null; then
 	echo "ok: hook registered in .claude/settings.json"
 else
 	echo "FAIL: hook not registered in .claude/settings.json" >&2

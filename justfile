@@ -188,8 +188,8 @@ lint-scripts:
     ci_shfmt -d "${files[@]}"
     ./scripts/lint-temp-paths.sh
 
-# Plugin-level guards and skill-script guard suites: CLAUDE.md hygiene rules,
-# the manifest checks, and the regression suites for guards that live in a
+# Plugin-level guards and skill-script guard suites: the sweeping-`git add` hook
+# guard, the manifest checks, and the regression suites for guards that live in a
 # skill's own scripts (the temp-path lint, fan-out's slug/base-branch guards).
 # (tests/plugin/test_history_and_assets.sh is deliberately NOT listed: it is
 # a one-off migration-commit assertion that only holds against the specific

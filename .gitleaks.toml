@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "generic-api-key false positive on prose in the Pi worker profile"
+targetRules = ["generic-api-key"]
+paths = ['''plugins/skein-pi/lib/worker-profile\.md''']

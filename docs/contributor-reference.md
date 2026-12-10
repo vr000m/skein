@@ -4,7 +4,7 @@ Start with the [repository instructions](../AGENTS.md) for contributor rules, co
 
 ## CI and command contracts
 
-Requires: `brew install just jq uv`. ruff, shellcheck and shfmt are not installed on the host: `lint-python` and `lint-scripts` run them through `uv tool run` at the versions pinned in `ci-tools.env` (see **Pins** below). Optional: `brew install pre-commit gitleaks && pre-commit install` runs the same three tools plus a gitleaks staged-secrets scan on every commit (`.pre-commit-config.yaml`); its ruff, shellcheck-py and gitleaks revs and the shfmt-py pin in its local hook must equal `ci-tools.env` (`tests/ci/test-tool-pins.sh` checks). The gitleaks hook is local-only; CI does not run it.
+Requires: `brew install just jq uv`. ruff, shellcheck and shfmt are not installed on the host: `lint-python` and `lint-scripts` run them through `uv tool run` at the versions pinned in `ci-tools.env` (see **Pins** below). Optional: `brew install pre-commit && pre-commit install` runs the same three tools plus a gitleaks staged-secrets scan on every commit (`.pre-commit-config.yaml`; pre-commit builds gitleaks at the pinned rev, so no host install is needed); its ruff, shellcheck-py and gitleaks revs and the shfmt-py pin in its local hook must equal `ci-tools.env` (`tests/ci/test-tool-pins.sh` checks). The gitleaks hook is local-only; CI does not run it.
 
 ### CI tiers
 
