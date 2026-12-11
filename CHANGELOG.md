@@ -4,6 +4,19 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-10
+
+### Added
+- `skein-pi`: an opt-in guard, enabled by setting `SKEIN_PI_BLOCK_GIT_ADD_ALL=1`, blocks agent Bash calls containing a literal `git add -A`, `git add --all` or `git add .`; explicit paths still stage. It is off by default, guards literal command text rather than shell semantics, and applies to the main agent only (isolated workers have no Bash).
+- A Claude Code project hook (`.claude/hooks/block-add-all.sh`, registered in `.claude/settings.json`) blocks the same sweeping `git add` forms in this repo, with `tests/plugin/test-block-add-all.sh` in `just plugin-tests`.
+- A pinned gitleaks staged-secrets hook in `.pre-commit-config.yaml` (`SKEIN_CI_GITLEAKS` in `ci-tools.env`, checked by `tests/ci/test-tool-pins.sh`), with `.gitleaks.toml` allowlisting one prose false positive. It is local-only; CI does not run it.
+
+### Changed
+- `AGENTS.md` carries a short "Contributor rules" block in place of the longer contributor-hygiene prose.
+
+### Removed
+- The project `.claude/CLAUDE.md` and the stale `.codex/AGENTS.md` copy, and `tests/plugin/test-claude-md-hygiene.sh`, which pinned the removed prose.
+
 ## [0.16.0] - 2026-12-09
 
 ### Added
@@ -413,7 +426,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/vr000m/skein/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/vr000m/skein/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/vr000m/skein/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/vr000m/skein/compare/v0.13.0...v0.14.0

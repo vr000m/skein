@@ -15,9 +15,7 @@
 # Tables pin what the two patterns match, on single lines and across joined
 # continuation lines. Mutants run against scratch copies
 # of plugins/ and must each fail naming the mutated file and the rule. Also
-# asserts AGENTS.md names this guard and that this script is registered in the
-# justfile. The AGENTS.md "push only at a gate" phrase is pinned by
-# tests/plugin/test-claude-md-hygiene.sh.
+# asserts this script is registered in the justfile.
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
 
@@ -531,13 +529,6 @@ if scan_tree "$d" >/dev/null; then
 	pass "positive control: option-form and argv-form stash pushes are not pushes"
 else
 	fail "positive control: option-form and argv-form stash pushes must not count as pushes"
-fi
-
-# 4. AGENTS.md names this guard.
-if grep -qF 'tests/parity/test-no-ungated-push.sh' "$ROOT_DIR/AGENTS.md"; then
-	pass "AGENTS.md names the guard path"
-else
-	fail "AGENTS.md must name tests/parity/test-no-ungated-push.sh"
 fi
 
 # 5. Registration.

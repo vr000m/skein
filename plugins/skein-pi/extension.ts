@@ -320,6 +320,16 @@ function validateDocAudit(result: { details: unknown }, allowedDocuments: Set<st
 }
 
 export default function (pi: ExtensionAPI) {
+  pi.on("tool_call", (event) => {
+    // Opt-in: the package ships to every project, so it stays off unless SKEIN_PI_BLOCK_GIT_ADD_ALL=1.
+    if (process.env.SKEIN_PI_BLOCK_GIT_ADD_ALL !== "1") return;
+    if (event.toolName !== "bash" || typeof event.input.command !== "string") return;
+    // Like the Claude hook, guard literal command text rather than interpreting shell code.
+    if (/(?:^|[\s;&|()<>])git[ \t]+add[ \t]+(?:-A|--all|\.)(?=$|[\s;&|()<>])/.test(event.input.command)) {
+      return { block: true, reason: "Stage explicit paths, not 'git add -A', '--all' or '.'." };
+    }
+  });
+
   pi.registerTool({
     name: "skein_worker",
     label: "Skein isolated worker",

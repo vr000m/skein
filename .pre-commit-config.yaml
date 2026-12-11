@@ -1,8 +1,16 @@
 # Install once: `brew install pre-commit && pre-commit install`.
 # Every pin here must equal ci-tools.env (tests/ci/test-tool-pins.sh checks):
 # the ruff and shellcheck-py revs are v<version>, and the shfmt hook runs the
-# SKEIN_CI_SHFMT_PY version through `uv tool run`.
+# SKEIN_CI_SHFMT_PY version through `uv tool run`. The gitleaks rev is
+# v<SKEIN_CI_GITLEAKS>; the hook scans staged changes for secrets. It is a
+# `language: golang` hook, so pre-commit builds gitleaks at that rev itself (a
+# host `brew install gitleaks` is not used) and the hook is local-only, CI does
+# not run it.
 repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.16.6
     hooks:

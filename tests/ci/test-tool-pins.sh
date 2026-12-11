@@ -56,6 +56,7 @@ SKEIN_CI_PY_EXTRA read
 SKEIN_CI_RUFF read
 SKEIN_CI_SHELLCHECK_PY read
 SKEIN_CI_SHFMT_PY read
+SKEIN_CI_GITLEAKS mirrored
 SKEIN_CI_UV mirrored
 SKEIN_CI_JUST mirrored
 SKEIN_CI_NODE mirrored
@@ -368,10 +369,10 @@ fi
 check_precommit() {
 	local pc="$1" envf="$2"
 	ci_pyyaml_python - "$pc" "$(env_get "$envf" SKEIN_CI_RUFF)" "$(env_get "$envf" SKEIN_CI_SHELLCHECK_PY)" \
-		"$(env_get "$envf" SKEIN_CI_SHFMT_PY)" <<'PY'
+		"$(env_get "$envf" SKEIN_CI_SHFMT_PY)" "$(env_get "$envf" SKEIN_CI_GITLEAKS)" <<'PY'
 import sys, yaml
 
-pc, ruff, shellcheck, shfmt = sys.argv[1:5]
+pc, ruff, shellcheck, shfmt, gitleaks = sys.argv[1:6]
 doc = yaml.safe_load(open(pc))
 problems = []
 repos = {r["repo"]: r for r in doc["repos"]}
@@ -381,6 +382,11 @@ if not r or r["rev"] != "v" + ruff:
 s = repos.get("https://github.com/shellcheck-py/shellcheck-py")
 if not s or s["rev"] != "v" + shellcheck:
     problems.append(f"shellcheck-py rev {s and s['rev']!r} != v{shellcheck}")
+g = repos.get("https://github.com/gitleaks/gitleaks")
+if not g or g["rev"] != "v" + gitleaks:
+    problems.append(f"gitleaks rev {g and g['rev']!r} != v{gitleaks}")
+elif [h["id"] for h in g.get("hooks", [])] != ["gitleaks"]:
+    problems.append("the gitleaks repo does not run exactly the gitleaks hook")
 loc = repos.get("local")
 hook = None
 for h in (loc or {}).get("hooks", []):
@@ -418,6 +424,13 @@ if check_precommit "$SCRATCH/pc-drift.yaml" "$ENVF" >/dev/null; then
 	fail "a drifted ruff rev must fail"
 else
 	pass "a drifted ruff rev fails"
+fi
+
+sed 's/rev: v8.30.1/rev: v0.0.1/' "$PRECOMMIT" >"$SCRATCH/pc-gl-drift.yaml"
+if check_precommit "$SCRATCH/pc-gl-drift.yaml" "$ENVF" >/dev/null; then
+	fail "a drifted gitleaks rev must fail"
+else
+	pass "a drifted gitleaks rev fails"
 fi
 
 sed 's/shfmt-py==4.2.0/shfmt-py==3.12.0.2/' "$PRECOMMIT" >"$SCRATCH/pc-entry-drift.yaml"

@@ -188,8 +188,8 @@ lint-scripts:
     ci_shfmt -d "${files[@]}"
     ./scripts/lint-temp-paths.sh
 
-# Plugin-level guards and skill-script guard suites: CLAUDE.md hygiene rules,
-# the manifest checks, and the regression suites for guards that live in a
+# Plugin-level guards and skill-script guard suites: the sweeping-`git add` hook
+# guard, the manifest checks, and the regression suites for guards that live in a
 # skill's own scripts (the temp-path lint, fan-out's slug/base-branch guards).
 # (tests/plugin/test_history_and_assets.sh is deliberately NOT listed: it is
 # a one-off migration-commit assertion that only holds against the specific
@@ -197,7 +197,7 @@ lint-scripts:
 # arbitrary HEAD. tests/plugin/noqa-probe.sh is not listed either -- see the
 # `noqa-probe` recipe below.)
 plugin-tests:
-    bash tests/plugin/test-claude-md-hygiene.sh
+    bash tests/plugin/test-block-add-all.sh
     bash tests/plugin/test_manifests.sh
     bash tests/plugin/test-lint-temp-paths.sh
     bash tests/plugin/test-fanout-slug-guard.sh
