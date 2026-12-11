@@ -26,9 +26,14 @@ def rpc_worker(
     explicit_extension=True,
     extension_path=None,
     tool_name="skein_worker",
+    extra_env=None,
 ):
     pi, env, cwd, _ = sandbox
-    env = {**env, "SKEIN_PI_PYTHON": str(Path(sys.executable).resolve())}
+    env = {
+        **env,
+        "SKEIN_PI_PYTHON": str(Path(sys.executable).resolve()),
+        **(extra_env or {}),
+    }
     args = [
         pi,
         "--mode",
@@ -154,7 +159,12 @@ def tool_results(records):
         ("git add -- ./a.sh", False),
     ],
 )
-def test_installed_extension_guards_agent_bash(sandbox, tmp_path, command, blocked):
+@pytest.mark.parametrize("opted_in", [True, False])
+def test_installed_extension_guards_agent_bash(
+    sandbox, tmp_path, command, blocked, opted_in
+):
+    # The guard is opt-in; without SKEIN_PI_BLOCK_GIT_ADD_ALL=1 nothing is blocked.
+    blocked = blocked and opted_in
     pi, env, cwd, agent = sandbox
     (cwd / "x").mkdir()
     fake_bin = tmp_path / "bin"
@@ -171,7 +181,11 @@ def test_installed_extension_guards_agent_bash(sandbox, tmp_path, command, block
         run([pi, "install", str(package)], env, cwd)
         assert not (agent / "extensions").exists()
         records, stderr = rpc_worker(
-            sandbox, approve=False, explicit_extension=False, tool_name="bash"
+            sandbox,
+            approve=False,
+            explicit_extension=False,
+            tool_name="bash",
+            extra_env={"SKEIN_PI_BLOCK_GIT_ADD_ALL": "1"} if opted_in else None,
         )
     assert stderr == ""
     assert requests[0]["tools"][0]["function"]["name"] == "bash"

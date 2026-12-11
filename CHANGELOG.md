@@ -7,7 +7,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 ## [0.16.1] - 2026-12-10
 
 ### Added
-- `skein-pi`: the extension blocks agent Bash calls containing a literal `git add -A`, `git add --all` or `git add .`; explicit paths still stage. It guards literal command text, not shell semantics, and applies to the main agent only (isolated workers have no Bash).
+- `skein-pi`: an opt-in guard, enabled by setting `SKEIN_PI_BLOCK_GIT_ADD_ALL=1`, blocks agent Bash calls containing a literal `git add -A`, `git add --all` or `git add .`; explicit paths still stage. It is off by default, guards literal command text rather than shell semantics, and applies to the main agent only (isolated workers have no Bash).
 - A Claude Code project hook (`.claude/hooks/block-add-all.sh`, registered in `.claude/settings.json`) blocks the same sweeping `git add` forms in this repo, with `tests/plugin/test-block-add-all.sh` in `just plugin-tests`.
 - A pinned gitleaks staged-secrets hook in `.pre-commit-config.yaml` (`SKEIN_CI_GITLEAKS` in `ci-tools.env`, checked by `tests/ci/test-tool-pins.sh`), with `.gitleaks.toml` allowlisting one prose false positive. It is local-only; CI does not run it.
 
