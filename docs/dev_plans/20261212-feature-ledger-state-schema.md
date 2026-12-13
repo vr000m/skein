@@ -32,22 +32,27 @@ Verified starting facts (Explore, 2026-12-12, tag `v0.16.1`):
 
 ## Requirements
 
-- Per-finding ledger for review-gauntlet: one record per distinct finding with `id`, `status` (`fixed` | `deferred` | `open`), `round`, `root_cause_key` (optional, nullable, unused until a later stop rule), and a commit reference as decided under Open decisions. Persisted under `.gauntlet/`, rebuildable from the per-round files, readable on `--resume`. The terminal report prints the table.
+- Per-finding ledger for review-gauntlet: one record per distinct finding with `id`, `status` (`fixed` | `deferred` | `open`), `round`, `root_cause_key` (optional, nullable, unused until a later stop rule), and `found_at_oid` (no fixed-in sha; see Resolved decision 1). Persisted under `.gauntlet/`, rebuildable from the per-round files, readable on `--resume`. The terminal report prints the table.
 - Conduct gets the equivalent per-finding summary at the end of a run, attributed to each phase's existing `commit_sha`.
 - State schema, additive only: conduct `schema_version` 2 → 3 with `last_updated`, `session_id`, and the `awaiting_code_review` status; the gauntlet ledger gains its own `schema_version`. Older files read as "field absent"; no migration step.
 - One schema page documents both files, the version history, the forward-compat rule, and the full status union as actually emitted.
-- Claude, Codex and Pi follow the existing mirror rules: Codex half first via `codex:rescue`, then the Claude half aligned in the same commit. Where Pi has no code for a skill (conduct), scope is prose only.
+- Claude, Codex and Pi follow the existing mirror rules: Codex half first via `codex:rescue`, then the Claude half aligned in the same commit. Pi conduct has no state code, so it gets prose only. The Pi gauntlet ledger (`pi_ledger.py`) is aligned to the Claude/Codex ledger shape (Phase 4), per the grilled decision on Pi scope.
 - Every commit passes `just ci`.
 - Out of scope: the root-cause stop rule, constraint propagation, branch creation, any orchestrator, spawner, tracker or HTML viewer, a `fan-out` `handoff` mode.
 
-### Open decisions (resolve with `/grill` before `/review-plan`)
+### Resolved decisions (grilled 2026-12-13)
 
-1. **`sha` for gauntlet findings.** The gauntlet commits nothing, so a fix has no sha at fix time. Options: record the HEAD oid observed when the finding was found plus the round it was fixed in, leaving a fixed-in sha null; or fill it only when the caller supplies one. Conduct findings can use the phase's `commit_sha` as is.
-2. **Derived vs written ledger.** Recommended: a new read-only `lib/findings-ledger.sh` derives `findings.json` from `reconciled.json` and `fixer-report.json` and persists it beside the ledger, instead of changing `convergence-ledger.sh`'s byte-identical write path. Alternative: extend the append mode.
-3. **`awaiting_code_review`.** Recommended: informational, non-blocking (written when a run ends and `/code-review` is the next human step, with `status` unchanged), because a blocking stop would change the existing terminal auto-chain into `review-gauntlet`. Alternative: a blocking stop. The earlier grill decision said "worker stops"; this is the one point where the code reality differs.
-4. **Version stamping.** Claude stamps the lowest sufficient version; Codex always stamps the current one. If `last_updated` is written on every save, Claude effectively always stamps 3. Keep each runtime's policy, or align?
-5. **Finding id.** Stable key-hash prefix (derivable, survives rebuild) plus a per-run display number, or sequential only.
-6. **Pi scope.** Pi's ledger is already versioned in a different shape. Recommended: document it on the schema page, leave `pi_ledger.py` unchanged, and add no Pi per-finding table unless Pi's report path already has the data.
+1. **Finding sha.** Gauntlet findings record `found_at_oid` (HEAD at the start of the round that found the finding) and `round_fixed`; there is no fixed-in sha field, because the gauntlet commits nothing. Conduct findings use the phase's `commit_sha`. Unverified: whether the round directory already records that oid; if not, Phase 1 adds one small write.
+2. **Derived ledger.** `lib/findings-ledger.sh` is read-only and derives `findings.json` from the per-round files; it never writes the convergence ledger. `convergence-ledger.sh` still gains `schema_version` at `--init` (Phase 2); only the findings data stays out of its write path.
+3. **`awaiting_code_review`.** Informational and non-blocking: written when a run ends and `/code-review xhigh --fix` is the next human step, with `status` and the existing auto-chain into `review-gauntlet` unchanged. This supersedes the earlier "worker stops" grill decision.
+4. **Version stamping.** Claude and Codex conduct both always stamp the current `schema_version` (3) on every save. Claude's lowest-sufficient rule is dropped.
+5. **Finding id.** Identity is the full `key` from `scripts/finding-key.sh`; the display id is `F-<first 6 hex of key>`, extended to 8 characters on a collision within a run.
+6. **Pi scope (override).** Align `pi_ledger.py` to the Claude/Codex gauntlet ledger shape, including per-finding records (Phase 4); Pi conduct stays prose only. This overrides the recommended docs-only scope.
+
+### Open decisions (resolve before `/review-plan`)
+
+7. **Pi alignment conflicts with the additive-only rule.** `pi_ledger.py:read()` rejects any `schema_version` other than 1, validates a gate-outcome round shape (`status`, `decision`, `MAX_ROUNDS`) that the Claude/Codex ledger does not have, and is described as "a state adapter, not a second review implementation". Aligning its shape needs a v1 to v2 migration (or a dual reader), which is the one place this plan would break "no migration". Decide: migrate v1 files, read both, or reject v1 with a clear error.
+8. **Pi per-finding data.** Whether Pi writes per-round `reconciled.json` / `fixer-report.json` is unverified. If it does not, Pi cannot derive findings the way Claude and Codex do, and Phase 4 needs a different source. The gates differ by harness: the Claude gauntlet shells out to `codex exec` for its adversarial gate (`review-gauntlet/SKILL.md:230-235`); the Codex mirror runs its own adversarial gate through `native_gates.py` on Codex's model (`skein-codex .../SKILL.md:325`); the Pi SKILL.md has no adversarial gate and its loop lives in `plugins/skein-pi/lib/review_gauntlet.py` (not yet read). So the three harnesses do not share one findings input.
 
 ## Review Focus
 
@@ -66,7 +71,7 @@ Verified starting facts (Explore, 2026-12-12, tag `v0.16.1`):
 **Test command:** `bash tests/gauntlet/test-findings-ledger.sh && bash tests/parity/test-applier-bundle-parity.sh`
 **Goal:** The per-finding record is derivable from the per-round files alone, so it can be rebuilt and never becomes a second source of truth.
 
-- Add `lib/findings-ledger.sh` (identical in both mirrors, registered in `GAUNTLET_LIB_PARITY_FILES`) that reads `round-N/reconciled.json` and `round-N/fixer-report.json` and writes `findings.json` next to the ledger: `{schema_version, findings: [{id, key, status, round_found, round_fixed, root_cause_key, ...}]}` with status `fixed` when a round's `claimed` covers the finding, `deferred` for quarantined findings, `open` otherwise.
+- Add `lib/findings-ledger.sh` (identical in both mirrors, registered in `GAUNTLET_LIB_PARITY_FILES`) that reads `round-N/reconciled.json` and `round-N/fixer-report.json` and writes `findings.json` next to the ledger: `{schema_version, findings: [{id, key, status, round_found, round_fixed, found_at_oid, root_cause_key}]}` (`id` is `F-<6 hex of key>`, 8 on collision) with status `fixed` when a round's `claimed` covers the finding, `deferred` for quarantined findings, `open` otherwise.
 - Call it before the terminal report; print the per-finding table in the report (replaces the prose at `SKILL.md:659`) and have `--resume` rebuild it.
 - Fixture tests: a fixed, a deferred and an open finding across rounds; rebuild from scratch equals the persisted file; a resumed 0.16.1-style ledger with no findings file.
 
@@ -78,8 +83,8 @@ Verified starting facts (Explore, 2026-12-12, tag `v0.16.1`):
 **Goal:** Additive fields only; a state or ledger file written by 0.16.1 loads unchanged, and a newer file never breaks an older reader beyond the existing one-shot warning.
 
 - Gauntlet ledger: add `schema_version` (absent reads as 1), written at `--init`; keep `--init` free of `fixed_keys` / `pending_claims`.
-- Conduct: `_STATE_SCHEMA_VERSION` / `STATE_SCHEMA_VERSION` to 3 per the stamping decision; add `last_updated` and `session_id` to the allowed keys, defaults for old files, and the known-version set in the loader and the Codex migration.
-- `awaiting_code_review` emitted per Open decision 3; the status union in `SKILL.md` lists every status the code emits.
+- Conduct: `_STATE_SCHEMA_VERSION` / `STATE_SCHEMA_VERSION` to 3, stamped on every save by both runtimes (Resolved decision 4); add `last_updated` and `session_id` to the allowed keys, defaults for old files, and the known-version set in the loader and the Codex migration.
+- `awaiting_code_review` is written informationally at run end (Resolved decision 3); the status union in `SKILL.md` lists every status the code emits.
 - Tests: v1 and v2 state still load; v3 written and read; unknown future version warns once and reads known fields; ledger without `schema_version` resumes.
 
 ### Phase 3: Conduct per-finding summary
@@ -92,16 +97,27 @@ Verified starting facts (Explore, 2026-12-12, tag `v0.16.1`):
 - Aggregate the reviewer `findings` already parsed per phase (`schema.py`) into an additive per-phase list in state, keyed to the phase's `commit_sha`, and print one table at completion.
 - Tests: findings across two phases attributed to the right `commit_sha`; a phase with no findings; a resumed run does not duplicate entries.
 
-### Phase 4: Schema page, Pi alignment and docs
+### Phase 4: Pi gauntlet ledger alignment
 
-**Impl files:** `docs/state-schema.md, docs/contributor-reference.md, plugins/skein-pi/skills/conduct/SKILL.md, plugins/skein-pi/skills/review-gauntlet/SKILL.md, AGENTS.md, CHANGELOG.md`
+**Impl files:** `plugins/skein-pi/lib/pi_ledger.py, plugins/skein-pi/skills/review-gauntlet/SKILL.md, plugins/skein-pi/skills/conduct/SKILL.md`
+**Test files:** `tests/pi/test_gate_capabilities.py, tests/pi/test_pi_ledger_alignment.py`
+**Test command:** `just pi-tests`
+**Goal:** Pi's gauntlet ledger carries the same `schema_version` and per-finding fields as the Claude/Codex ledger, and a Pi file written before this change is handled as Open decision 7 settles.
+
+- Reshape `pi_ledger.py` to the Claude/Codex ledger and findings shape per Resolved decision 6; keep its path-guard and atomic-write behaviour.
+- Handle existing `schema_version: 1` Pi files per Open decision 7; source per-finding data per Open decision 8.
+- Pi conduct: prose pointer only (no state code).
+- Blocked until Open decisions 7 and 8 are resolved; Phases 1-3 do not depend on this phase.
+
+### Phase 5: Schema page and docs
+
+**Impl files:** `docs/state-schema.md, docs/contributor-reference.md, AGENTS.md, CHANGELOG.md`
 **Test files:** `tests/plugin/test-state-schema-doc.sh`
 **Test command:** `bash tests/plugin/test-state-schema-doc.sh && just ci`
 **Goal:** One page is the contract for outside tools, and a test keeps its field and status lists in step with what the code writes.
 
-- Write `docs/state-schema.md`: both state files, per-version field tables, forward-compat rule, emitted status union, Pi's differing ledger shape, and what is explicitly not promised.
+- Write `docs/state-schema.md`: all state files including the aligned Pi ledger, per-version field tables, forward-compat rule, emitted status union, and what is explicitly not promised.
 - Link it from `docs/contributor-reference.md` and `AGENTS.md`; add an `Unreleased` changelog entry (the version bump belongs to the release-bearing PR, not this one).
-- Pi: prose only where Pi has no code, per Open decision 6.
 - Register any new test in the right `just` group so `check-ci-coverage` passes.
 
 ## Technical Specifications
@@ -111,7 +127,7 @@ Verified starting facts (Explore, 2026-12-12, tag `v0.16.1`):
 - `plugins/skein/skills/review-gauntlet/lib/convergence-ledger.sh` and its Codex copy - `schema_version` at `--init`; both copies stay byte-identical.
 - `plugins/skein/skills/conduct/conductor.py`, `plugins/skein-codex/skills/conduct/conductor.py` - version 3, new fields, status, findings summary.
 - `plugins/skein/skills/conduct/SKILL.md`, `plugins/skein-codex/skills/conduct/SKILL.md` - state section and status union.
-- `plugins/skein-pi/skills/conduct/SKILL.md`, `plugins/skein-pi/skills/review-gauntlet/SKILL.md` - prose alignment only.
+- `plugins/skein-pi/lib/pi_ledger.py`, `plugins/skein-pi/skills/review-gauntlet/SKILL.md` - ledger alignment (Phase 4, blocked on Open decisions 7 and 8); `plugins/skein-pi/skills/conduct/SKILL.md` - prose pointer only.
 - `tests/parity/test-applier-bundle-parity.sh` - register the new `lib/` file.
 - `docs/contributor-reference.md`, `AGENTS.md`, `CHANGELOG.md`, `docs/dev_plans/README.md`.
 
@@ -121,9 +137,9 @@ Verified starting facts (Explore, 2026-12-12, tag `v0.16.1`):
 - `tests/gauntlet/test-findings-ledger.sh` and fixtures; `tests/plugin/test-state-schema-doc.sh`.
 
 ### Architecture Decisions
-- Derive, don't mutate: the findings file is rebuilt from per-round files, so the byte-identical ledger write path stays small (pending Open decision 2).
-- Additive-only schema: absent field means "unknown", no migration; one documented page, not per-skill prose, is the external contract.
-- Runtime stamping policies stay as they are unless Open decision 4 says otherwise; the two runtimes never share a state file.
+- Derive, don't mutate: the findings file is rebuilt from per-round files, so the byte-identical ledger write path stays small (Resolved decision 2).
+- Additive-only schema: absent field means "unknown", no migration; one documented page, not per-skill prose, is the external contract. The Pi ledger alignment is the one exception under review (Open decision 7).
+- Both conduct runtimes always stamp the current version (Resolved decision 4); the two runtimes never share a state file.
 
 ### Dependencies
 - None new. `jq` and `bash` for the gauntlet lib; Python standard library for conduct; test tooling as in the existing recipes (`uv run --with pytest`).
@@ -153,11 +169,11 @@ Verified starting facts (Explore, 2026-12-12, tag `v0.16.1`):
 
 ## Acceptance Criteria
 
-- A finished gauntlet run prints a per-finding table (id, status, round, commit reference per the decided semantics) and the same table is rebuilt identically by `--resume`.
+- A finished gauntlet run prints a per-finding table (id, status, round found and fixed, `found_at_oid`) and the same table is rebuilt identically by `--resume`.
 - A finished conduct run prints a per-finding summary attributed to phase commits.
 - Conduct state is `schema_version` 3 with `last_updated`, `session_id` and `awaiting_code_review` handled; the gauntlet ledger carries `schema_version`; 0.16.1 state and ledger files still load.
 - `docs/state-schema.md` documents both files, and a test fails when its field or status lists drift from the code.
-- Claude, Codex and Pi mirrors updated as scoped; `check-sync` and the parity tests pass.
+- Claude, Codex and Pi mirrors updated as scoped (Pi per Open decisions 7 and 8); `check-sync` and the parity tests pass.
 - `just ci` green on every commit; code reviewed and documentation updated.
 
 <!-- reviewed: YYYY-MM-DD @ <hash> -->
@@ -168,7 +184,8 @@ Verified starting facts (Explore, 2026-12-12, tag `v0.16.1`):
 - [ ] Phase 1: Per-finding ledger for review-gauntlet
 - [ ] Phase 2: Versioned state schema for the gauntlet ledger and conduct
 - [ ] Phase 3: Conduct per-finding summary
-- [ ] Phase 4: Schema page, Pi alignment and docs
+- [ ] Phase 4: Pi gauntlet ledger alignment
+- [ ] Phase 5: Schema page and docs
 
 ## Findings
 
