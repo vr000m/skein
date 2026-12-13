@@ -15,8 +15,7 @@ parser can pick up the slug.
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
-
-_(none)_
+| 2026-12-12 | feature | ledger-state-schema | review-skills | — | feature/ledger-state-schema | [plan](20261212-feature-ledger-state-schema.md) |
 
 ## Shipped
 
