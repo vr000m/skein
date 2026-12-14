@@ -846,6 +846,62 @@ def _persist_state(opts: ConductOptions, state: dict) -> None:
     _safe_write_text(sp, json.dumps(state, indent=2))
 
 
+def render_reviewer_findings_table(state: dict) -> str:
+    """Render one Markdown row per completed phase, or an empty string."""
+
+    def cell(value: object) -> str:
+        if not isinstance(value, str):
+            return "-"
+        return (
+            re.sub(
+                r"[\\|`*_[\]<>~&]",
+                lambda match: f"&#{ord(match[0])};",
+                " ".join(value.split()),
+            )
+            or "-"
+        )
+
+    rows = []
+    for phase in state.get("completed_phases") or []:
+        if not isinstance(phase, dict):
+            continue
+        findings = phase.get("reviewer_findings")
+        count = "-"
+        labels = "-"
+        if isinstance(findings, list):
+            count = str(len(findings))
+            labels = (
+                ", ".join(
+                    f"{cell(finding.get('category'))} ({cell(finding.get('severity'))})"
+                    if isinstance(finding, dict)
+                    else "-"
+                    for finding in findings
+                )
+                or "-"
+            )
+        rows.append(
+            f"| {cell(phase.get('label'))} | {cell(phase.get('commit_sha'))} | "
+            f"{count} | {labels} |"
+        )
+
+    if not rows:
+        return ""
+    return "\n".join(
+        [
+            "| Phase | commit_sha | Count | Findings |",
+            "| --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
+def _complete_result(state: dict, summary: str) -> ConductResult:
+    table = render_reviewer_findings_table(state)
+    if table:
+        summary = f"{summary}\n\n{table}"
+    return ConductResult(status="complete", state=state, summary=summary)
+
+
 # ---------------------------------------------------------------------------
 # CI-parity result file
 # ---------------------------------------------------------------------------
@@ -937,10 +993,8 @@ def _consume_ci_parity_result(
         state["status"] = "complete"
         state["blocker"] = None
         _persist_state(opts, state)
-        return ConductResult(
-            status="complete",
-            state=state,
-            summary=f"All phases complete; ci-parity passed: {summary_text}",
+        return _complete_result(
+            state, f"All phases complete; ci-parity passed: {summary_text}"
         )
 
     state["status"] = "ci_failed"
@@ -972,10 +1026,8 @@ def _dispatch_ci_parity_if_eligible(
         state["blocker"] = None
         state["last_summary"] = "ci-parity: skipped (--skip-ci-parity)"
         _persist_state(opts, state)
-        return ConductResult(
-            status="complete",
-            state=state,
-            summary="All phases complete; ci-parity skipped (--skip-ci-parity)",
+        return _complete_result(
+            state, "All phases complete; ci-parity skipped (--skip-ci-parity)"
         )
 
     if not (opts.autonomous or opts.run_ci_parity or retrying_ci_failed):
@@ -983,9 +1035,7 @@ def _dispatch_ci_parity_if_eligible(
         state["phase_index"] = len(state.get("completed_phases") or [])
         state["last_summary"] = "All phases complete"
         _persist_state(opts, state)
-        return ConductResult(
-            status="complete", state=state, summary="All phases complete"
-        )
+        return _complete_result(state, "All phases complete")
 
     if opts.ci_cmd:
         kind = "override"
@@ -1137,10 +1187,8 @@ def _preflight_ci_parity_resume(
             "ci-parity: skipped from awaiting_ci_parity (--skip-ci-parity)"
         )
         _persist_state(opts, state)
-        return ConductResult(
-            status="complete",
-            state=state,
-            summary="ci-parity skipped from awaiting_ci_parity (--skip-ci-parity)",
+        return _complete_result(
+            state, "ci-parity skipped from awaiting_ci_parity (--skip-ci-parity)"
         )
 
     result_path = _ci_parity_result_path(opts, plan_id)
@@ -1745,6 +1793,23 @@ def _run_phase(
         iteration = state["iteration_count"]
 
 
+def _record_completed_phase(
+    state: dict, completed: dict, reviewer_findings: list | None
+) -> None:
+    if reviewer_findings is not None:
+        completed["reviewer_findings"] = (
+            reviewer_findings if completed["commit_sha"] is not None else None
+        )
+    phases = state.setdefault("completed_phases", [])
+    for index, entry in enumerate(phases):
+        if entry.get("label") == completed["label"]:
+            phases[index] = completed
+            break
+    else:
+        phases.append(completed)
+    state["phase_index"] = len(phases)
+
+
 def _commit_phase(
     opts: ConductOptions,
     state: dict,
@@ -1752,6 +1817,7 @@ def _commit_phase(
     base_sha: str,
     tests_status: TestsStatus,
     warnings: list[str],
+    reviewer_findings: list | None = None,
 ) -> ConductResult:
     """Step 8: rogue-commit detection + boundary commit.
 
@@ -1776,8 +1842,7 @@ def _commit_phase(
             "tests": f"{tests_status}-but-rogue",
             "iterations": state["iteration_count"],
         }
-        state.setdefault("completed_phases", []).append(completed)
-        state["phase_index"] = len(state["completed_phases"])
+        _record_completed_phase(state, completed, reviewer_findings)
         _persist_state(opts, state)
         return ConductResult(
             status="awaiting_user",
@@ -1799,8 +1864,7 @@ def _commit_phase(
             "iterations": state["iteration_count"],
             "no_op": True,
         }
-        state.setdefault("completed_phases", []).append(completed)
-        state["phase_index"] = len(state["completed_phases"])
+        _record_completed_phase(state, completed, reviewer_findings)
         state.pop("resume_base_sha", None)
         _persist_state(opts, state)
         return ConductResult(status="running", state=state, summary="")
@@ -1878,8 +1942,7 @@ def _commit_phase(
         "tests": tests_status,
         "iterations": state["iteration_count"],
     }
-    state.setdefault("completed_phases", []).append(completed)
-    state["phase_index"] = len(state["completed_phases"])
+    _record_completed_phase(state, completed, reviewer_findings)
     # Clear resume_base_sha after the first successful commit of a resumed
     # run. SKILL.md Step 8: subsequent phases in the same process use the
     # previous phase's commit_sha as their baseline. Leaving resume_base_sha
@@ -2117,10 +2180,8 @@ def conduct(opts: ConductOptions) -> ConductResult:
 
         state["phase_index"] = len(phases)
         if state.get("ci_parity_dispatched") and state.get("status") == "complete":
-            return ConductResult(
-                status="complete",
-                state=state,
-                summary="All phases complete (ci-parity already consumed)",
+            return _complete_result(
+                state, "All phases complete (ci-parity already consumed)"
             )
         return _dispatch_ci_parity_if_eligible(opts, state, len(phases))
 

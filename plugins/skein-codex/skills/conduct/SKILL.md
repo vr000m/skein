@@ -228,7 +228,7 @@ Each subagent returns a final fenced ` ```json ` block. Parse rules:
 
 - **Anchor on the LAST fenced `json` block** in the output, not the first. The plan or prompt body may contain schema examples; only the terminal block is the report.
 - Validate via `schema.parse_report(text, expected_role)` — this performs the last-block extraction, JSON parse, and role-specific schema check. Required top-level keys: `role`, `phase_position`, `phase_label`, `iteration` for impl/test roles, plus role-specific fields (`findings` for reviewer; `files_changed`/`summary` for implementer; `test_files_added`/`test_commands`/`coverage_summary` for test-writer; for ci-parity: `schema_version`, `plan_id`, `request_written_at_unix`, `status` — `"passed"` or `"failed"` — and `command_run`). For implementer and test-writer the `flags` object is also validated by key: implementer must emit `blocked` (bool), `test_contract_mismatch` (bool), `needs_test_coverage` (list); test-writer must emit `blocked` (bool) and `needs_impl_clarification` (string or null). Reviewer and ci-parity do not emit `flags`. Extra keys (top-level or inside `flags`) are allowed so prompts can evolve without breaking older conductors.
-- If `parse_report` raises `SchemaError` → set `state.status = "schema_error"`, record which subagent failed, the error message, and the raw output tail in state, handback to the user. Do NOT respawn. A clean-context respawn cannot consume "your last output was malformed" because the fresh subagent has no memory of the prior attempt.
+- If `parse_report` raises `SchemaError` for an implementer or test-writer report → set `state.status = "schema_error"`, record which subagent failed, the error message, and the raw output tail in state, handback to the user. Do NOT respawn. A clean-context respawn cannot consume "your last output was malformed" because the fresh subagent has no memory of the prior attempt. Step 7 handles reviewer report errors as advisory.
 - If a worker report sets `flags.blocked = true`, or a test-writer reports `needs_impl_clarification`, persist `state.status = "blocked"` with the worker's explanation and hand back immediately. Do not run tests or commit staged changes after an explicit worker blocker.
 
 ### Step 5 — Run tests
@@ -261,17 +261,21 @@ No classifier. On any failure (test failure OR pre-commit hook failure at the bo
 
 ### Step 7 — Optional mid-phase reviewer (one-shot)
 
-Trigger conditions: staged diff > 200 lines, OR > 3 files touched, OR phase tagged high-risk in the plan's Review Focus section. If triggered, spawn one reviewer subagent using `reviewer-prompt.md` with `{{DIFF}}` = staged diff. Use `spawn_agent` with `fork_turns="none"`, request `reasoning_effort=high` when supported, then `wait_agent` and the delivered final message for the lifecycle. Log findings into the phase summary. Never loop the reviewer. Findings do not block phase completion — the conductor is advisory here, not gating.
+Trigger conditions: staged diff > 200 lines, OR > 3 files touched, OR phase tagged high-risk in the plan's Review Focus section. If triggered, spawn one reviewer subagent using `reviewer-prompt.md` with `{{DIFF}}` = staged diff. Use `spawn_agent` with `fork_turns="none"`, request `reasoning_effort=high` when supported, then `wait_agent` and the delivered final message for the lifecycle. Validate the report with `schema.parse_report(text, "reviewer")` and check that its `phase_position` and `phase_label` match the current phase. Log valid findings in the phase summary and retain `report["findings"]` for Step 8, including an empty list. If the report fails validation or the phase identity differs, log an advisory warning and proceed without findings. Keep the original result through any boundary hook retries. The reviewer runs at most once per phase and never blocks phase completion.
 
 ### Step 8 — Phase-boundary commit
 
-Proceed once tests have passed or been skipped under `--no-tests` and any declared validation has passed.
+Proceed once tests have passed or been skipped under `--no-tests` and any declared validation has passed. Pass the validated Step 7 list as `reviewer_findings` to `_commit_phase(opts, state, phase, base_sha, tests_status, warnings, reviewer_findings=...)` in the same call that records the phase entry. Omit the argument when there is no validated result.
 
 1. **Rogue-commit check.** Compare `git rev-parse HEAD` to the phase-start baseline: `state.resume_base_sha` if this run started from `--resume`, otherwise `state.base_sha` (for phase 1) or the last completed phase's `commit_sha`. If HEAD advanced beyond the baseline _during this phase's subagent work_, a subagent committed despite the prompt directive. Do NOT stack another commit. Record `rogue_commit_sha` and set the phase's `tests` to `passed-but-rogue` or `skipped-but-rogue`. Set `state.status = "awaiting_user"` with a warning and hand back. (User commits made during a previous handback are absorbed into `resume_base_sha` at preflight, so they do not trip this check.)
 2. If nothing is staged, record the current `HEAD` with `no_op: true` and the phase's `tests` status. Continue to Step 9 without creating a commit.
 3. Commit as the current git user with subject `conduct: phase <label> — <phase title>` and a separate trailer paragraph. When tests were skipped, put `Tests: skipped (no test command)` in that paragraph immediately before `Conducted-By`; if a Just or Make probe timed out, the trailer reads `Tests: skipped (test-command probe timed out)` instead. When tests passed, omit the `Tests:` trailer. Keep `Conducted-By: <runtime> (skill: conduct, plan: <plan-path>, phase: <label>)` last.
 4. If the pre-commit hook fails, first check whether the hook modified files in-place (formatters like black, ruff --fix, prettier). Only auto-restage when every modified tracked file is already in the original staged pathset for this phase; in that case, run `git add -u -- <staged-paths...>` and retry the commit **once** in-place with the same message. If the retry succeeds, append the warning `pre-commit hook modified files; re-staged and retrying` to the phase warnings and continue at item 5 as a normal success. If the hook modified tracked files outside the original staged pathset, hand back to the user instead of auto-staging unrelated edits. If the retry fails, or if the hook did not modify files, route the hook output back into Step 6 as a fix-loop iteration. Reuse the test command and status from Step 2b and run Step 5b again before retrying the boundary commit. Do NOT use `--no-verify`.
-5. On success, record the new `HEAD` SHA in `state.completed_phases[*].commit_sha` and the phase's `tests` status as `passed` or `skipped`. The SHA is immutable once written. If the user lands follow-up commits during handback, or the automated review-gauntlet auto-chain below lands one or more fix commits after the terminal phase boundary, the next `--resume` absorbs them into `resume_base_sha`; it does not rewrite the prior phase's `commit_sha`.
+5. On success, record the new `HEAD` SHA in `state.completed_phases[*].commit_sha` and the phase's `tests` status as `passed` or `skipped`. If the user lands follow-up commits during handback, or the automated review-gauntlet auto-chain below lands one or more fix commits after the terminal phase boundary, the next `--resume` absorbs them into `resume_base_sha` and preserves the prior phase's `commit_sha`.
+
+In every branch that records a phase, write `reviewer_findings` alongside `commit_sha` when Step 7 supplied a validated list. Use `[]` for a review with zero findings and `null` when there is a validated review but `commit_sha` is null. Leave the key absent when there is no validated review. Replace an existing entry for the same phase label in place. Distinct no-op phases retain separate entries even if their SHAs match.
+
+Commit attribution is approximate. The reviewer sees the Step 7 staged diff. Step 8 can re-stage edits from a pre-commit hook or commit changes from a Step 6 fix iteration after the review.
 
 Pre-commit hook scope: `scripts/check-prompt-parity.sh` is invoked from `justfile` recipes only, not from `.pre-commit-config.yaml` or the hook chain. Codex mirror work can therefore land while shared prompt-parity assets are handled in their separate boundary. Contributors invoking `just check-prompt-parity` during a lagging-mirror window can pass `CONDUCT_LAGGING_MIRROR_OK="<skill>/<prompt-file>"` to get a green exit with a stderr annotation.
 
@@ -394,7 +398,7 @@ After the CI-parity gate resolves (or is skipped/not activated), at the point wh
 
 ## Completion Handback
 
-Only on the healthy terminal path, where conduct sets `status = complete` after the CI-parity gate and after any selected `review-gauntlet` auto-chain has returned clean, end the final handback with this line:
+Only on the healthy terminal path, where conduct sets `status = complete` after the CI-parity gate and after any selected `review-gauntlet` auto-chain has returned clean, include `render_reviewer_findings_table(state)` in the final handback when it returns a table. It has one row per completed phase with the phase label, `commit_sha` (or `-`), finding count (`-` when unavailable), and each finding's category and severity. End the handback with this line:
 
 ```
 Next: run /update-docs to sync the docs and offer decision-record promotion.
@@ -413,7 +417,7 @@ The pointer is text only: conduct never invokes the update-docs skill itself. Pr
 - If no test command resolves, hand back before spawning (Step 2b). `--no-tests` allows that phase to proceed with tests marked `skipped` and any declared validation still runs. A resolved test command always runs.
 - Missing Testing Notes leaves the phase's test command resolution unchanged.
 - Delegated subagents unavailable → hard-stop with the explicit delegation-unavailable message above. Do not inline the phase in the main session.
-- Plan has zero unfinished phases → dispatch the CI-parity gate if `--run-ci-parity`, `--autonomous`, or `--skip-ci-parity` applies; otherwise print `All phases complete` and exit.
+- Plan has zero unfinished phases → dispatch the CI-parity gate if `--run-ci-parity`, `--autonomous`, or `--skip-ci-parity` applies; otherwise print `All phases complete` and follow Completion Handback.
 
 ## State File
 
@@ -456,7 +460,7 @@ Version history
 
 - v1 stored phase progress and resume metadata. Unversioned state is treated as v1.
 - v2 added CI-parity state.
-- v3 adds `last_updated`, optional `session_id`, and optional `completed_phases[].reviewer_findings`. `_persist_state` stamps `schema_version = 3` and a fresh UTC `last_updated` in `YYYY-MM-DDTHH:MM:SSZ` format on every save. Codex has no verified session ID source and leaves `session_id` absent in state it creates. `reviewer_findings` is reserved for the phase reviewer's findings. Missing v3 fields stay absent on load.
+- v3 adds `last_updated`, optional `session_id`, and optional `completed_phases[].reviewer_findings`. `_persist_state` stamps `schema_version = 3` and a fresh UTC `last_updated` in `YYYY-MM-DDTHH:MM:SSZ` format on every save. Codex has no verified session ID source and leaves `session_id` absent in state it creates. Step 8 records `reviewer_findings` with the phase entry. Missing v3 fields stay absent on load.
 
 `aborted` and `preflight_fail` are result-only statuses. All persisted statuses appear in the `status` field above.
 

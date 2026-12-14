@@ -264,7 +264,7 @@ sequenceDiagram
 
 - [x] Phase 1: Per-finding ledger and ledger schema version for review-gauntlet
 - [x] Phase 2: Versioned conduct state
-- [ ] Phase 3: Conduct reviewer findings per phase
+- [x] Phase 3: Conduct reviewer findings per phase
 - [ ] Phase 4: Pi per-finding table
 - [ ] Phase 5: Schema page and docs
 
@@ -281,6 +281,11 @@ sequenceDiagram
   - Important: Claude `conduct/SKILL.md:507` says an older conductor saving a v3 file "stamps its own version and drops fields it does not know". 0.16.1 Claude `_persist_state` stamps only when a `ci_parity_*` field exists and neither 0.16.1 runtime drops unknown keys, so a 0.16.1 save usually leaves `schema_version: 3` with a stale `last_updated`. Correct that sentence (and decision 4's "re-stamps its own version") before the Phase 5 schema page copies it; state that a v3 stamp does not guarantee a fresh `last_updated` after a downgraded save.
   - Minor: Claude `STATE_FIELDS` carries `_internal` (never written) and omits the documented `autonomous`; no Claude counterpart to Codex's `test_documented_state_schema_matches_conductor`. Codex `STATE_FIELDS` includes read-only `incompatible_with_pre_vN`, so the two exports differ in meaning. Settle both before Phase 5's drift test.
   - Minor: Claude loader persists on load when backfill fires even without `--resume` (`conductor.py:822-847`); Codex never writes on load; SKILL.md:475 claims otherwise.
+- Phase 3 advisory reviewer (unresolved):
+  - Important: Step 8 SKILL.md (Claude :267, Codex :268) tells the orchestrator to call `_commit_phase(..., reviewer_findings=...)`, but Step 8 items 1-5 still describe the rogue check and commit in prose and SKILL.md:31 limits `python3 -c` to pure helpers. It is unstated whether the orchestrator calls `_commit_phase` instead of or as well as those items; the driver's own calls pass no findings, so only tests link a reviewer report to a stored entry; Claude's no-op branch never saves state (Codex does). Fix: state it explicitly, or add a pure helper that records entry plus findings and saves.
+  - Minor: Claude SKILL.md:488 still says `reviewer_findings` is "reserved ... absent until written" (Codex updated).
+  - Minor: Claude Step 8 item 5 keeps "immutable once written" while both `_record_completed_phase` replace a same-label entry wholesale; Codex dropped the sentence. Align wording.
+  - Minor: no test goes from a raw reviewer report through `parse_report` plus the phase identity check to storage (Claude never calls `parse_report` in tests).
 - Phase 1 fix-loop: Codex SKILL.md dropped a pinned "Never collapse a permanent gap..." sentence (restored); `just lint-scripts` needed repo shfmt on both lib copies (applied to the Claude copy, copied byte-identically to Codex).
 
 ## Promoted Decisions
