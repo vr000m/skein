@@ -75,6 +75,30 @@ guard_regular() {
 	fi
 }
 
+# Same scrubbed-Git trackedness query as convergence-ledger.sh's
+# runtime_path_is_untracked: tracked, case-variant tracked or indeterminate
+# all refuse the write.
+guard_untracked() {
+	local path="$1" dir repo_root rel git_bin env_bin tracked_output
+	git_bin="$(command -v git || true)"
+	env_bin="$(command -v env || true)"
+	if [[ -n "$git_bin" && -x "$git_bin" && -n "$env_bin" && -x "$env_bin" ]] &&
+		dir="$(cd "${path%/*}" && pwd -P)" &&
+		repo_root="$("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
+			-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+			"$git_bin" -C "$dir" rev-parse --show-toplevel 2>/dev/null)" &&
+		[[ "$dir" == "$repo_root"/* ]]; then
+		rel="${dir#"$repo_root"/}/${path##*/}"
+		if tracked_output="$("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
+			-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+			"$git_bin" -C "$repo_root" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" &&
+			[[ -z "$tracked_output" ]]; then
+			return 0
+		fi
+	fi
+	fail "refusing to write tracked or indeterminate path $path"
+}
+
 read_object() {
 	local path="$1"
 	guard_regular "$path"
@@ -164,20 +188,47 @@ derive_findings() {
 					.[$finding] //= ($key + 1)));
 
 		# Replay ledger-promote.jq in order: evaluate existing claims before
-		# adding current claims. The fixed set gates legacy replay, since
-		# older ledgers could omit present-key evidence without recording it.
-		def promotions($rounds; $fixed):
-			reduce ($rounds | to_entries[]) as {$key, $value} ({pending: [], rounds: {}};
-				if $value.pass_type == "full" and ($value.unresolved_gates // 0) == 0
-					and ($value | has("present_keys")) and $value.present_supplied != false
-				then reduce (.pending - $value.present_keys)[] as $promoted (.;
-					if $fixed | has($promoted) then .rounds[$promoted] = ($key + 1) else . end)
-					| .pending = []
-				else . end
-				| .rounds as $confirmed
-				| .pending = ((.pending + (($value.claimed_keys // []) | map(
-					select(. as $claim | $confirmed | has($claim) | not)))) | unique))
-			| .rounds;
+		# adding current claims. An unstamped ledger may hold 0.16.1 rounds
+		# that stored an omitted --present-keys as [] without marking it, so
+		# such a round is replayed both ways. Only replays that end on the
+		# ledger fixed_keys and pending_claims survive, and a key gets
+		# a round only when every surviving replay agrees on it.
+		def promotions($rounds; $fixed; $pending; $unstamped):
+			reduce ($rounds | to_entries[]) as {$key, $value} ([{pending: [], rounds: {}}];
+				(if $value.pass_type != "full" or ($value.unresolved_gates // 0) != 0
+					or ($value | has("present_keys") | not) or $value.present_supplied == false
+				 then [false]
+				 elif $unstamped and ($value | has("present_supplied") | not) and $value.present_keys == []
+				 then [true, false]
+				 else [true] end) as $evaluations
+				| [.[] as $replay | $evaluations[] as $evaluates | $replay
+					| if $evaluates then
+						(.pending - $value.present_keys) as $promoted
+						| select(all($promoted[]; . as $p | $fixed | has($p)))
+						| reduce $promoted[] as $p (.; .rounds[$p] = ($key + 1))
+						| .pending = []
+					  else . end
+					| .rounds as $confirmed
+					| .pending = ((.pending + (($value.claimed_keys // []) | map(
+						select(. as $claim | $confirmed | has($claim) | not)))) | unique)]
+				| unique)
+			| map(select((.rounds | keys) == ($fixed | keys) and .pending == ($pending | keys)))
+			| if length == 0 then {}
+			  else reduce .[1:][] as $replay (.[0].rounds;
+				with_entries(select($replay.rounds[.key] == .value)))
+			  end;
+
+		# Longest prefix a key shares with any other key; in sorted order the
+		# longest shared prefix is always with a neighbour.
+		def shared_prefixes:
+			def common($a; $b):
+				([$a, $b | length] | min) as $n
+				| first((range(0; $n) | select($a[.:. + 1] != $b[.:. + 1])), $n);
+			. as $sorted
+			| [range(0; length) as $i | {key: $sorted[$i], value: ([
+				(if $i > 0 then common($sorted[$i - 1]; $sorted[$i]) else 0 end),
+				(if $i + 1 < ($sorted | length) then common($sorted[$i]; $sorted[$i + 1]) else 0 end)
+			] | max)}] | from_entries;
 
 		def index_keys: map({key: ., value: true}) | from_entries;
 		def oid: strings | select(length > 0);
@@ -190,15 +241,15 @@ derive_findings() {
 		| (($ledger.fixed_keys // []) | index_keys) as $fixed
 		| (($ledger.pending_claims // []) | index_keys) as $pending
 		| (($rounds[-1].present_keys // []) | index_keys) as $last
-		| ([($files[-1].quarantine // [])[], (.[-1] // [])[] | .key] | index_keys) as $deferred
+		| ([$files[].quarantine[]?, (.[-1] // [])[] | .key] | index_keys) as $deferred
 		| first_seen($rounds; .present_keys // []) as $seen
 		| first_seen($files; [.rows[]?.key]) as $display_seen
 		| (reduce ($rounds | to_entries[]) as {$key, $value} ({};
 			reduce ($value.claimed_keys // [])[] as $claim (.; .[$claim] = ($key + 1)))) as $claimed
-		| promotions($rounds; $fixed) as $confirmed
-		| (if $tracking then (($seen + $claimed + $fixed + $pending) | keys)
+		| promotions($rounds; $fixed; $pending; $ledger | has("schema_version") | not) as $confirmed
+		| (if $tracking then (($seen + $claimed + $fixed + $pending + $deferred) | keys)
 		   else (($display_seen + $deferred) | keys) end) as $keys
-		| ($keys | group_by(.[0:6]) | map({key: .[0][0:6], value: length}) | from_entries) as $prefixes
+		| ($keys | shared_prefixes) as $shared
 		| {
 			schema_version: $version,
 			tracking: $tracking,
@@ -206,7 +257,7 @@ derive_findings() {
 			findings: [$keys[] as $key
 				| $seen[$key] as $found
 				| $claimed[$key] as $claim
-				| (if $tracking then $found else $display_seen[$key] end) as $display_round
+				| $display_seen[$key] as $display_round
 				| (if $display_round == null then null
 				   else (first($files[$display_round - 1].rows[]? | select(.key == $key)) // null)
 				   end) as $display
@@ -216,9 +267,8 @@ derive_findings() {
 				   elif $pending[$key] then "claimed"
 				   else "open" end) as $status
 				| (if $claim == null then null else $files[$claim - 1].oids end) as $claim_oids
-				| ($key[0:6]) as $prefix
 				| {
-					id: ("F-" + (if $prefixes[$prefix] > 1 then $key[0:8] else $prefix end)),
+					id: ("F-" + $key[0:(if $shared[$key] < 6 then 6 else ([8, $shared[$key] + 1] | max) end)]),
 					key: $key,
 					status: $status,
 					file: $display.file,
@@ -240,19 +290,20 @@ derive_findings() {
 }
 
 render_table() {
-	local report quarantine_path legacy_quarantine=0
+	local report round quarantine_path legacy_quarantine=0
 	report="$(read_object "$output_path")" || exit 1
-	if ((round_count > 0)); then
-		guard_directory "$run_dir/round-$round_count"
-		quarantine_path="$run_dir/round-$round_count/quarantine.jsonl"
+	for ((round = 1; round <= round_count; round++)); do
+		guard_directory "$run_dir/round-$round"
+		quarantine_path="$run_dir/round-$round/quarantine.jsonl"
 		guard_regular "$quarantine_path"
 		if [[ ! -f "$quarantine_path" ]]; then
 			legacy_quarantine="$(jq -er '
 				(.rounds[-1].quarantine_size // 0)
 				| select(type == "number" and . >= 0 and floor == .)
 			' <<<"$ledger")" || fail "invalid last-round quarantine_size at $ledger_path"
+			break
 		fi
-	fi
+	done
 	jq -er --argjson legacy_quarantine "$legacy_quarantine" '
 		def cell:
 			gsub("[[:cntrl:]]"; " ")
@@ -265,7 +316,7 @@ render_table() {
 			"| --- | --- | --- | --- |",
 			(.findings[] | "| \(.id | cell) | \(.status | cell) | \((.file // "—") | cell) | \((.summary // "—") | short | cell) |"),
 			(if .tracking then empty else "", "Key tracking was unavailable. Only open and deferred statuses are shown." end),
-			(if $legacy_quarantine > 0 then "", "The last round recorded \($legacy_quarantine) quarantined findings without a per-finding quarantine file." else empty end)
+			(if $legacy_quarantine > 0 then "", "The last round recorded \($legacy_quarantine) quarantined findings. Rounds without a per-finding quarantine file can list some of them as open." else empty end)
 		] | join("\n") end
 	' <<<"$report"
 }
@@ -319,8 +370,10 @@ if [[ "$mode" == table ]]; then
 fi
 
 guard_regular "$output_path"
+guard_untracked "$output_path"
 tmp="$(mktemp "${ledger_path%/*}/.findings.XXXXXX")" || fail "cannot create findings temp file"
 trap 'rm -f -- "$tmp"' EXIT
 derive_findings >"$tmp" || fail "cannot derive findings for $ledger_path"
 guard_regular "$output_path"
+guard_untracked "$output_path"
 mv -f -- "$tmp" "$output_path" || fail "cannot replace $output_path"

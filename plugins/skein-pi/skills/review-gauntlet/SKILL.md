@@ -129,9 +129,13 @@ failures, runnable count, findings, fixer claims, and terminal decision. Use
 `clean full coverage` only when every required gate ran successfully and the
 full pass has no actionable findings; disclose raw findings and advice separately.
 Otherwise say `partial coverage` or `degraded`.
-On every terminal decision, run `python3 lib/pi_findings.py <ledger path>`
-(or call `pi_findings.write_findings`). It writes `<ledger-stem>.findings.json`
+On every terminal decision where the target's ledger file exists, run
+`python3 lib/pi_findings.py <ledger path>` (or call
+`pi_findings.write_findings`). It writes `<ledger-stem>.findings.json`
 beside the ledger and prints the per-finding table (ID, status, file, summary).
+A `zero_runnable_gates` preflight stop on a first run never creates a ledger:
+skip this step, report that no per-finding table exists, and do not create a
+ledger only to produce one.
 Statuses are `claimed` or `open` only: Pi records no fix evidence, so never
 report a finding as `fixed`. Report `skipped_rows` when it is not zero.
 Never expose credentials or raw worker event streams.

@@ -348,3 +348,180 @@ def test_write_findings_rejects_invalid_ledger(tmp_path):
     with pytest.raises(ValueError):
         pi_findings.write_findings(path)
     assert not (tmp_path / "gauntlet.findings.json").exists()
+
+
+LONE_HIGH_SURROGATE_JSON = [
+    r'{"file":"a.py","category":"logic","summary":"x\ud800y"}',
+    r'{"file":"a.py","category":"logic","summary":"x\udc00\ud800y"}',
+    r'{"file":"a.py","category":"logic","summary":"\ud800\ud83d\ude00"}',
+    r'{"file":"a\udbff.py","category":"logic","summary":"s"}',
+    r'{"file":"a.py","category":"lo\ud800gic","summary":"s"}',
+]
+LONE_LOW_SURROGATE_JSON = [
+    r'{"file":"a.py","category":"logic","summary":"x\udc00y"}',
+    r'{"file":"a\udfff.py","category":"logic","summary":"s"}',
+    r'{"file":"a.py","category":"lo\udc00gic","summary":"S"}',
+    r'{"file":"a.py","category":"logic","summary":"\ud83d\ude00\udc00"}',
+]
+
+
+def shell_keys_raw(lines):
+    result = subprocess.run(
+        ["bash", str(FINDING_KEY_SH), "-"],
+        input=("\n".join(lines) + "\n").encode(),
+        capture_output=True,
+        check=True,
+    )
+    return result.stdout.decode().split()
+
+
+def jq_rejects_lone_surrogates():
+    probe = subprocess.run(
+        ["jq", "-e", "."], input=rb'"\ud800"', capture_output=True, check=False
+    )
+    return probe.returncode != 0
+
+
+@pytest.mark.parametrize("line", LONE_HIGH_SURROGATE_JSON)
+def test_lone_high_surrogate_gets_no_key_like_shell(line):
+    assert py_key(json.loads(line)) is None
+    if jq_rejects_lone_surrogates():
+        assert shell_keys_raw([line]) == []
+
+
+@pytest.mark.parametrize("line", LONE_LOW_SURROGATE_JSON)
+def test_lone_low_surrogate_keys_like_shell(line):
+    expected = shell_keys_raw([line])
+    assert expected
+    assert py_key(json.loads(line)) == expected[0]
+
+
+def test_lone_surrogate_row_is_skipped_and_counted():
+    bad = json.loads(LONE_HIGH_SURROGATE_JSON[0])
+    report = pi_findings.derive_findings(ledger_of(outcome(gate([row(), bad]))))
+    assert report["skipped_rows"] == 1
+    assert [r["key"] for r in report["findings"]] == [py_key(row())]
+
+
+def test_valid_surrogate_pair_escape_keys_like_shell():
+    line = r'{"file":"a😀.py","category":"logic","summary":"😀 x"}'
+    expected = shell_keys_raw([line])
+    assert expected
+    assert py_key(json.loads(line)) == expected[0]
+
+
+def shell_cell(values):
+    source = FINDINGS_LEDGER_SH.read_text()
+    match = re.search(r"def cell:.*?;\n\s*def short", source, re.DOTALL)
+    assert match, "findings-ledger.sh cell definition moved"
+    program = match[0].removesuffix("def short").rstrip() + " map(cell)"
+    result = subprocess.run(
+        ["jq", "-c", program],
+        input=json.dumps(values).encode(),
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+CELL_FIXTURES = [
+    "plain text",
+    "\x1b[31mred\x1b[0m `code` [link](http://x) <script>alert(1)</script>",
+    "pipe | amp & back\\slash *star* _under_",
+    "new\nline\rcarriage\ttab\x7fdel\x85nel\x00nul",
+    "ünï 日本語 \U0001f600 &amp; already",
+]
+
+
+def test_cell_matches_shell_cell():
+    assert [pi_findings._cell(v) for v in CELL_FIXTURES] == shell_cell(CELL_FIXTURES)
+
+
+def test_render_table_escapes_untrusted_cells():
+    hostile = CELL_FIXTURES[1]
+    record = {"id": "F-abcdef", "status": "open", "file": None, "summary": hostile}
+    report = {"findings": [record]}
+    table = pi_findings.render_table(report)
+    body = table.splitlines()[2]
+    assert body.count("|") == 5
+    for raw in ("\x1b", "`", "<", ">", "[", "]"):
+        assert raw not in body
+    assert "| - |" in body
+
+
+def test_report_contract_skips_findings_when_no_ledger_exists(tmp_path):
+    skill = (REPO / "plugins/skein-pi/skills/review-gauntlet/SKILL.md").read_text()
+    contract = skill.split("## Report contract", 1)[1]
+    assert "where the target's ledger file exists" in " ".join(contract.split())
+    assert "never creates a ledger" in contract
+    with pytest.raises(ValueError, match="not found"):
+        pi_findings.write_findings(tmp_path / "absent.json")
+
+
+CLAIM_JOIN_SUMMARIES = [
+    ("Stale name", "Stale name", True),
+    ("Stale name", "stale NAME", True),
+    ("Stale name", "  Stale \t name\n", True),
+    ("Stale name", "Stale name", True),
+    ("Stale name", "Stale　 name", True),
+    ("Ä bug", "Ä bug", True),
+    ("Ä bug", "ä bug", False),
+    ("Stale name", "Stale\x1cname", False),
+    ("bad \ud800 row", "bad \ud800 row", False),
+    ("bad \udc00 row", "bad � row", True),
+]
+CLAIM_JOIN_LOCATIONS = [
+    ({}, True),
+    ({"category": "documentation"}, False),
+    ({"file": "./x.py"}, False),
+    ({"file": "y.py"}, False),
+]
+
+
+@pytest.mark.parametrize("location", CLAIM_JOIN_LOCATIONS)
+@pytest.mark.parametrize("pair", CLAIM_JOIN_SUMMARIES)
+def test_validated_claim_joins_exactly_one_gate_row(pair, location):
+    """A claim validate_fixer_result accepts must key-join its gate row."""
+    import review_gauntlet
+
+    row_summary, claim_summary, summary_joins = pair
+    overrides, location_joins = location
+    row = {
+        "file": "x.py",
+        "line": 3,
+        "category": "Documentation",
+        "summary": row_summary,
+    }
+    claim = dict(row, summary=claim_summary, root_cause="c", regression_test="t")
+    claim.update(overrides)
+    proposal = {
+        "schema_version": 1,
+        "status": "ok",
+        "summary": "done",
+        "claimed": [claim],
+        "patches": [],
+        "blast_radius": "local",
+    }
+    content = json.dumps(proposal)
+    envelope = {
+        "status": "completed",
+        "result": {
+            "status": "ok",
+            "findings": [],
+            "artifact": {"format": "markdown", "content": content},
+        },
+    }
+    try:
+        accepted = review_gauntlet.validate_fixer_result(envelope, [row])
+    except ValueError as exc:
+        assert str(exc) == "fixer_claim_not_in_batch"
+        assert not (summary_joins and location_joins)
+        return
+    assert summary_joins and location_joins
+    ledger = {
+        "rounds": [{"gates": [{"findings": [row]}], "claimed": accepted["claimed"]}]
+    }
+    records = pi_findings.derive_findings(ledger)["findings"]
+    assert [(r["status"], r["round_found"], r["round_claimed"]) for r in records] == [
+        ("claimed", 1, 1)
+    ]

@@ -171,6 +171,87 @@ assert_list "conduct-persisted-statuses vs Codex" "$PAGE" conduct-persisted-stat
 assert_list "conduct-result-only-statuses vs Claude" "$PAGE" conduct-result-only-statuses "$WORK/claude.RESULT_ONLY_STATUSES" ordered
 assert_list "conduct-result-only-statuses vs Codex" "$PAGE" conduct-result-only-statuses "$WORK/codex.RESULT_ONLY_STATUSES" ordered
 
+# The exports above can match the page while the writer emits something else,
+# so every key and status literal the writer assigns must be in its exports.
+cat >"$WORK/scan_writer.py" <<'PY'
+import ast
+import sys
+
+src, prefix = sys.argv[1], sys.argv[2]
+
+
+def read(name):
+    return set(open(prefix + "." + name).read().split())
+
+
+fields = read("STATE_FIELDS")
+persisted = read("PERSISTED_STATUSES")
+results = persisted | read("RESULT_ONLY_STATUSES")
+keys, statuses, returned = set(), set(), set()
+
+
+def is_state(node):
+    return isinstance(node, ast.Name) and node.id == "state"
+
+
+def literal(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+for node in ast.walk(ast.parse(open(src).read())):
+    if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        for t in targets:
+            if isinstance(t, ast.Subscript) and is_state(t.value) and literal(t.slice):
+                keys.add(t.slice.value)
+                if t.slice.value == "status" and literal(node.value):
+                    statuses.add(node.value.value)
+            if isinstance(t, ast.Name) and t.id == "state" and isinstance(node.value, ast.Dict):
+                keys.update(k.value for k in node.value.keys if literal(k))
+                for k, v in zip(node.value.keys, node.value.values):
+                    if literal(k) == "status" and literal(v):
+                        statuses.add(v.value)
+    if isinstance(node, ast.Call):
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and is_state(func.value)
+            and func.attr == "setdefault"
+            and node.args
+            and literal(node.args[0])
+        ):
+            keys.add(node.args[0].value)
+        if isinstance(func, ast.Name) and func.id == "ConductResult":
+            for kw in node.keywords:
+                if kw.arg == "status" and literal(kw.value):
+                    returned.add(kw.value.value)
+
+bad = sorted(
+    [f"field {k}" for k in keys - fields]
+    + [f"persisted status {s}" for s in statuses - persisted]
+    + [f"result status {s}" for s in returned - results]
+)
+if not keys or not statuses or not returned:
+    bad.append("scan found no writes; the AST patterns no longer match the writer")
+for line in bad:
+    print(line, file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
+scan_writer() { python3 -I "$WORK/scan_writer.py" "$@"; }
+for rt in claude codex; do
+	case "$rt" in
+	claude) src="$ROOT_DIR/plugins/skein/skills/conduct/conductor.py" ;;
+	codex) src="$ROOT_DIR/plugins/skein-codex/skills/conduct/conductor.py" ;;
+	esac
+	if scan_writer "$src" "$WORK/$rt"; then
+		pass "conduct $rt writer emits only exported fields and statuses"
+	else
+		fail "conduct $rt writer emits only exported fields and statuses"
+	fi
+done
+
 # --- Pi ----------------------------------------------------------------------
 (
 	cd "$ROOT_DIR/plugins/skein-pi/lib"
@@ -234,6 +315,18 @@ if check_list "$WORK/drift-added.md" conduct-persisted-statuses "$WORK/codex.PER
 else
 	pass "self-check: an extra list entry is reported as a mismatch"
 fi
+
+for drift in 'state["bogus_field"] = 1' 'state["status"] = "bogus_status"' 'ConductResult(status="bogus_result")'; do
+	{
+		cat "$ROOT_DIR/plugins/skein/skills/conduct/conductor.py"
+		printf '\n\ndef _drift(state):\n    %s\n' "$drift"
+	} >"$WORK/drift_conductor.py"
+	if scan_writer "$WORK/drift_conductor.py" "$WORK/claude" 2>/dev/null; then
+		fail "self-check: writer drift ($drift) must be reported"
+	else
+		pass "self-check: writer drift ($drift) is reported"
+	fi
+done
 
 awk '
 	$0 == "```list findings-statuses" { inb = 1 }

@@ -44,8 +44,8 @@
 # before they write the fresh ledger — but only when the ledger's parent dir is
 # named `.gauntlet`. Recognized owned entries are removed individually; unknown
 # files and directories are preserved with a warning. A symlink or wrong-type
-# owned entry refuses initialization. A sibling is removed only when it is a
-# regular non-symlink file. `--init`
+# owned entry refuses initialization. A sibling is removed only when it is an
+# untracked regular non-symlink file. `--init`
 # refused (exit 6, or a guard refusal) touches nothing.
 # Target/run-keyed `design-deltas-*.scope.json` files sit beside the ledger,
 # are small immutable sink evidence, and are intentionally retained.
@@ -833,8 +833,8 @@ clear_run_dir_owned_entries() {
 # recognized writer-owned entries are removed individually. Unknown regular
 # files and directories are kept with a warning. A symlink or wrong-type owned
 # entry is refused (exit 1, nothing removed). A sibling is removed only
-# when the guard accepts it and it is a regular file; otherwise it is left in
-# place with a warning.
+# when the guard accepts it, it is a regular file and Git proves it untracked;
+# otherwise it is left in place with a warning.
 clear_stale_run_dir() {
 	local run_dir sibling ledger_name owned_name owned_path
 	run_dir="$(ledger_run_dir "$1")" || return 0
@@ -860,10 +860,12 @@ clear_stale_run_dir() {
 	fi
 	for sibling in "$run_dir.report.html" "$run_dir.findings.json"; do
 		if [[ -e "$sibling" || -L "$sibling" ]]; then
-			if ledger_assert_no_symlink "$sibling" && [[ -f "$sibling" ]]; then
-				rm -f -- "$sibling"
-			else
+			if ! ledger_assert_no_symlink "$sibling" || [[ ! -f "$sibling" ]]; then
 				echo "convergence-ledger: warning: leaving $sibling in place (not a regular file)" >&2
+			elif ! runtime_path_is_untracked "$sibling"; then
+				echo "convergence-ledger: warning: leaving $sibling in place (tracked or indeterminate)" >&2
+			else
+				rm -f -- "$sibling"
 			fi
 		fi
 	done

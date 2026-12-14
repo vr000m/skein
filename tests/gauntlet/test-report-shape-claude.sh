@@ -232,7 +232,10 @@ has "$GAUNTLET" '$gate_out_dir/quarantine.jsonl' 'quarantine.jsonl is written fr
 has "$GAUNTLET" 'quarantine.tmp.tool-out.json' 'quarantine.jsonl is written through a same-directory temp'
 has "$GAUNTLET" '$gate_out_dir/present-findings.jsonl' 'present-findings.jsonl is persisted where present-keys.txt is built'
 has "$GAUNTLET" 'present-findings.tmp.tool-out.json' 'present-findings.jsonl is written through a same-directory temp'
-has "$GAUNTLET" "jq -r '.key' \"\$gate_out_dir/present-findings.jsonl\" > \"\$present_keys_file\"" 'present-keys.txt is derived from the keyed sidecar so the two agree row for row'
+has "$GAUNTLET" "jq -c '.findings[]?' \"\$gate_out_dir/reconciled.json\" \\" 'present-keys.txt is derived from reconciled.json, the ledger promotion input'
+has "$GAUNTLET" '| "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/scripts/finding-key.sh - > "$present_keys_file"' 'present-keys.txt is the pinned finding-key.sh pipeline'
+lacks_re "$GAUNTLET" 'present-findings\.jsonl"? *> *"?\$present_keys_file' 'present-keys.txt is never derived from the display sidecar'
+lacks_re "$GAUNTLET" 'prepare_quick_design_delta_state|returning from `quick`' 'the Claude mirror names no Codex-only quick-mode helper'
 has "$GAUNTLET" 'open-guardrail8.jsonl` to `present-findings.jsonl`' 'the JSONL writes reuse the open-guardrail8.jsonl guard and trackedness predicate'
 has "$GAUNTLET" '`--fresh` removes the writer-owned round files and the ledger'"'"'s sibling `<ledger-stem>.findings.json`' '--fresh removal of findings.json is documented'
 

@@ -430,7 +430,7 @@ else
 fi
 ```
 
-On a rebuild failure, name the diagnostic and use the prose summary. Keep the status token and gate coverage visible in either path. A missing display sidecar can leave a finding unnamed. Claim and confirmation state comes from the convergence ledger, with the latest round's quarantine rows and the run-level Guardrail 8 rows providing deferral evidence.
+On a rebuild failure, name the diagnostic and use the prose summary. Keep the status token and gate coverage visible in either path. A missing display sidecar can leave a finding unnamed. Claim and confirmation state comes from the convergence ledger. Deferral evidence comes from every completed round's quarantine rows and the run-level Guardrail 8 rows.
 
 ### Terminal design delta sink
 
@@ -1187,9 +1187,9 @@ This skill carries its own bundled shared pipeline under `"$SKILL_DIR"/scripts/`
   Columns (in emission order): `gate`, `status`, `duration_s`, `findings`, `degraded_reason`. Bounded gates 1 and 2 carry `duration_s` from `gate_run_bounded`; the conductor stamps every non-bounded slot's `duration_s` and `degraded_reason` before calling `status-row`. A missing `duration_s`/`degraded_reason` renders `-`, never the raw `null` token.
 - **Regression key wiring**: the variables above are round-scoped. After the
   reconciled envelope exists, persist `$gate_out_dir/present-findings.jsonl`
-  and derive `present-keys.txt` from its `key` column. For each compact finding
-  object, invoke `"$SKILL_DIR"/scripts/finding-key.sh -` on that object individually.
-  When a row yields no key, omit that row so the display and key files stay aligned.
+  as a display sidecar for `findings-ledger.sh`, never as a ledger input.
+  For each compact finding object, invoke `"$SKILL_DIR"/scripts/finding-key.sh -`
+  on that object individually. Omit any row that yields no key.
   Store `key`, `file`, `line`, `category` and `summary`. Apply the same
   `gauntlet_assert_no_symlink` and scrubbed-Git trackedness predicate used for
   `open-guardrail8.jsonl` to `present-findings.jsonl` and its exclusive
@@ -1199,8 +1199,11 @@ This skill carries its own bundled shared pipeline under `"$SKILL_DIR"/scripts/`
   Then merge applier-owned trivial claims and fixer-owned substantive claims
   into one keyed list:
   ```bash
-  # Derive the key list from the guarded sidecar so it agrees row for row.
-  jq -r '.key' "$gate_out_dir/present-findings.jsonl" > "$present_keys_file"
+  # Present keys are the ledger's promotion evidence from reconciled.json,
+  # never the display sidecar. .findings[]? keeps extraction total under
+  # pipefail when .findings is missing or null.
+  jq -c '.findings[]?' "$gate_out_dir/reconciled.json" \
+    | "$SKILL_DIR"/scripts/finding-key.sh - > "$present_keys_file"
 
   # Claimed findings: applier-owned trivial fixes plus fixer-owned
   #    substantive fixes, merged by the bundled script (which owns the

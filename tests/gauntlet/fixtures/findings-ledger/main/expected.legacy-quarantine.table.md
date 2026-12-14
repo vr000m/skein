@@ -12,4 +12,4 @@
 | F-e5e5e5 | open | src/open.sh | Pipe &#124; and &lt;angle&gt; and &#42;star&#42; in summary |
 | F-f6f6f6 | open | src/defer.sh | Large refactor deferred to quarantine |
 
-The last round recorded 1 quarantined findings without a per-finding quarantine file.
+The last round recorded 1 quarantined findings. Rounds without a per-finding quarantine file can list some of them as open.

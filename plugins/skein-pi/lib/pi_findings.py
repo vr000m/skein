@@ -40,16 +40,12 @@ FINDINGS_STATUSES = ("claimed", "open")
 _JQ_SPACE = re.compile(
     r"[\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+"
 )
-_SURROGATES = re.compile("[\ud800-\udfff]")
+_HIGH_SURROGATES = re.compile("[\ud800-\udbff]")
+_LOW_SURROGATES = re.compile("[\udc00-\udfff]")
 
 
 def _ascii_lower(text: str) -> str:
     return "".join(c.lower() if "A" <= c <= "Z" else c for c in text)
-
-
-def _utf8(text: str) -> bytes:
-    # jq replaces lone surrogates with U+FFFD before hashing.
-    return _SURROGATES.sub("�", text).encode("utf-8")
 
 
 def finding_key(file: object, line: object, category: object, summary: object):
@@ -58,11 +54,17 @@ def finding_key(file: object, line: object, category: object, summary: object):
     ``line`` is accepted and ignored, as in the shell version. Returns the
     40-hex sha1, or ``None`` where the shell emits no key: a present
     non-string ``file``/``category``/``summary`` (``None`` means absent and
-    defaults to ``""``), or all three empty after normalisation.
+    defaults to ``""``), a lone high surrogate in any of them, or all three
+    empty after normalisation.
     """
     del line
     fields = (file, category, summary)
     if any(value is not None and not isinstance(value, str) for value in fields):
+        return None
+    # json.loads keeps a lone surrogate escape. jq 1.8 rejects a line holding
+    # a lone high surrogate, so the shell emits no key, and turns a lone low
+    # one into U+FFFD. A valid pair never survives json.loads as surrogates.
+    if any(value and _HIGH_SURROGATES.search(value) for value in fields):
         return None
     file_text = file or ""
     category_text = _ascii_lower(category or "")
@@ -70,7 +72,10 @@ def finding_key(file: object, line: object, category: object, summary: object):
     summary_text = summary_text.removeprefix(" ").removesuffix(" ")
     if not (file_text or category_text or summary_text):
         return None
-    parts = [_utf8(text) for text in (file_text, category_text, summary_text)]
+    parts = [
+        _LOW_SURROGATES.sub("\ufffd", text).encode("utf-8")
+        for text in (file_text, category_text, summary_text)
+    ]
     pre_image = b"\x1f".join(str(len(part)).encode() + b":" + part for part in parts)
     return hashlib.sha1(pre_image, usedforsecurity=False).hexdigest()
 
@@ -183,13 +188,21 @@ def write_findings(ledger_path: Path) -> Path:
     return out
 
 
+_CNTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_MARKDOWN_SPECIAL = re.compile(r"[|`*_\[\]\\]")
+
+
+def _cell(value: object) -> str:
+    """Same escaping as ``cell`` in the gauntlet's ``findings-ledger.sh``."""
+    text = _CNTRL.sub(" ", str(value if value is not None else "-"))
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _MARKDOWN_SPECIAL.sub(lambda match: f"&#{ord(match[0])};", text)
+
+
 def render_table(report: dict) -> str:
     lines = ["| ID | Status | File | Summary |", "| --- | --- | --- | --- |"]
     for row in report["findings"]:
-        cells = [
-            re.sub(r"[|\n\r]", " ", str(row[name] if row[name] is not None else "-"))
-            for name in ("id", "status", "file", "summary")
-        ]
+        cells = [_cell(row[name]) for name in ("id", "status", "file", "summary")]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 

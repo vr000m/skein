@@ -172,9 +172,279 @@ def test_reviewer_findings_are_null_when_boundary_has_no_commit(boundary_state):
     recorded = state["completed_phases"][0]
     assert recorded["commit_sha"] is None
     assert recorded["reviewer_findings"] is None
+    assert json.loads(conductor._state_path(opts).read_text())["completed_phases"] == [
+        recorded
+    ]
     assert conductor.render_reviewer_findings_table(state).splitlines()[2:] == [
         "| 1 | - | - | - |"
     ]
+
+
+_SHA = "a" * 40
+_VALID = [{"category": "Bug", "severity": "Important", "finding": "x"}]
+_MALFORMED = {
+    "not-a-list": "Bug",
+    "null-row": [None],
+    "int-row": [7],
+    "missing-severity": [{"category": "Logic"}],
+    "non-string-category": [{"category": 3, "severity": "Minor"}],
+    "non-string-severity": [{"category": "Logic", "severity": 3}],
+    "mixed": [_VALID[0], None],
+}
+# (findings, commit_sha) -> expected stored value; _ABSENT means no key.
+_ABSENT = object()
+_FINDINGS_CELLS = [
+    ("none", None, _SHA, _ABSENT, "-", "-"),
+    ("none-null-sha", None, None, _ABSENT, "-", "-"),
+    ("empty", [], _SHA, [], "0", "-"),
+    ("empty-null-sha", [], None, None, "-", "-"),
+    ("valid", _VALID, _SHA, _VALID, "1", "Bug (Important)"),
+    ("valid-null-sha", _VALID, None, None, "-", "-"),
+    *(
+        (f"malformed-{name}", value, sha, _ABSENT, "-", "-")
+        for name, value in _MALFORMED.items()
+        for sha in (_SHA, None)
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("findings", "sha", "stored", "count", "labels"),
+    [cell[1:] for cell in _FINDINGS_CELLS],
+    ids=[
+        f"{cell[0]}-{'sha' if cell[2] else 'nosha'}"
+        if cell[0].startswith("malformed")
+        else cell[0]
+        for cell in _FINDINGS_CELLS
+    ],
+)
+def test_record_completed_phase_findings_state_space(
+    findings, sha, stored, count, labels
+):
+    state: dict = {}
+    entry = {"index": 0, "label": "1", "title": "One", "commit_sha": sha}
+    conductor.record_completed_phase(state, entry, findings)
+    recorded = state["completed_phases"][0]
+    if stored is _ABSENT:
+        assert "reviewer_findings" not in recorded
+    else:
+        assert recorded["reviewer_findings"] == stored
+    sha_cell = sha or "-"
+    assert conductor.render_reviewer_findings_table(state).splitlines()[2:] == [
+        f"| 1 | {sha_cell} | {count} | {labels} |"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("existing", "expected_labels"),
+    [
+        ([], [(0, "1")]),
+        ([(0, "1")], [(0, "1")]),  # resumed phase replaces its own entry
+        ([(1, "1")], [(1, "1"), (0, "1")]),  # repeated label, other position
+        ([(0, "2")], [(0, "2"), (0, "1")]),  # same position, other label
+        ([(1, "2")], [(1, "2"), (0, "1")]),
+    ],
+)
+def test_record_completed_phase_keys_by_position_and_label(existing, expected_labels):
+    state = {
+        "completed_phases": [
+            {"index": i, "label": lbl, "title": "old", "commit_sha": "o" * 40}
+            for i, lbl in existing
+        ]
+    }
+    entry = {"index": 0, "label": "1", "title": "new", "commit_sha": _SHA}
+    conductor.record_completed_phase(state, entry, [])
+    entries = state["completed_phases"]
+    assert state["phase_index"] == len(expected_labels)
+    assert [(e["index"], e["label"]) for e in entries] == expected_labels
+    replaced = [e for e in entries if (e["index"], e["label"]) == (0, "1")]
+    assert replaced == [entry]
+
+
+def _reviewer_report(**overrides) -> str:
+    payload = {
+        "role": "reviewer",
+        "phase_position": 1,
+        "phase_label": "2",
+        "findings": _VALID,
+    } | overrides
+    return f"review\n```json\n{json.dumps(payload)}\n```"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (_reviewer_report(), _VALID),
+        (_reviewer_report(findings=[]), []),
+        (_reviewer_report(phase_position=0), None),
+        (_reviewer_report(phase_label="1"), None),
+        (_reviewer_report(findings=[None, 7, {"category": "Logic"}]), None),
+        (_reviewer_report(role="implementer"), None),
+        ("no json block", None),
+    ],
+    ids=[
+        "valid",
+        "clean",
+        "other-position",
+        "other-label",
+        "malformed-rows",
+        "wrong-role",
+        "unparseable",
+    ],
+)
+def test_reviewer_report_to_stored_entry(text, expected):
+    findings = conductor.reviewer_findings_from_report(text, 1, "2")
+    assert findings == expected
+    state: dict = {}
+    conductor.record_completed_phase(
+        state, {"index": 1, "label": "2", "title": "Two", "commit_sha": _SHA}, findings
+    )
+    recorded = state["completed_phases"][0]
+    if expected is None:
+        assert "reviewer_findings" not in recorded
+    else:
+        assert recorded["reviewer_findings"] == expected
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["no-op", "commit"])
+def test_boundary_branches_save_the_recorded_phase(boundary_state, monkeypatch, staged):
+    opts, state = boundary_state
+    base = state["base_sha"]
+    new_head = "b" * 40
+    heads = iter([base, new_head] if staged else [base])
+    monkeypatch.setattr(conductor, "_head_sha", lambda _: next(heads))
+    monkeypatch.setattr(conductor, "_staged_diff", lambda _: "diff" if staged else "")
+    monkeypatch.setattr(conductor, "_staged_paths", lambda _: ["src.py"])
+
+    def successful_commit(args, cwd, *, check):
+        assert staged and args[0] == "commit"
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(conductor, "_git", successful_commit)
+    outcome = conductor._commit_phase(
+        opts, state, Phase(0, "1", "Phase 1"), base, "passed", [], []
+    )
+    assert outcome.status == "running"
+    on_disk = json.loads(conductor._state_path(opts).read_text())
+    assert on_disk["phase_index"] == 1
+    assert on_disk["completed_phases"] == state["completed_phases"]
+    recorded = on_disk["completed_phases"][0]
+    assert recorded["commit_sha"] == (new_head if staged else base)
+    assert recorded["reviewer_findings"] == []
+    assert recorded.get("no_op", False) is not staged
+
+
+def test_repeated_phase_label_completes_every_phase(boundary_state, monkeypatch):
+    opts, state = boundary_state
+    opts.plan_path.write_text(
+        "# Scratch\n## Implementation Checklist\n\n"
+        "### Phase 1: First\n\n**Test command:** `true`\n\n- [ ] a\n\n"
+        "### Phase 1: Second\n\n**Test command:** `true`\n\n- [ ] b\n"
+    )
+    opts.autonomous = True
+    opts.skip_ci_parity = True
+    monkeypatch.setattr(conductor, "run_preflight", lambda _: None)
+    head = state["base_sha"]
+    commit_shas = iter(["b" * 40, "c" * 40])
+    monkeypatch.setattr(conductor, "_head_sha", lambda _: head)
+    monkeypatch.setattr(conductor, "_staged_diff", lambda _: "diff")
+    monkeypatch.setattr(conductor, "_staged_paths", lambda _: ["src.py"])
+
+    def successful_commit(args, cwd, *, check):
+        nonlocal head
+        assert args[0] == "commit"
+        head = next(commit_shas)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def spawn(req):
+        payload = {
+            "role": req.role,
+            "phase_position": req.phase_position,
+            "phase_label": req.phase_label,
+            "iteration": req.iteration,
+        }
+        if req.role == "implementer":
+            payload.update(
+                files_changed=[],
+                summary="stub",
+                flags={
+                    "blocked": False,
+                    "test_contract_mismatch": False,
+                    "needs_test_coverage": [],
+                },
+            )
+        else:
+            assert req.role == "test-writer"
+            payload.update(
+                test_files_added=[],
+                test_commands=["true"],
+                coverage_summary="stub",
+                flags={"blocked": False, "needs_impl_clarification": None},
+            )
+        return f"```json\n{json.dumps(payload)}\n```"
+
+    monkeypatch.setattr(conductor, "_git", successful_commit)
+    opts.spawn = spawn
+    result = conductor.conduct(opts)
+    assert result.status == "complete", result.summary
+    entries = result.state["completed_phases"]
+    assert result.state["phase_index"] == len(entries) == 2
+    assert [(e["index"], e["label"], e["title"], e["commit_sha"]) for e in entries] == [
+        (0, "1", "First", "b" * 40),
+        (1, "1", "Second", "c" * 40),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("same_plan", "label", "status", "rewritten"),
+    [
+        (False, "1", "preflight_fail", False),
+        (False, "9", "preflight_fail", False),
+        (True, "9", "blocked", True),
+        (True, "1", "complete", True),
+    ],
+    ids=["other-plan", "other-plan-bad-prefix", "bad-prefix", "usable"],
+)
+def test_resume_saves_only_after_state_is_accepted(
+    boundary_state, monkeypatch, same_plan, label, status, rewritten
+):
+    opts, state = boundary_state
+    opts.resume = True
+    opts.plan_path.write_text("## Implementation Checklist\n### Phase 1: First\n")
+    monkeypatch.setattr(conductor, "run_preflight", lambda _: None)
+    stored_plan = opts.plan_path if same_plan else opts.plan_path.with_name("other.md")
+    sp = conductor._state_path(opts)
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    before = json.dumps(
+        {
+            "plan_path": str(stored_plan),
+            "schema_version": 2,
+            "status": "complete",
+            "ci_parity_dispatched": True,
+            "completed_phases": [
+                {
+                    "index": 0,
+                    "label": label,
+                    "title": "First",
+                    "commit_sha": "c" * 40,
+                }
+            ],
+        }
+    )
+    sp.write_text(before)
+    result = conductor.conduct(opts)
+    assert result.status == status, result.summary
+    if not rewritten:
+        assert sp.read_text() == before
+        return
+    on_disk = json.loads(sp.read_text())
+    assert on_disk["schema_version"] == 3
+    assert "last_updated" in on_disk
+    assert on_disk["status"] == status
+    if status == "blocked":
+        assert "resume_base_sha" not in on_disk
+    else:
+        assert on_disk["resume_base_sha"] == state["base_sha"]
 
 
 def test_lock_acquire_and_release_roundtrip(tmp_path: Path):

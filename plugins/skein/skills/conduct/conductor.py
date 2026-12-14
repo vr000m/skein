@@ -820,8 +820,9 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
         ):
             _maybe_warn_unknown_schema_version(sv)
         # Backfill keys that older state files may be missing so the on-disk
-        # schema converges to what SKILL.md documents. Persist immediately so
-        # a crash before the next write does not leave backfill-in-memory only.
+        # schema converges to what SKILL.md documents. A non-resume load
+        # persists the backfill here; a resume load leaves the file untouched
+        # until conduct() has confirmed the state belongs to this plan.
         mutated = False
         if "plan_content_hash" not in state:
             state["plan_content_hash"] = compute_plan_hash(opts.plan_path)
@@ -844,8 +845,7 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
                 "ci_failed",
             }:
                 state["status"] = "running"
-            mutated = True
-        if mutated:
+        elif mutated:
             _persist_state(opts, state)
         return state
     state = {
@@ -1874,16 +1874,59 @@ def _run_phase(
         iteration = state["iteration_count"]
 
 
-def _record_completed_phase(
-    state: dict, completed: dict, reviewer_findings: list | None
+def validate_reviewer_findings(findings: object) -> list | None:
+    """Return ``findings`` when every row is an object with string
+    ``category`` and ``severity``, else None (no validated review)."""
+    if not isinstance(findings, list):
+        return None
+    for row in findings:
+        if not isinstance(row, dict):
+            return None
+        if not isinstance(row.get("category"), str):
+            return None
+        if not isinstance(row.get("severity"), str):
+            return None
+    return findings
+
+
+def reviewer_findings_from_report(
+    text: str, phase_position: int, phase_label: str
+) -> list | None:
+    """SKILL.md Step 7: the reviewer's validated findings, or None when the
+    report is malformed, names another phase, or has a malformed row."""
+    try:
+        report = parse_report(text, "reviewer")
+    except SchemaError:
+        return None
+    if (
+        report["phase_position"] != phase_position
+        or report["phase_label"] != phase_label
+    ):
+        return None
+    return validate_reviewer_findings(report["findings"])
+
+
+def record_completed_phase(
+    state: dict, completed: dict, reviewer_findings: object = None
 ) -> None:
-    if reviewer_findings is not None:
+    """SKILL.md Step 8: record one phase entry with its reviewer findings.
+
+    The entry replaces an existing one at the same document ``index`` and
+    ``label`` (a resumed phase), otherwise it is appended, so two phases that
+    share a label or a sha stay distinct. The caller saves state afterwards.
+    """
+    findings = validate_reviewer_findings(reviewer_findings)
+    if findings is not None:
         completed["reviewer_findings"] = (
-            reviewer_findings if completed["commit_sha"] is not None else None
+            findings if completed["commit_sha"] is not None else None
         )
     phases = state.setdefault("completed_phases", [])
     for index, entry in enumerate(phases):
-        if entry.get("label") == completed["label"]:
+        if (
+            isinstance(entry, dict)
+            and entry.get("index") == completed["index"]
+            and entry.get("label") == completed["label"]
+        ):
             phases[index] = completed
             break
     else:
@@ -1925,7 +1968,7 @@ def _commit_phase(
             "tests": f"{tests_status}-but-rogue",
             "iterations": state["iteration_count"],
         }
-        _record_completed_phase(state, completed, reviewer_findings)
+        record_completed_phase(state, completed, reviewer_findings)
         _persist_state(opts, state)
         return ConductResult(
             status="awaiting_user",
@@ -1949,8 +1992,9 @@ def _commit_phase(
             "iterations": state["iteration_count"],
             "no_op": True,
         }
-        _record_completed_phase(state, completed, reviewer_findings)
+        record_completed_phase(state, completed, reviewer_findings)
         state.pop("resume_base_sha", None)
+        _persist_state(opts, state)
         return ConductResult(status="running", state=state, summary="")
 
     # Step 8 item 3 boundary commit. The trailer paragraph is appended to the
@@ -2020,13 +2064,14 @@ def _commit_phase(
         "tests": tests_status,
         "iterations": state["iteration_count"],
     }
-    _record_completed_phase(state, completed, reviewer_findings)
+    record_completed_phase(state, completed, reviewer_findings)
     # Clear resume_base_sha after the first successful commit of a resumed
     # run. SKILL.md Step 8: subsequent phases in the same process use the
     # previous phase's commit_sha as their baseline. Leaving resume_base_sha
     # set across phases would make a clean phase 2 trip the rogue-commit check
     # (HEAD has advanced past the resume baseline by phase 1's own commit).
     state.pop("resume_base_sha", None)
+    _persist_state(opts, state)
     return ConductResult(status="running", state=state, summary="")
 
 
@@ -2122,7 +2167,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
             current_hash = compute_plan_hash(opts.plan_path)
             if state.get("plan_content_hash") != current_hash:
                 state["plan_content_hash"] = current_hash
-                _persist_state(opts, state)
+            _persist_state(opts, state)
 
         # Phase 3 awaiting_ci_parity preflight branch. Fires BEFORE phase
         # parsing because the gate is plan-complete by construction.

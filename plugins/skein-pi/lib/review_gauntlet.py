@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 import capability_cache
+import pi_findings
 
 STABLE_UNAVAILABLE_REASONS = frozenset(
     {"gate_not_installed", "executable_missing", "skill_not_registered"}
@@ -140,10 +141,6 @@ def zero_runnable_stop(result: Coverage) -> str | None:
     if result.runnable == 0:
         return "zero_runnable_gates"
     return None
-
-
-def _summary_key(summary: object) -> str:
-    return " ".join(str(summary or "").split()).lower()
 
 
 def _line_key(line: object) -> str | None:
@@ -406,7 +403,12 @@ def validate_fixer_result(
             finding.get("file"),
             _line_key(finding.get("line")),
             finding.get("category"),
-            _summary_key(finding.get("summary")),
+            pi_findings.finding_key(
+                finding.get("file"),
+                None,
+                finding.get("category"),
+                finding.get("summary"),
+            ),
         )
         for finding in expected_findings
     }
@@ -415,9 +417,11 @@ def validate_fixer_result(
             claim["file"],
             _line_key(claim["line"]),
             claim["category"],
-            _summary_key(claim["summary"]),
+            pi_findings.finding_key(
+                claim["file"], None, claim["category"], claim["summary"]
+            ),
         )
-        if key not in expected:
+        if key[3] is None or key not in expected:
             raise ValueError("fixer_claim_not_in_batch")
     for patch in proposal["patches"]:
         if not isinstance(patch, dict) or set(patch) != {

@@ -79,13 +79,13 @@ claimed_keys
 | `unresolved_gates` | Gates that did not produce a verdict. |
 | `present_keys`, `claimed_keys` | Finding-key hashes seen and claimed this round. Key-tracking ledgers only. A ledger that never received `--present-keys` or `--claimed-keys` has the six fields before them and no root `fixed_keys` / `pending_claims`. |
 
-`present_supplied` is a conditionally stored round key, kept out of the list above under the list rule (the list is what `--init` plus one keyed append emits, and that append supplied `--present-keys`). It is written, only as `false`, on a round recorded with key-tracking active as a full pass with no unresolved gates but without `--present-keys`; it is never stored as `true`. It means the round could have evaluated claims but supplied no present-keys evidence, so promotion did not run and `round_fixed` may be ambiguous. It is absent from every other round.
+`present_supplied` is a conditionally stored round key, kept out of the list above under the list rule (the list is what `--init` plus one keyed append emits, and that append supplied `--present-keys`). It is written, only as `false`, on a round recorded with key-tracking active as a full pass with no unresolved gates but without `--present-keys`; it is never stored as `true`. It means the round could have evaluated claims but supplied no present-keys evidence, so promotion did not run. It is absent from every other round. 0.16.1 never wrote it, so in an unstamped ledger an empty `present_keys` does not say whether evidence was supplied (see `round_fixed` below).
 
 Forward-compat rule: a missing `schema_version` reads as 1. A non-integer value is an error. A value above 2 prints one warning on stderr per call (each script call is a new process) and reads the known fields. Unknown root and round keys are accepted. `findings-ledger.sh` applies the same rule.
 
 ## Derived findings file
 
-`lib/findings-ledger.sh` reads the ledger and the per-round files read-only and writes `.gauntlet/<ledger-stem>.findings.json`. It is rebuilt at every terminal summary and on `--resume`; it is never a second source of truth, and `--fresh` removes it. `findings-ledger.sh --schema` prints the lists below.
+`lib/findings-ledger.sh` reads the ledger and the per-round files read-only and writes `.gauntlet/<ledger-stem>.findings.json`. It is rebuilt at every terminal summary and on `--resume`; it is never a second source of truth, and `--fresh` removes it. Both refuse a path that Git tracks, or whose trackedness Git cannot establish, and leave it unchanged. `findings-ledger.sh --schema` prints the lists below.
 
 Top-level keys:
 
@@ -118,10 +118,10 @@ root_cause_key
 
 | Field | Meaning |
 | --- | --- |
-| `id` | `F-` plus the first 6 hex characters of `key`, 8 when two keys in one run share a 6-character prefix. |
+| `id` | `F-` plus the first 6 hex characters of `key`. When the key shares its first 6 or more characters with another key in the run, the id takes 8 characters, or one more than the longest shared prefix when that is longer, so ids stay unique. |
 | `key` | The full hash from `scripts/finding-key.sh`; the identity. |
-| `file`, `line`, `category`, `summary` | Display fields from the first round that shows the key. Null when the round files are gone. |
-| `round_found`, `round_claimed`, `round_fixed` | Round numbers. `round_claimed` is the latest claiming round; `round_fixed` is the round whose full pass promoted the key. Null when not applicable. |
+| `file`, `line`, `category`, `summary` | Display fields from the first round whose `present-findings.jsonl` has the key. Null when no round file has it. |
+| `round_found`, `round_claimed`, `round_fixed` | Round numbers. `round_claimed` is the latest claiming round; `round_fixed` is the round whose full pass promoted the key, replayed from the ledger promotion rule. Null when not applicable. Also null when the replay cannot name one round: an unstamped ledger can hold 0.16.1 rounds that stored an omitted `--present-keys` as an empty `present_keys` without `present_supplied`, so such a round is replayed both ways and a key keeps a round only when every replay consistent with `fixed_keys` and `pending_claims` agrees. |
 | `found_at_oid` | HEAD at the start of the round that first found the finding, from `oids.json`. |
 | `fix_oid` | HEAD after the fixer and applier commits of the latest claiming round. Set only for `claimed`, `fixed` and `regressed`, and null when that round committed nothing. |
 | `root_cause_key` | Always null. Reserved so the record shape stays stable. |
@@ -140,11 +140,11 @@ open
 | --- | --- |
 | `regressed` | Key is in `fixed_keys` and present in the last round. |
 | `fixed` | Key is in `fixed_keys`, confirmed absent on a later full pass. |
-| `deferred` | Key is in the last round's `quarantine.jsonl` or in `open-guardrail8.jsonl`. |
+| `deferred` | Key is in any completed round's `quarantine.jsonl` or in `open-guardrail8.jsonl`. The quarantine queue is cumulative and each round's file lists only that round's quarantined findings, so the reader takes their union. |
 | `claimed` | Key is in `pending_claims`: claimed, not yet confirmed. |
 | `open` | Everything else, including a claimed finding that reappeared. |
 
-`key`, `status`, `round_found` and `round_claimed` come from the ledger alone. Round files supply only display fields, oids and the `deferred` inputs, so a deleted round directory nulls display fields and never changes a status.
+`key`, `round_found`, `round_claimed` and every status except `deferred` come from the ledger alone. Round files supply display fields, oids and the `deferred` inputs. A deleted round directory nulls the display fields and oids it held and drops its quarantine rows, so a finding deferred only by that round prints `open`; no other status changes. A key-tracking file also lists a deferred key the ledger never recorded, with null `round_found`. When a completed round has no `quarantine.jsonl` (an older run or a deleted round directory) and the last round's `quarantine_size` is above 0, `--table` adds a footnote with that count.
 
 ## Conduct state
 
@@ -158,13 +158,13 @@ Version history:
 | 2 | The CI-parity gate fields: `ci_parity_request`, `ci_parity_request_written_at`, `ci_parity_result`, `ci_parity_dispatched`, `ci_parity_missing_resume_count`. |
 | 3 | `last_updated`, `session_id`, `completed_phases[].reviewer_findings`. All optional, none defaulted on load. |
 
-Both runtimes stamp the current version (3) on every save. Loading differs by runtime. The Claude loader saves during load, and so stamps 3, on `--resume` and whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
+Both runtimes stamp the current version (3) on every save. Loading differs by runtime. The Claude loader saves during a non-resume load, and so stamps 3, whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). On `--resume` the Claude conductor saves only after it has confirmed that the stored `plan_path` matches and the completed phases still match the plan, so a file it rejects stays as it was. The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
 
 The new v3 fields:
 
 - `last_updated`: UTC `YYYY-MM-DDTHH:MM:SSZ`, refreshed on every save.
 - `session_id`: best-effort and optional. The Claude conductor copies the `CLAUDE_CODE_SESSION_ID` environment variable on a save when it is set and non-empty, and does not touch the field otherwise. It never removes the field, so it is the last session that saved with the variable set and may be stale. The variable name was observed in a Claude Code process; it is not a documented contract. The Codex conductor never writes the field.
-- `completed_phases[].reviewer_findings`: the mid-phase reviewer's validated findings (`category`, `severity`, `finding`, `suggestion`, unkeyed). Absent means no data was recorded (an old file, or no reviewer ran). `[]` means a reviewer ran and found nothing. `null` is stored for a phase whose `commit_sha` is null. Entries are keyed by phase `label`, and a resumed run replaces an entry rather than appending. The findings are raised against the phase; they carry no fixed or open status.
+- `completed_phases[].reviewer_findings`: the mid-phase reviewer's validated findings (`category`, `severity`, `finding`, `suggestion`, unkeyed). Absent means no data was recorded (an old file, or no reviewer ran). `[]` means a reviewer ran and found nothing. `null` is stored for a phase whose `commit_sha` is null. Entries are keyed by document position (`index`) and phase `label`: a resumed run replaces the entry for the same phase rather than appending, and two phases that share a label or a sha keep separate entries. Each row is validated before it is stored: a list with a row that is not an object with string `category` and `severity` is treated as no validated review, and the key stays absent. The findings are raised against the phase; they carry no fixed or open status.
 
 The two runtimes export different `STATE_FIELDS`. Each list below is that runtime's export, unmodified.
 
@@ -273,9 +273,9 @@ Forward-compat rule: Pi rejects any `schema_version` other than 1 (`PiLedger.rea
 
 ## Pi derived findings
 
-`plugins/skein-pi/lib/pi_findings.py` derives `<ledger-stem>.findings.json` beside the Pi ledger from `rounds[].gates[].findings`, deduplicated by key across gates, plus each round's optional `claimed`. The key is a Python port of `finding-key.sh`; a test pins that the two produce equal keys on shared fixtures.
+`plugins/skein-pi/lib/pi_findings.py` derives `<ledger-stem>.findings.json` beside the Pi ledger from `rounds[].gates[].findings`, deduplicated by key across gates, plus each round's optional `claimed`. The key is a Python port of `finding-key.sh`; a test pins that the two produce equal keys on shared fixtures. A `zero_runnable_gates` preflight stop on a first run creates no ledger, so it writes no findings file.
 
-Top-level keys (`schema_version` is 1; `skipped_rows` counts gate rows with no usable key because `file`, `category` or `summary` is not a string, and replaces the gauntlet's `skipped_rounds`):
+Top-level keys (`schema_version` is 1; `skipped_rows` counts gate rows with no usable key because `file`, `category` or `summary` is not a string or holds a lone high surrogate, or all three are empty, and replaces the gauntlet's `skipped_rounds`):
 
 ```list pi-findings-top-fields
 schema_version

@@ -100,10 +100,12 @@ def test_absent_schema_version_resumes_cleanly(repo):
         },
     )
 
+    before = sp.read_text()
     state = _load_or_init_state(opts)
-    # Absent is read as 1; resume backfills v1 defaults and persists, which
-    # stamps the current version.
-    assert json.loads(sp.read_text())["schema_version"] == 3
+    # Absent is read as 1; resume backfills v1 defaults in memory and leaves
+    # the file for conduct() to save once the state is accepted.
+    assert sp.read_text() == before
+    assert state["schema_version"] == 1
     assert state["stall_signatures"] == []
     assert state["stall_count"] == 0
     assert state["plan_id"]
@@ -132,8 +134,9 @@ def test_explicit_schema_version_1_resumes_cleanly(repo):
         },
     )
 
+    before = sp.read_text()
     state = _load_or_init_state(opts)
-    assert json.loads(sp.read_text())["schema_version"] == 3
+    assert sp.read_text() == before
     assert state["stall_signatures"] == []
 
     state["ci_parity_request"] = {"plan_id": "x", "request_written_at_unix": 0.0}

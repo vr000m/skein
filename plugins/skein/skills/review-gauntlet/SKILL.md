@@ -152,9 +152,9 @@ round_n="$(( $(jq -r '.rounds | length' "$ledger_path") + 1 ))"
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/convergence-ledger.sh --prepare-round "$round_n" --ledger "$ledger_path"
 ```
 
-**Round OIDs.** Immediately after `--prepare-round` succeeds, capture `start_oid` using `git rev-parse --verify HEAD` in the checkout where the fixer applies changes and write `{"start_oid":…}` to `$run_dir/round-$round_n/oids.json`. In quick mode do this immediately after `prepare_quick_design_delta_state` returns. Use that checkout's HEAD for PR and explicit-branch targets too. Source `"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/state-path-guard.sh` and require the destination and a same-directory `oids.tmp.tool-out.json` to pass `gauntlet_assert_no_symlink`. Require an absent temp path and an absent or regular destination. Create the temp exclusively with `noclobber`, then recheck both paths and rename the temp over the destination. Any refusal stops the round before recording it.
+**Round OIDs.** Immediately after `--prepare-round` succeeds, capture `start_oid` using `git rev-parse --verify HEAD` in the checkout where the fixer applies changes and write `{"start_oid":…}` to `$run_dir/round-$round_n/oids.json`. Use that checkout's HEAD for PR and explicit-branch targets too. Source `"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/state-path-guard.sh` and require the destination and a same-directory `oids.tmp.tool-out.json` to pass `gauntlet_assert_no_symlink`. Require an absent temp path and an absent or regular destination. Create the temp exclusively with `noclobber`, then recheck both paths and rename the temp over the destination. Any refusal stops the round before recording it.
 
-After the applier and fixer finish and the conductor verifies the accepted edits, use the same guarded atomic write to add `end_oid` before appending the round, or before returning from `quick`. Use the verified live HEAD if both the source tree is clean and the claim batch is committed. Use `end_oid: null` if the source tree is dirty or any claimed fix is uncommitted. The fixer brief requires verification and full CI, and leaves committing implicit. An unchanged HEAD also yields a null `fix_oid`, even when there is a claim. A round with no fixer still records its end state. `--fresh` removes the writer-owned round files and the ledger's sibling `<ledger-stem>.findings.json` using the same guard as for the HTML report.
+After the applier and fixer finish and the conductor verifies the accepted edits, use the same guarded atomic write to add `end_oid` before appending the round. Use the verified live HEAD if both the source tree is clean and the claim batch is committed. Use `end_oid: null` if the source tree is dirty or any claimed fix is uncommitted. The fixer brief requires verification and full CI, and leaves committing implicit. An unchanged HEAD also yields a null `fix_oid`, even when there is a claim. A round with no fixer still records its end state. `--fresh` removes the writer-owned round files and the ledger's sibling `<ledger-stem>.findings.json` using the same guard as for the HTML report.
 
 It runs the same `gauntlet_assert_no_symlink` guard as every other ledger write, on the directory **and** on the sibling report path `<ledger-stem>.report.html`. A refusal exits non-zero (exit 1, `refusing to operate on symlink: <path>`): stop before round 1 exactly as for a ledger refusal, and treat it as a finding about the checkout, never as a reason to retarget. The round number is read from the ledger, not from memory: a fresh loop is round 1, and `--resume` takes `round_n` from the ledger's `rounds` array as `round_n = <length of .rounds> + 1` (`jq -r '.rounds | length' "$ledger_path"`), so a resumed run never overwrites a finished round's files. `--fresh` (`--init --force`) and a plain `--init` both clear a stale `<ledger-stem>/` inside the ledger script under that same guard (a fresh ledger has zero rounds, so any existing round dir is a prior run's); there is no `rm -rf` in this skill's prose.
 
@@ -676,7 +676,7 @@ else
 fi
 ```
 
-On a rebuild failure, name the diagnostic and use the prose summary. Keep the status token and gate coverage visible in either path. A missing display sidecar can leave a finding unnamed. Claim and confirmation state comes from the convergence ledger, with the latest round's quarantine rows and the run-level Guardrail 8 rows providing deferral evidence.
+On a rebuild failure, name the diagnostic and use the prose summary. Keep the status token and gate coverage visible in either path. A missing display sidecar can leave a finding unnamed. Claim and confirmation state comes from the convergence ledger. Deferral evidence comes from every completed round's quarantine rows and the run-level Guardrail 8 rows.
 
 <!-- BEGIN PROSE RULE BLOCK B -->
 Write the summary prose in plain language (ASD-STE100 is the inspiration, not a conformance target): sentences of 20 words or fewer, active voice, one term per concept, no filler.
@@ -988,16 +988,25 @@ This is a fixer-prompt requirement, not a mechanical gate. Like Guardrails 3, 4,
   Columns (in the order `status-row` emits them): `gate`, `status`, `duration_s`, `findings`, `degraded_reason`. `gate_run_bounded` (gate 1) already stamps `gate`/`duration_s` into its envelope via its own `--gate codex-adversarial` flag; for gates 2/3 (which have no shell-level budget wrapper of their own) the conductor constructs and stamps their envelope by hand — `gate`, `status`, `findings`, `duration_s` (from its own wall clock around each gate's invocation), `degraded_reason` — before calling `status-row`. This is an accepted prose seam, not a script-enforced contract: the full envelope shape, `gate` identity included, is stamped by hand for gates 2/3. A gate envelope with no `duration_s`/`degraded_reason` renders `-` for those columns, never the raw `null` token.
 - **Convergence decision** (after the status rows are printed for the round): first derive this round's present/claimed key files (the orchestrator, never the fixer, computes keys). The four key-file variables and `$auto_fix_manifest` are declared up front with their sibling `envelope_*`/`toolout_*` paths in [Gate Sequence](#gate-sequence-fixed-order), not here:
   ```bash
-  # Persist the display sidecar, then derive the key list from it so the two
-  # agree row for row. For each compact finding object, invoke
-  # `finding-key.sh -` on that object individually; omit a row that yields no
-  # key. Rows carry key, file, line, category and summary. Apply the same
-  # `gauntlet_assert_no_symlink` and scrubbed-Git trackedness predicate as
-  # `open-guardrail8.jsonl` to `present-findings.jsonl` and its exclusive
-  # `present-findings.tmp.tool-out.json` in the same directory, even when no
-  # fixer ran; define the predicate before either JSONL write, recheck both
-  # paths before the atomic rename, and stop before ledger append on failure.
-  jq -r '.key' "$gate_out_dir/present-findings.jsonl" > "$present_keys_file"
+  # 1. present keys: every reconciled finding of THIS round. They are the
+  #    ledger's promotion evidence, so they come from reconciled.json, never
+  #    from the display sidecar below. `.findings[]?` keeps the extraction
+  #    total: a null or absent `.findings` makes the unconditional form exit
+  #    5, and under `pipefail` that aborts the round before a key file is
+  #    written.
+  jq -c '.findings[]?' "$gate_out_dir/reconciled.json" \
+    | "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/scripts/finding-key.sh - > "$present_keys_file"
+
+  # 2. display sidecar for findings-ledger.sh, never a ledger input: persist
+  #    `$gate_out_dir/present-findings.jsonl` with one row per reconciled
+  #    finding that yields a key. For each compact finding object, invoke
+  #    `finding-key.sh -` on that object individually; omit a row that yields
+  #    no key. Rows carry key, file, line, category and summary. Apply the same
+  #    `gauntlet_assert_no_symlink` and scrubbed-Git trackedness predicate as
+  #    `open-guardrail8.jsonl` to `present-findings.jsonl` and its exclusive
+  #    `present-findings.tmp.tool-out.json` in the same directory, even when no
+  #    fixer ran; define the predicate before either JSONL write, recheck both
+  #    paths before the atomic rename, and stop before ledger append on failure.
 
   # Claimed findings: applier-owned trivial fixes plus fixer-owned
   #    substantive fixes, merged by the bundled script (which owns the

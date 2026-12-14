@@ -446,6 +446,296 @@ run_suite() {
 	assert_eq "$(status_of "$F" aaaaaa)" "fixed" "${p}CLI-built: a claimed key absent on the next full pass is fixed"
 	assert_eq "$(status_of "$F" bbbbbb)" "open" "${p}CLI-built: a claimed key still present on the next full pass is open"
 	assert_eq "$(field_of "$F" aaaaaa round_fixed)" "2" "${p}CLI-built: round_fixed names the promoting round"
+
+	deferred_space "$lib" "$p"
+	replay_space "$lib" "$p"
+	legacy_omitted_round "$lib" "$p"
+	display_ids "$lib" "$p"
+	tracked_outputs "$lib" "$p"
+	display_fallback "$lib" "$p"
+}
+
+# display_fallback LIB PREFIX — a key first shown by a pre-upgrade round
+# (no present-findings.jsonl) takes its display fields from the first later
+# round that has a row for it.
+display_fallback() {
+	local lib="$1" p="$2" T L S key r
+	T="$(new_empty_checkout)"
+	L="$T/.gauntlet/ledger.json"
+	S="$T/.gauntlet/ledger"
+	key="$(hex_key 187)"
+	mkdir -p "$S/round-1" "$S/round-2" "$S/round-3"
+	for r in 2 3; do
+		echo '{}' >"$S/round-$r/reconciled.json"
+		printf '{"key":"%s","file":"later-%s.sh","line":%s,"category":"logic","summary":"row %s"}\n' "$key" "$r" "$r" "$r" >"$S/round-$r/present-findings.jsonl"
+	done
+	jq -n --arg k "$key" '{schema_version: 2, target: "branch:display", cap: 10, k: 2, loop_counter: 3,
+		fixed_keys: [], pending_claims: [],
+		rounds: [range(3) | {count: 1, structural_tally: 0, local_tally: 1, pass_type: "confirm",
+			quarantine_size: 0, unresolved_gates: 0, present_keys: [$k], claimed_keys: []}]}' >"$L"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(field_of "${L%.json}.findings.json" "$key" round_found)" "1" "${p}round_found stays the first round in the ledger"
+	assert_eq "$(field_of "${L%.json}.findings.json" "$key" file)" '"later-2.sh"' "${p}display fields fall back to the first later round with a row"
+	assert_eq "$(field_of "${L%.json}.findings.json" "$key" line)" "2" "${p}the fallback row supplies every display field"
+}
+
+# new_empty_checkout — a git checkout with an empty .gauntlet/ directory.
+new_empty_checkout() {
+	local d
+	d="$(mktemp -d)"
+	d="$(cd "$d" && pwd -P)"
+	TMP_DIRS+=("$d")
+	git init -q "$d"
+	mkdir -p "$d/.gauntlet"
+	printf '%s\n' "$d"
+}
+
+# hex_key N — a 40-character key unique to N (0-255).
+hex_key() {
+	local h k="" n
+	h="$(printf '%02x' "$1")"
+	for ((n = 0; n < 20; n++)); do k+="$h"; done
+	printf '%s' "$k"
+}
+
+# repeat CHAR N — CHAR repeated N times.
+repeat() { printf '%*s' "$2" '' | tr ' ' "$1"; }
+
+# deferred_space LIB PREFIX — `deferred` over the whole space: per-round
+# quarantine.jsonl presence (8 patterns over 3 rounds) x open-guardrail8.jsonl
+# presence x key tracking, with 32 keys per run covering per-round listing,
+# Guardrail 8 listing and whether a round showed the key.
+deferred_space() {
+	local lib="$1" p="$2" tracking g8 pattern i r T S L key want cells=0 bad=0
+	local seen_keys want_all got_all
+	local -a all_keys=()
+	for ((i = 0; i < 32; i++)); do all_keys+=("$(hex_key "$i")"); done
+	for tracking in true false; do
+		for g8 in absent present; do
+			for pattern in 0 1 2 3 4 5 6 7; do
+				T="$(new_empty_checkout)"
+				S="$T/.gauntlet/ledger"
+				L="$T/.gauntlet/ledger.json"
+				mkdir -p "$S/round-1" "$S/round-2" "$S/round-3"
+				seen_keys=()
+				want_all=""
+				for r in 1 2 3; do
+					echo '{}' >"$S/round-$r/reconciled.json"
+					: >"$S/round-$r/present-findings.jsonl"
+					if (((pattern >> (r - 1)) & 1)); then : >"$S/round-$r/quarantine.jsonl"; fi
+				done
+				[[ "$g8" == present ]] && : >"$S/open-guardrail8.jsonl"
+				for ((i = 0; i < 32; i++)); do
+					key="${all_keys[$i]}"
+					want=none
+					if (((i >> 4) & 1)); then
+						seen_keys+=("$key")
+						printf '{"key":"%s","file":"s.sh","line":1,"category":"logic","summary":"%s"}\n' "$key" "$key" >>"$S/round-1/present-findings.jsonl"
+						want=open
+					fi
+					for r in 1 2 3; do
+						if (((i >> (r - 1)) & 1)) && (((pattern >> (r - 1)) & 1)); then
+							printf '{"key":"%s","file":"q.sh","summary":"q","round":%d}\n' "$key" "$r" >>"$S/round-$r/quarantine.jsonl"
+							want=deferred
+						fi
+					done
+					if (((i >> 3) & 1)) && [[ "$g8" == present ]]; then
+						printf '{"key":"%s","file":"g.sh","summary":"g","round":1}\n' "$key" >>"$S/open-guardrail8.jsonl"
+						want=deferred
+					fi
+					want_all+="$key $want"$'\n'
+				done
+				jq -n --argjson tracking "$tracking" --args '
+					{schema_version: 2, target: "branch:deferred", cap: 10, k: 2, loop_counter: 3,
+					 rounds: [range(3) | {count: 1, structural_tally: 0, local_tally: 1, pass_type: "confirm",
+						quarantine_size: 0, unresolved_gates: 0}]}
+					| if $tracking then
+						.fixed_keys = [] | .pending_claims = []
+						| .rounds[0] += {present_keys: $ARGS.positional, claimed_keys: []}
+						| .rounds[1:] |= map(. + {present_keys: [], claimed_keys: []})
+					  else . end
+				' ${seen_keys[@]+"${seen_keys[@]}"} >"$L"
+				run_findings "$lib" --ledger "$L"
+				got_all="$(jq -r '(.findings | map({key, value: .status}) | from_entries) as $status
+					| $ARGS.positional[] | "\(.) \($status[.] // "none")"' "${L%.json}.findings.json" --args "${all_keys[@]}" </dev/null 2>/dev/null || true)"$'\n'
+				cells=$((cells + 32))
+				if [[ "$RC" -ne 0 || "$got_all" != "$want_all" ]]; then
+					bad=$((bad + 1))
+					echo "  deferred_space mismatch: tracking=$tracking g8=$g8 pattern=$pattern rc=$RC" >&2
+					diff <(printf '%s' "$want_all") <(printf '%s' "$got_all") >&2 || true
+				fi
+			done
+		done
+	done
+	assert_eq "$bad" "0" "${p}deferred is the union of every round's quarantine.jsonl and open-guardrail8.jsonl over $cells cells"
+}
+
+# replay_space LIB PREFIX — round_fixed against the real ledger CLI. Rounds 2
+# and 3 take every combination of {full pass without --present-keys, full
+# pass with an empty --present-keys file, full pass, degraded full pass,
+# confirm pass}; 27 keys take every per-round state {absent, present, present
+# and claimed}. Truth is the round whose append added the key to fixed_keys.
+# A stamped ledger must equal truth; the same rounds as 0.16.1 wrote them (no
+# schema_version, no present_supplied) may report null but never another
+# round, and equal truth when no round stored an empty present_keys.
+replay_space() {
+	local lib="$1" p="$2" t2 t3 T L base base_truth truth exact bad=0 legacy_bad=0 sequences=0
+	for t2 in omit clean full degraded confirm; do
+		T="$(new_empty_checkout)"
+		base="$T/.gauntlet/base.json"
+		truth="{}"
+		replay_append "$lib" "$base" 1 full
+		replay_append "$lib" "$base" 2 "$t2"
+		base_truth="$truth"
+		for t3 in omit clean full; do
+			L="$T/.gauntlet/ledger-$t3.json"
+			cp "$base" "$L"
+			mkdir -p "${L%.json}"
+			truth="$base_truth"
+			replay_append "$lib" "$L" 3 "$t3"
+			sequences=$((sequences + 1))
+			run_findings "$lib" --ledger "$L"
+			if [[ "$RC" -ne 0 ]] || ! jq -e --argjson truth "$truth" \
+				'all(.findings[]; .round_fixed == $truth[.key]) and ([.findings[] | select(.round_fixed != null)] | length) == ($truth | length)' \
+				"${L%.json}.findings.json" >/dev/null; then
+				bad=$((bad + 1))
+				echo "  replay_space stamped mismatch: rounds=full $t2 $t3 truth=$truth" >&2
+			fi
+			jq 'del(.schema_version) | .rounds |= map(del(.present_supplied))' "$L" >"$L.tmp" && mv "$L.tmp" "$L"
+			run_findings "$lib" --ledger "$L"
+			exact=true
+			[[ " $t2 $t3 " == *" omit "* || " $t2 $t3 " == *" clean "* ]] && exact=false
+			if [[ "$RC" -ne 0 ]] || ! jq -e --argjson truth "$truth" --argjson exact "$exact" \
+				'all(.findings[]; .round_fixed == null and ($exact | not) or .round_fixed == $truth[.key])' \
+				"${L%.json}.findings.json" >/dev/null; then
+				legacy_bad=$((legacy_bad + 1))
+				echo "  replay_space legacy mismatch: rounds=full $t2 $t3 truth=$truth" >&2
+			fi
+		done
+	done
+	assert_eq "$bad" "0" "${p}round_fixed equals the real CLI promotion over $sequences round sequences x 27 key histories"
+	assert_eq "$legacy_bad" "0" "${p}an unstamped 0.16.1 ledger never reports a wrong round_fixed, and is exact when no round stored empty present_keys"
+}
+
+# replay_append LIB LEDGER ROUND KIND — append ROUND through the real CLI with
+# key i in state (i / 3^(ROUND-1)) % 3 (absent, present, present and claimed),
+# then add the keys this append promoted to the caller's $truth.
+replay_append() {
+	local lib="$1" L="$2" r="$3" kind="$4" i s key before present claimed
+	local -a args=(--ledger "$L" --target "branch:replay" --count 1 --structural 0 --local 1 --quarantine 0)
+	present="$L.present-$r"
+	claimed="$L.claimed-$r"
+	: >"$present"
+	: >"$claimed"
+	if [[ "$kind" != clean ]]; then
+		for ((i = 0; i < 27; i++)); do
+			s=$(((i / (3 ** (r - 1))) % 3))
+			key="$(hex_key "$i")"
+			((s >= 1)) && printf '%s\n' "$key" >>"$present"
+			((s == 2)) && printf '%s\n' "$key" >>"$claimed"
+		done
+	fi
+	case "$kind" in
+	omit | clean | full) args+=(--pass-type full --unresolved 0) ;;
+	degraded) args+=(--pass-type full --unresolved 1) ;;
+	confirm) args+=(--pass-type confirm --unresolved 0) ;;
+	esac
+	if [[ "$kind" != omit ]]; then
+		args+=(--present-keys "$present")
+		[[ -s "$claimed" ]] && args+=(--claimed-keys "$claimed")
+	fi
+	before="$(jq -c '.fixed_keys // []' "$L" 2>/dev/null || echo '[]')"
+	"$lib/convergence-ledger.sh" "${args[@]}" >/dev/null 2>&1 || true
+	truth="$(jq -c --argjson before "$before" --argjson r "$r" --argjson truth "$truth" \
+		'reduce ((.fixed_keys // []) - $before)[] as $k ($truth; .[$k] = $r)' "$L")"
+	rm -f "$present" "$claimed"
+}
+
+# legacy_omitted_round LIB PREFIX — claim in round 1, a full pass without
+# --present-keys in round 2, a re-claim in round 3 and the promotion in round 4.
+legacy_omitted_round() {
+	local lib="$1" p="$2" T L S key
+	T="$(new_empty_checkout)"
+	L="$T/.gauntlet/ledger.json"
+	S="$T/.gauntlet/ledger"
+	mkdir -p "$S"
+	key="$(hex_key 170)"
+	printf '%s\n' "$key" >"$S/k.txt"
+	: >"$S/empty.txt"
+	"$lib/convergence-ledger.sh" --ledger "$L" --target "branch:omit" --count 1 --structural 0 --local 1 --pass-type full --quarantine 0 --present-keys "$S/k.txt" --claimed-keys "$S/k.txt" >/dev/null
+	"$lib/convergence-ledger.sh" --ledger "$L" --target "branch:omit" --count 1 --structural 0 --local 1 --pass-type full --quarantine 0 >/dev/null
+	"$lib/convergence-ledger.sh" --ledger "$L" --target "branch:omit" --count 1 --structural 0 --local 1 --pass-type full --quarantine 0 --present-keys "$S/k.txt" --claimed-keys "$S/k.txt" >/dev/null
+	"$lib/convergence-ledger.sh" --ledger "$L" --target "branch:omit" --count 0 --structural 0 --local 0 --pass-type full --quarantine 0 --present-keys "$S/empty.txt" >/dev/null || true
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(field_of "${L%.json}.findings.json" "$key" round_fixed)" "4" "${p}a stamped ledger skips the omitted round and reports the promoting round"
+	jq 'del(.schema_version) | .rounds |= map(del(.present_supplied))' "$L" >"$L.tmp" && mv "$L.tmp" "$L"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(field_of "${L%.json}.findings.json" "$key" round_fixed)" "null" "${p}a 0.16.1 ledger with an omitted --present-keys round reports null, never the omitted round"
+	assert_eq "$(status_of "${L%.json}.findings.json" "$key")" "fixed" "${p}the ambiguous replay never changes the status"
+}
+
+# display_ids LIB PREFIX — ids for keys sharing 5, 6, 7, 8, 9, 20 and 39
+# leading characters, including the 8-character collision the findings gate
+# reported.
+display_ids() {
+	local lib="$1" p="$2" T L shared first a b want got i bad=0
+	T="$(new_empty_checkout)"
+	L="$T/.gauntlet/ledger.json"
+	local -a keys=(e23773b4451626228d1ec2ffb6a03424517c1ca6 e23773b4ce73436708a21d43c970b853ce1c31ea)
+	local -a expect=(F-e23773b44 F-e23773b4c)
+	first=1
+	for shared in 5 6 7 8 9 20 39; do
+		a="$(repeat "$first" "$shared")"
+		b="${a}1$(repeat f $((39 - shared)))"
+		a="${a}0$(repeat f $((39 - shared)))"
+		keys+=("$a" "$b")
+		if ((shared < 6)); then want=6; elif ((shared + 1 > 8)); then want=$((shared + 1)); else want=8; fi
+		expect+=("F-${a:0:want}" "F-${b:0:want}")
+		first=$((first + 1))
+	done
+	jq -n --args '{schema_version: 2, target: "branch:ids", cap: 10, k: 2, loop_counter: 1,
+		fixed_keys: [], pending_claims: [],
+		rounds: [{count: 1, structural_tally: 0, local_tally: 1, pass_type: "confirm", quarantine_size: 0,
+			unresolved_gates: 0, present_keys: $ARGS.positional, claimed_keys: []}]}' "${keys[@]}" >"$L"
+	mkdir -p "$T/.gauntlet/ledger"
+	run_findings "$lib" --ledger "$L"
+	for ((i = 0; i < ${#keys[@]}; i++)); do
+		got="$(jq -r --arg k "${keys[$i]}" '.findings[] | select(.key == $k) | .id' "${L%.json}.findings.json" 2>/dev/null || true)"
+		if [[ "$got" != "${expect[$i]}" ]]; then
+			bad=$((bad + 1))
+			echo "  display_ids: ${keys[$i]} expected ${expect[$i]} got '$got'" >&2
+		fi
+	done
+	assert_eq "$bad" "0" "${p}a display id extends past the longest prefix its key shares with another key"
+	assert_eq "$(jq -r '[.findings[].id] | unique | length' "${L%.json}.findings.json")" "${#keys[@]}" "${p}display ids stay unique when keys share 8 or more characters"
+}
+
+# tracked_outputs LIB PREFIX — a Git-tracked <stem>.findings.json is never
+# replaced by the derivation or removed by --init --force.
+tracked_outputs() {
+	local lib="$1" p="$2" T L F before
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	F="$T/.gauntlet/ledger.findings.json"
+	printf '{"tracked":true}\n' >"$F"
+	git -C "$T" add -f -- .gauntlet/ledger.findings.json
+	before="$(shasum -a 256 "$F")"
+	run_findings "$lib" --ledger "$L"
+	if [[ "$RC" -ne 0 && -z "$OUT" ]]; then pass "${p}a tracked findings output is refused"; else fail "${p}a tracked findings output was not refused (rc=$RC)"; fi
+	assert_eq "$(shasum -a 256 "$F")" "$before" "${p}a tracked findings output is never replaced"
+
+	T="$(new_empty_checkout)"
+	L="$T/.gauntlet/ledger-tracked.json"
+	F="$T/.gauntlet/ledger-tracked.findings.json"
+	"$lib/convergence-ledger.sh" --init --ledger "$L" --target "branch:tracked" >/dev/null
+	printf '{"tracked":true}\n' >"$F"
+	git -C "$T" add -f -- .gauntlet/ledger-tracked.findings.json
+	(cd "$T" && "$lib/convergence-ledger.sh" --init --force --ledger "$L" --target "branch:tracked") >"$SINK" 2>&1 || true
+	if [[ -f "$F" ]]; then pass "${p}--init --force leaves a tracked <stem>.findings.json in place"; else fail "${p}--init --force removed a tracked <stem>.findings.json"; fi
+	printf '<html></html>\n' >"${L%.json}.report.html"
+	git -C "$T" add -f -- .gauntlet/ledger-tracked.report.html
+	(cd "$T" && "$lib/convergence-ledger.sh" --init --force --ledger "$L" --target "branch:tracked") >"$SINK" 2>&1 || true
+	if [[ -f "${L%.json}.report.html" ]]; then pass "${p}--init --force leaves a tracked <stem>.report.html in place"; else fail "${p}--init --force removed a tracked <stem>.report.html"; fi
 }
 
 run_suite claude "$CLAUDE_LIB"

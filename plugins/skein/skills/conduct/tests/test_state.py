@@ -230,6 +230,287 @@ def test_complete_summary_appends_findings_table(repo):
     assert resumed.summary.endswith(f"\n\n{table}")
 
 
+_SHA = "a" * 40
+_VALID = [{"category": "Bug", "severity": "Important", "finding": "x"}]
+_MALFORMED = {
+    "not-a-list": "Bug",
+    "null-row": [None],
+    "int-row": [7],
+    "missing-severity": [{"category": "Logic"}],
+    "non-string-category": [{"category": 3, "severity": "Minor"}],
+    "mixed": [_VALID[0], None],
+}
+# (findings, commit_sha) -> expected stored value; _ABSENT means no key.
+_ABSENT = object()
+_FINDINGS_CELLS = [
+    ("none", None, _SHA, _ABSENT, "-", "-"),
+    ("none-null-sha", None, None, _ABSENT, "-", "-"),
+    ("empty", [], _SHA, [], "0", "-"),
+    ("empty-null-sha", [], None, None, "-", "-"),
+    ("valid", _VALID, _SHA, _VALID, "1", "Bug (Important)"),
+    ("valid-null-sha", _VALID, None, None, "-", "-"),
+    *(
+        (f"malformed-{name}", value, sha, _ABSENT, "-", "-")
+        for name, value in _MALFORMED.items()
+        for sha in (_SHA, None)
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("findings", "sha", "stored", "count", "labels"),
+    [cell[1:] for cell in _FINDINGS_CELLS],
+    ids=[
+        f"{cell[0]}-{'sha' if cell[2] else 'nosha'}"
+        if cell[0].startswith("malformed")
+        else cell[0]
+        for cell in _FINDINGS_CELLS
+    ],
+)
+def test_record_completed_phase_findings_state_space(
+    findings, sha, stored, count, labels
+):
+    state: dict = {}
+    entry = {"index": 0, "label": "1", "title": "One", "commit_sha": sha}
+    conductor.record_completed_phase(state, entry, findings)
+    recorded = state["completed_phases"][0]
+    if stored is _ABSENT:
+        assert "reviewer_findings" not in recorded
+    else:
+        assert recorded["reviewer_findings"] == stored
+    sha_cell = sha or "-"
+    assert conductor.render_reviewer_findings_table(state).splitlines()[2:] == [
+        f"| 1 | {sha_cell} | {count} | {labels} |"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("existing", "expected_labels"),
+    [
+        ([], [(0, "1")]),
+        ([(0, "1")], [(0, "1")]),  # resumed phase replaces its own entry
+        ([(1, "1")], [(1, "1"), (0, "1")]),  # repeated label, other position
+        ([(0, "2")], [(0, "2"), (0, "1")]),  # same position, other label
+        ([(1, "2")], [(1, "2"), (0, "1")]),
+    ],
+)
+def test_record_completed_phase_keys_by_position_and_label(existing, expected_labels):
+    state = {
+        "completed_phases": [
+            {"index": i, "label": lbl, "title": "old", "commit_sha": "o" * 40}
+            for i, lbl in existing
+        ]
+    }
+    entry = {"index": 0, "label": "1", "title": "new", "commit_sha": _SHA}
+    conductor.record_completed_phase(state, entry, [])
+    entries = state["completed_phases"]
+    assert [(e["index"], e["label"]) for e in entries] == expected_labels
+    replaced = [e for e in entries if (e["index"], e["label"]) == (0, "1")]
+    assert replaced == [entry]
+
+
+def _reviewer_report(**overrides) -> str:
+    payload = {
+        "role": "reviewer",
+        "phase_position": 1,
+        "phase_label": "2",
+        "findings": _VALID,
+    } | overrides
+    return f"review\n```json\n{json.dumps(payload)}\n```"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (_reviewer_report(), _VALID),
+        (_reviewer_report(findings=[]), []),
+        (_reviewer_report(phase_position=0), None),
+        (_reviewer_report(phase_label="1"), None),
+        (_reviewer_report(findings=[None, 7, {"category": "Logic"}]), None),
+        (_reviewer_report(role="implementer"), None),
+        ("no json block", None),
+    ],
+    ids=[
+        "valid",
+        "clean",
+        "other-position",
+        "other-label",
+        "malformed-rows",
+        "wrong-role",
+        "unparseable",
+    ],
+)
+def test_reviewer_report_to_stored_entry(text, expected):
+    findings = conductor.reviewer_findings_from_report(text, 1, "2")
+    assert findings == expected
+    state: dict = {}
+    conductor.record_completed_phase(
+        state, {"index": 1, "label": "2", "title": "Two", "commit_sha": _SHA}, findings
+    )
+    recorded = state["completed_phases"][0]
+    if expected is None:
+        assert "reviewer_findings" not in recorded
+    else:
+        assert recorded["reviewer_findings"] == expected
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["no-op", "commit"])
+def test_boundary_branches_save_the_recorded_phase(repo, staged):
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    opts = conductor.ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+    )
+    base = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    if staged:
+        (repo / "src.py").write_text("x = 1\n")
+        subprocess.run(["git", "add", "src.py"], cwd=repo, check=True)
+    state = {"completed_phases": [], "iteration_count": 0}
+    outcome = conductor._commit_phase(
+        opts, state, Phase(0, "1", "Phase 1"), base, "passed", [], []
+    )
+    assert outcome.status == "running"
+    on_disk = json.loads(conductor._state_path(opts).read_text())
+    assert on_disk["completed_phases"] == state["completed_phases"]
+    assert on_disk["completed_phases"][0]["reviewer_findings"] == []
+    assert on_disk["completed_phases"][0].get("no_op", False) is not staged
+
+
+def test_repeated_phase_label_completes_every_phase(repo):
+    body = (
+        "# Scratch\n## Implementation Checklist\n\n"
+        "### Phase 1: First\n\n**Test command:** `true`\n\n- [ ] a\n\n"
+        "### Phase 1: Second\n\n**Test command:** `true`\n\n- [ ] b\n"
+    )
+    plan = _scratch_plan(repo, body)
+    spawner = StubSpawner(repo)
+
+    def impl(req, r):
+        path = f"src/p{req.phase_position}.py"
+        (r / "src").mkdir(exist_ok=True)
+        (r / path).write_text(f"v={req.phase_position}\n")
+        subprocess.run(["git", "add", path], cwd=r, check=True)
+        return _impl_report_for(req)
+
+    spawner.script("implementer", "1", 0, impl)
+    spawner.script("test-writer", "1", 0, lambda req, r: _test_report_for(req))
+    result = conductor.conduct(
+        conductor.ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing(), _passing()]),
+            autonomous=True,
+            skip_ci_parity=True,
+        )
+    )
+    assert result.status == "complete", result.summary
+    entries = result.state["completed_phases"]
+    assert [(e["index"], e["label"], e["title"]) for e in entries] == [
+        (0, "1", "First"),
+        (1, "1", "Second"),
+    ]
+    assert entries[0]["commit_sha"] != entries[1]["commit_sha"]
+
+
+def _impl_report_for(req) -> str:
+    payload = {
+        "role": "implementer",
+        "phase_position": req.phase_position,
+        "phase_label": req.phase_label,
+        "iteration": 0,
+        "files_changed": [],
+        "summary": "stub",
+        "flags": {
+            "blocked": False,
+            "test_contract_mismatch": False,
+            "explanation": None,
+            "needs_test_coverage": [],
+        },
+    }
+    return f"```json\n{json.dumps(payload)}\n```"
+
+
+def _test_report_for(req) -> str:
+    payload = {
+        "role": "test-writer",
+        "phase_position": req.phase_position,
+        "phase_label": req.phase_label,
+        "iteration": 0,
+        "test_files_added": [],
+        "test_commands": ["true"],
+        "coverage_summary": "stub",
+        "flags": {"blocked": False, "needs_impl_clarification": None},
+    }
+    return f"```json\n{json.dumps(payload)}\n```"
+
+
+def _seed_v2_state(opts, plan_path: str, label: str) -> Path:
+    sp = conductor._state_path(opts)
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text(
+        json.dumps(
+            {
+                "plan_path": plan_path,
+                "schema_version": 2,
+                "status": "complete",
+                "ci_parity_dispatched": True,
+                "completed_phases": [
+                    {
+                        "index": 0,
+                        "label": label,
+                        "title": "Phase 1",
+                        "commit_sha": "c" * 40,
+                    }
+                ],
+                "iteration_count": 0,
+            }
+        )
+    )
+    return sp
+
+
+@pytest.mark.parametrize(
+    ("same_plan", "label", "status", "rewritten"),
+    [
+        (False, "1", "blocked", False),
+        (False, "9", "blocked", False),
+        (True, "9", "blocked", True),
+        (True, "1", "complete", True),
+    ],
+    ids=["other-plan", "other-plan-bad-prefix", "bad-prefix", "usable"],
+)
+def test_resume_saves_only_after_state_is_accepted(
+    repo, same_plan, label, status, rewritten
+):
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    opts = conductor.ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+        resume=True,
+    )
+    stored_plan = str(plan) if same_plan else str(plan.with_name("other.md"))
+    sp = _seed_v2_state(opts, stored_plan, label)
+    before = sp.read_text()
+    result = conductor.conduct(opts)
+    assert result.status == status, result.summary
+    if not rewritten:
+        assert sp.read_text() == before
+        return
+    on_disk = json.loads(sp.read_text())
+    assert on_disk["schema_version"] == 3
+    assert "last_updated" in on_disk
+    assert on_disk["status"] == status
+
+
 def test_lock_acquire_and_release_roundtrip(tmp_path: Path):
     lockfile = tmp_path / "state.json.lock"
     with StateLock(lockfile):
