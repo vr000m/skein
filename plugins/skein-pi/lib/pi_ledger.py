@@ -148,6 +148,11 @@ class PiLedger:
             if gate_status == "findings" and not findings:
                 raise ValueError("findings gate has no findings")
             finding_count += len(findings)
+        claimed = outcome.get("claimed", [])
+        if not isinstance(claimed, list) or any(
+            not isinstance(claim, dict) for claim in claimed
+        ):
+            raise ValueError("invalid Pi gauntlet claimed list")
         if type(outcome.get("findings_count", finding_count)) is not int:
             raise ValueError("invalid Pi gauntlet finding count")
         if outcome.get("findings_count", finding_count) != finding_count:

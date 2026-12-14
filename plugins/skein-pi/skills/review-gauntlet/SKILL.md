@@ -111,8 +111,10 @@ operation. Append one validated outcome per round, enforce the ten-round cap,
 and stop on `zero_runnable`, `degraded`, `partial`, or other terminal states.
 Pass an outcome with only projected gates to `PiLedger.append`: sum their
 `findings_count` for the round count, never count advice. Preserve skipped and
-degraded gates in that outcome. The ledger is state only: it does not replace
-gate reconciliation.
+degraded gates in that outcome. When a fixer round produced a validated
+result, also pass `validate_fixer_result`'s `claimed` list as the outcome's
+optional `claimed` key (a list of finding objects). The ledger is state only:
+it does not replace gate reconciliation.
 
 The fixer response must identify each claimed finding, its root cause, the
 regression test (or a one-line reason no test applies), and classify the blast
@@ -127,4 +129,9 @@ failures, runnable count, findings, fixer claims, and terminal decision. Use
 `clean full coverage` only when every required gate ran successfully and the
 full pass has no actionable findings; disclose raw findings and advice separately.
 Otherwise say `partial coverage` or `degraded`.
+On every terminal decision, run `python3 lib/pi_findings.py <ledger path>`
+(or call `pi_findings.write_findings`). It writes `<ledger-stem>.findings.json`
+beside the ledger and prints the per-finding table (ID, status, file, summary).
+Statuses are `claimed` or `open` only: Pi records no fix evidence, so never
+report a finding as `fixed`. Report `skipped_rows` when it is not zero.
 Never expose credentials or raw worker event streams.

@@ -265,7 +265,7 @@ sequenceDiagram
 - [x] Phase 1: Per-finding ledger and ledger schema version for review-gauntlet
 - [x] Phase 2: Versioned conduct state
 - [x] Phase 3: Conduct reviewer findings per phase
-- [ ] Phase 4: Pi per-finding table
+- [x] Phase 4: Pi per-finding table
 - [ ] Phase 5: Schema page and docs
 
 ## Findings
@@ -286,6 +286,14 @@ sequenceDiagram
   - Minor: Claude SKILL.md:488 still says `reviewer_findings` is "reserved ... absent until written" (Codex updated).
   - Minor: Claude Step 8 item 5 keeps "immutable once written" while both `_record_completed_phase` replace a same-label entry wholesale; Codex dropped the sentence. Align wording.
   - Minor: no test goes from a raw reviewer report through `parse_report` plus the phase identity check to storage (Claude never calls `parse_report` in tests).
+- Phase 4 advisory reviewer (unresolved):
+  - Important: Pi review-gauntlet SKILL.md:114-116 persists `claimed` whenever `validate_fixer_result` returns a result, but a claim alone is not evidence (lines 82-87): a rejected, unapplied or validation-failed patch still prints `claimed` if the run ends before a later round. Pass only claims whose patches applied and validated.
+  - Minor: Phase 5's drift test has no Pi code-side source for the top-level fields (`schema_version`, `tracking`, `skipped_rows`, `findings`) or the `claimed`/`open` subset; only `FINDING_FIELDS` exists. Add constants or a `--schema` mode to `pi_findings.py` (outside Phase 5's declared Impl files; note the deviation).
+  - Minor: `skipped_rows` (Pi) vs `skipped_rounds` (gauntlet); Pi `tracking` is hard-coded true even for 0.16.1 ledgers that never recorded claims.
+  - Minor: key port diverges from jq 1.8 on lone surrogates (shell emits no key); the code comment is wrong for jq 1.8.2; no fixture. Test fixture named NBSP holds U+0085; NBSP/U+2003/U+3000/U+180E not compared.
+  - Minor: Pi `_summary_key` (Unicode `.lower()`/`split()`) and the ported key (ASCII lowercase, jq space set) can disagree, leaving an orphan `claimed` record with null `round_found`.
+  - Minor: `write_findings` raises when no ledger exists (zero_runnable_gates preflight stop), but the Report contract says to run it on every terminal decision; it parses the ledger and then re-reads via `PiLedger.read()`.
+  - Minor: Pi conduct SKILL.md:31 says reviewer findings come from the Pi review-gauntlet ledger; conduct reviewer findings are never written there.
 - Phase 1 fix-loop: Codex SKILL.md dropped a pinned "Never collapse a permanent gap..." sentence (restored); `just lint-scripts` needed repo shfmt on both lib copies (applied to the Claude copy, copied byte-identically to Codex).
 
 ## Promoted Decisions
