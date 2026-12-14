@@ -10,7 +10,7 @@ The rule for each list: **it is the exact set of keys the writer emits in the de
 
 - Ledger root and round lists are what a ledger built by `convergence-ledger.sh --init` plus one keyed append (one call with `--present-keys` and `--claimed-keys`) contains. `fixed_keys`, `pending_claims`, `present_keys` and `claimed_keys` appear only once key-tracking is active, which that first keyed append activates.
 - Keys emitted only under another condition are named in prose and kept out of the lists (the root `review_scope`, written only when `--init` gets `--review-base`).
-- Conduct lists are the module-level exports of each `conductor.py` (`STATE_FIELDS`, `PERSISTED_STATUSES`, `RESULT_ONLY_STATUSES`), sorted. A nested key is written `parent[].key`.
+- Conduct lists are the module-level exports of each `conductor.py` (`STATE_FIELDS`, `PERSISTED_STATUSES`, `RESULT_ONLY_STATUSES`), sorted. A nested key is written `parent[].key`. The one exception is `conduct-phase-entry-fields`, which no code exports: it is the sorted set of keys each conductor writes into a `completed_phases[]` entry.
 - Findings and Pi lists are the constants or the `--schema` output of the code that writes the file.
 
 An absent field means "unknown", not a default. A reader must not treat a missing optional key as a value.
@@ -140,7 +140,7 @@ open
 | --- | --- |
 | `regressed` | Key is in `fixed_keys` and present in the last round. |
 | `fixed` | Key is in `fixed_keys`, confirmed absent on a later full pass. |
-| `deferred` | Key is in any completed round's `quarantine.jsonl` or in `open-guardrail8.jsonl`. The quarantine queue is cumulative and each round's file lists only that round's quarantined findings, so the reader takes their union. |
+| `deferred` | Key is in any completed round's `quarantine.jsonl`, or in an `open-guardrail8.jsonl` row whose integer `round` is a completed round (1 to the ledger's round count). The quarantine queue is cumulative and each round's file lists only that round's quarantined findings, so the reader takes their union. A round directory or Guardrail 8 row from a round the ledger never appended (an interrupted run) defers nothing. |
 | `claimed` | Key is in `pending_claims`: claimed, not yet confirmed. |
 | `open` | Everything else, including a claimed finding that reappeared. |
 
@@ -158,13 +158,13 @@ Version history:
 | 2 | The CI-parity gate fields: `ci_parity_request`, `ci_parity_request_written_at`, `ci_parity_result`, `ci_parity_dispatched`, `ci_parity_missing_resume_count`. |
 | 3 | `last_updated`, `session_id`, `completed_phases[].reviewer_findings`. All optional, none defaulted on load. |
 
-Both runtimes stamp the current version (3) on every save. Loading differs by runtime. The Claude loader saves during a non-resume load, and so stamps 3, whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). On `--resume` the Claude conductor writes nothing until it has confirmed that the stored `plan_path` matches, so a file that belongs to another plan stays as it was. When the plan matches but the completed phases no longer match it, the conductor saves the file once as `blocked` with its `blocker`, which stamps 3 and also writes any v1 backfill and `resume_base_sha`. The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
+Both runtimes stamp the current version (3) on every save. Loading differs by runtime. The Claude loader saves during a non-resume load, and so stamps 3, whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). On `--resume` the Claude conductor writes nothing until it has confirmed that the stored `plan_path` matches, so a file that belongs to another plan stays as it was. When the plan matches but the completed phases no longer match it, the conductor saves the file once as `blocked` with its `blocker`, which stamps 3 and also writes any v1 backfill and `resume_base_sha`. Before loading, the Claude conductor copies a matching pre-partition legacy file (`state-<stem>-<digest>.json` or `state-<stem>.json`) to its own path as a save, so the copy carries version 3 and a fresh `last_updated`; the legacy file is never changed. If that legacy file is over the 1 MiB read cap, or too large to save, the conductor returns `blocked` (`legacy conduct state cannot be migrated`) instead of starting over, because the file may record completed phases. The Codex conductor takes only `base_sha` from a legacy file and starts its phase progress over by design. The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
 
 The new v3 fields:
 
 - `last_updated`: UTC `YYYY-MM-DDTHH:MM:SSZ`, refreshed on every save.
 - `session_id`: best-effort and optional. The Claude conductor copies the `CLAUDE_CODE_SESSION_ID` environment variable on a save when it is set and non-empty, and does not touch the field otherwise. It never removes the field, so it is the last session that saved with the variable set and may be stale. The variable name was observed in a Claude Code process; it is not a documented contract. The Codex conductor never writes the field.
-- `completed_phases[].reviewer_findings`: the mid-phase reviewer's validated findings (`category`, `severity`, `finding`, `suggestion`, unkeyed). Absent means no data was recorded (an old file, or no reviewer ran). `[]` means a reviewer ran and found nothing. `null` is stored for a phase whose `commit_sha` is null. Entries are keyed by document position (`index`) and phase `label`: a resumed run replaces the entry for the same phase rather than appending, and two phases that share a label or a sha keep separate entries. Each row is validated before it is stored: a list with a row that is not an object with string `category`, `severity` and `finding` and a `suggestion` that is a string, null or absent is treated as no validated review, and the key stays absent. So is a list whose JSON encoding exceeds 64 KiB. A save that would make the file larger than the loader's 1 MiB read cap drops `reviewer_findings` from every phase; if the file is still too large the save fails and the previous file stays. The findings are raised against the phase; they carry no fixed or open status.
+- `completed_phases[].reviewer_findings`: the mid-phase reviewer's validated findings (`category`, `severity`, `finding`, `suggestion`, unkeyed). Absent means no data was recorded (an old file, or no reviewer ran). `[]` means a reviewer ran and found nothing. `null` is stored for a phase whose `commit_sha` is null. Entries are keyed by document position (`index`) and phase `label`: a resumed run replaces the entry for the same phase rather than appending, and two phases that share a label or a sha keep separate entries. Each row is validated before it is stored: a list with a row that is not an object with string `category`, `severity` and `finding` and a `suggestion` that is a string, null or absent is treated as no validated review, and the key stays absent. So is a list that nests more than 32 levels deep or whose JSON encoding exceeds 64 KiB, and so is a report the JSON parser rejects, such as one with an over-long integer or nesting past the parser's recursion limit; the phase still completes. A save that would make the file larger than the loader's 1 MiB read cap drops `reviewer_findings` from every phase; if the file is still too large the save fails and the previous file stays. The findings are raised against the phase; they carry no fixed or open status.
 
 The two runtimes export different `STATE_FIELDS`. Each list below is that runtime's export, unmodified.
 
@@ -230,7 +230,21 @@ state_author
 status
 ```
 
-Each `completed_phases[]` entry carries `index`, `label`, `title`, `commit_sha`, `tests` and `iterations`, plus `rogue_commit_sha` for a rogue-commit phase. `commit_sha` is null for a rogue-commit phase, and no-op phases can share one sha. `tests` is `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed. In both runtimes `phase_index` is the number of `completed_phases` entries after every save that records a phase.
+Each `completed_phases[]` entry carries `index`, `label`, `title`, `commit_sha`, `tests` and `iterations`, plus `rogue_commit_sha` for a rogue-commit phase, `no_op: true` for a phase that staged nothing and so made no commit, and `reviewer_findings` as described above. Neither runtime exports these entry fields, so this list is the contract, and the test checks every phase-entry write in both conductors against it in both directions:
+
+```list conduct-phase-entry-fields
+commit_sha
+index
+iterations
+label
+no_op
+reviewer_findings
+rogue_commit_sha
+tests
+title
+```
+
+`commit_sha` is null for a rogue-commit phase. A no-op phase records the unchanged `HEAD` as its `commit_sha`, so no-op phases can share one sha. `tests` is `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed. In both runtimes `phase_index` is the number of `completed_phases` entries after every save that records a phase.
 
 Statuses a state file can carry on disk (`PERSISTED_STATUSES`, identical in both runtimes):
 

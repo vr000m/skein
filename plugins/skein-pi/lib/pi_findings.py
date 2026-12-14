@@ -157,9 +157,14 @@ def write_findings(ledger_path: Path) -> Path:
     target = value.get("target") if isinstance(value, dict) else None
     if not isinstance(target, str):
         raise TypeError("invalid Pi gauntlet ledger")
-    PiLedger(ledger_path, target).read()
+    try:
+        validated = PiLedger(ledger_path, target).read()
+    except (FileNotFoundError, json.JSONDecodeError):
+        validated = None
+    if validated is None:
+        raise ValueError("Pi gauntlet ledger not found or invalid")
     out = ledger_path.with_name(ledger_path.stem + ".findings.json")
-    _write(out, derive_findings(value))
+    _write(out, derive_findings(validated))
     return out
 
 

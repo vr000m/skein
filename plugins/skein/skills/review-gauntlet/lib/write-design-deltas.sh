@@ -86,30 +86,21 @@ JQ="$(command -v jq || true)"
 [[ -d "$REPO_ROOT" ]] || die_env "repo root is not a directory: $REPO_ROOT"
 REPO_ROOT="$(cd "$REPO_ROOT" 2>/dev/null && pwd -P)" || die_env "cannot resolve repo root"
 
-# Return success only when PATH has the expected type (file by default,
-# directory for the state container), is not a symlink, and is outside the
-# reviewed checkout or Git proves it untracked (state-path-guard.sh's
-# gauntlet_path_is_untracked, which fails closed on any Git error).
+# Return success only when state-path-guard.sh's gauntlet_state_path_writable
+# accepts PATH as the expected type (file by default, directory for the state
+# container) against the reviewed checkout; only the refusal wording is ours.
 write_path_is_untracked() {
 	local path="$1" expected_type="${2:-file}" rc=0
-	gauntlet_assert_no_symlink "$path" write-design-deltas || return 1
-	if [[ -e "$path" || -L "$path" ]]; then
-		case "$expected_type" in
-		file) [[ -f "$path" && ! -L "$path" ]] || {
-			echo "warning: refusing non-regular design-delta write path: $path" >&2
-			return 1
-		} ;;
-		directory) [[ -d "$path" && ! -L "$path" ]] || {
-			echo "warning: refusing non-directory design-delta state path: $path" >&2
-			return 1
-		} ;;
-		*) return 1 ;;
-		esac
-	fi
-	gauntlet_path_is_untracked "$path" "$REPO_ROOT" || rc=$?
+	gauntlet_state_path_writable "$path" write-design-deltas "$expected_type" "$REPO_ROOT" || rc=$?
 	case "$rc" in
-	0 | 3) return 0 ;;
-	1) echo "warning: refusing to write tracked design-delta path: ${path#"$REPO_ROOT"/}" >&2 ;;
+	0) return 0 ;;
+	1) ;;
+	2) if [[ "$expected_type" == directory ]]; then
+		echo "warning: refusing non-directory design-delta state path: $path" >&2
+	else
+		echo "warning: refusing non-regular design-delta write path: $path" >&2
+	fi ;;
+	3) echo "warning: refusing to write tracked design-delta path: ${path#"$REPO_ROOT"/}" >&2 ;;
 	*) echo "warning: cannot classify design-delta write path: ${path#"$REPO_ROOT"/}" >&2 ;;
 	esac
 	return 1

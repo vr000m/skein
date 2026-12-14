@@ -75,8 +75,15 @@ guard_regular() {
 	fi
 }
 
-guard_untracked() {
-	gauntlet_path_is_untracked "$1" || fail "refusing to write tracked or indeterminate path $1"
+guard_writable() {
+	local rc=0
+	gauntlet_state_path_writable "$1" findings-ledger file || rc=$?
+	case "$rc" in
+	0) ;;
+	1) exit 1 ;;
+	2) fail "expected a regular file at $1" ;;
+	*) fail "refusing to write tracked or indeterminate path $1" ;;
+	esac
 }
 
 read_object() {
@@ -221,7 +228,12 @@ derive_findings() {
 		| (($ledger.fixed_keys // []) | index_keys) as $fixed
 		| (($ledger.pending_claims // []) | index_keys) as $pending
 		| (($rounds[-1].present_keys // []) | index_keys) as $last
-		| ([$files[].quarantine[]?, (.[-1] // [])[] | .key] | index_keys) as $deferred
+		# A Guardrail 8 row counts only once the ledger lists its round: the
+		# conductor writes it before the ledger append of its round, which an
+		# interrupted run never reaches.
+		| ([$files[].quarantine[]?, ((.[-1] // [])[]
+			| select(.round | type == "number" and floor == . and . >= 1 and . <= ($rounds | length)))
+			| .key] | index_keys) as $deferred
 		| first_seen($rounds; .present_keys // []) as $seen
 		| first_seen($files; [.rows[]?.key]) as $display_seen
 		| (reduce ($rounds | to_entries[]) as {$key, $value} ({};
@@ -349,11 +361,9 @@ if [[ "$mode" == table ]]; then
 	exit 0
 fi
 
-guard_regular "$output_path"
-guard_untracked "$output_path"
+guard_writable "$output_path"
 tmp="$(mktemp "${ledger_path%/*}/.findings.XXXXXX")" || fail "cannot create findings temp file"
 trap 'rm -f -- "$tmp"' EXIT
 derive_findings >"$tmp" || fail "cannot derive findings for $ledger_path"
-guard_regular "$output_path"
-guard_untracked "$output_path"
+guard_writable "$output_path"
 mv -f -- "$tmp" "$output_path" || fail "cannot replace $output_path"

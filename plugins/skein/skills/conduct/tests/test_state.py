@@ -8,6 +8,7 @@ contention, and stale-break behaviour on ``lock.StateLock``.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -331,6 +332,24 @@ def _reviewer_report(**overrides) -> str:
     return f"review\n```json\n{json.dumps(payload)}\n```"
 
 
+def _raw_reviewer_report(row_extra: str = "", top_extra: str = "") -> str:
+    """Report text spliced by hand, for values ``json.dumps`` cannot emit."""
+    row = '{"category": "Bug", "severity": "Important", "finding": "x"' + row_extra
+    return (
+        "review\n```json\n"
+        '{"role": "reviewer", "phase_position": 1, "phase_label": "2", '
+        f'"findings": [{row}}}]{top_extra}}}\n```'
+    )
+
+
+def _nested(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+_DEPTH = conductor._MAX_REVIEWER_FINDINGS_DEPTH
+_AT_DEPTH_LIMIT = [_VALID[0] | {"x": json.loads(_nested(_DEPTH - 2))}]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -341,6 +360,17 @@ def _reviewer_report(**overrides) -> str:
         (_reviewer_report(findings=[None, 7, {"category": "Logic"}]), None),
         (_reviewer_report(role="implementer"), None),
         ("no json block", None),
+        ("```json\n[1, 2]\n```", None),
+        ('```json\n{"role": \n```', None),
+        (_raw_reviewer_report(row_extra=', "x": ' + "9" * 5000), None),
+        (_raw_reviewer_report(top_extra=', "x": ' + "9" * 5000), None),
+        (_raw_reviewer_report(row_extra=', "x": ' + _nested(100_000)), None),
+        (_raw_reviewer_report(row_extra=', "x": ' + _nested(1_000)), None),
+        (_raw_reviewer_report(row_extra=', "x": ' + _nested(_DEPTH - 1)), None),
+        (
+            _raw_reviewer_report(row_extra=', "x": ' + _nested(_DEPTH - 2)),
+            _AT_DEPTH_LIMIT,
+        ),
     ],
     ids=[
         "valid",
@@ -350,6 +380,14 @@ def _reviewer_report(**overrides) -> str:
         "malformed-rows",
         "wrong-role",
         "unparseable",
+        "not-an-object",
+        "truncated-json",
+        "row-int-too-long",
+        "top-int-too-long",
+        "nesting-past-parser-limit",
+        "nesting-past-encoder-limit",
+        "nesting-one-past-depth-cap",
+        "nesting-at-depth-cap",
     ],
 )
 def test_reviewer_report_to_stored_entry(text, expected):
@@ -364,6 +402,9 @@ def test_reviewer_report_to_stored_entry(text, expected):
         assert "reviewer_findings" not in recorded
     else:
         assert recorded["reviewer_findings"] == expected
+    # Whatever the report held, the phase entry must still save and reload.
+    assert json.loads(conductor._state_text_within_read_cap(state)) == state
+    conductor.render_reviewer_findings_table(state)
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["no-op", "commit"])
@@ -467,17 +508,115 @@ def test_saved_state_always_loads(tmp_path, monkeypatch, phases, pad_to, outcome
     assert has_findings == [outcome == "kept"] * phases
 
 
-def test_legacy_bootstrap_skips_file_that_reindents_past_cap(tmp_path, monkeypatch):
+def _legacy_payload(plan: Path, kind: str) -> dict:
+    payload = {
+        "plan_path": str(plan),
+        "plan_content_hash": "a" * 40,
+        "base_sha": "b" * 40,
+        "phase_index": 1,
+        "completed_phases": [
+            {"index": 0, "label": "1", "title": "Phase 1", "commit_sha": _SHA}
+        ],
+        "last_summary": "",
+        "iteration_count": 0,
+        "status": "awaiting_user",
+        "blocker": None,
+    }
+    if kind == "v2-all-keys":
+        payload |= {
+            "schema_version": 2,
+            "stall_signatures": [],
+            "stall_count": 0,
+            "plan_id": conductor._compute_cross_runtime_plan_id(plan),
+        }
+    elif kind == "other-plan":
+        payload["plan_path"] = str(plan.with_name("other.md"))
+    elif kind == "other-author":
+        payload["state_author"] = "codex"
+    elif kind in ("reindents-past-cap", "past-cap"):
+        # Many short items: compact JSON fits the cap, indented JSON does not.
+        payload["stall_signatures"] = ["s"] * 2000
+        target = _CAP - 500 if kind == "reindents-past-cap" else _CAP + 1
+        payload["last_summary"] = "z" * (target - len(json.dumps(payload)))
+    return payload
+
+
+# Legacy file kind -> loader outcome. "migrated": completed phases carried
+# over; "fresh": no eligible legacy, new run; "blocked": eligible legacy that
+# cannot be carried over hands back instead of restarting completed phases;
+# "kept": an existing runtime file wins and the legacy file is ignored.
+_LEGACY_CELLS = {
+    "absent": "fresh",
+    "compact-under-cap": "migrated",
+    "v2-all-keys": "migrated",
+    "reindents-past-cap": "blocked",
+    "past-cap": "blocked",
+    "other-plan": "fresh",
+    "other-author": "fresh",
+    "corrupt": "fresh",
+    "runtime-file-exists": "kept",
+}
+
+
+@pytest.mark.parametrize("location", ["pre-partition", "pre-digest"])
+@pytest.mark.parametrize(("kind", "outcome"), list(_LEGACY_CELLS.items()))
+def test_legacy_state_never_restarts_completed_phases(
+    repo, monkeypatch, location, kind, outcome
+):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    plan = _scratch_plan(repo, _plan_with_phases(2))
     opts = conductor.ConductOptions(
-        plan_path=tmp_path / "plan.md",
-        repo_root=tmp_path,
+        plan_path=plan,
+        repo_root=repo,
         spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
     )
-    big = {"plan_path": str(opts.plan_path), "last_summary": "z" * (_CAP - 100)}
-    big["stall_signatures"] = ["s"] * 40  # compact under cap, indented over it
-    monkeypatch.setattr(conductor, "_bootstrap_from_legacy_state", lambda _: big)
-    conductor._migrate_legacy_state_file(opts)
-    assert not conductor._state_path(opts).exists()
+    legacy = (
+        conductor._pre_partition_state_path(opts)
+        if location == "pre-partition"
+        else conductor._legacy_state_path(opts)
+    )
+    legacy.parent.mkdir(exist_ok=True)
+    if kind == "corrupt":
+        legacy.write_text("{not json")
+    elif kind != "absent":
+        legacy.write_text(json.dumps(_legacy_payload(plan, kind)))
+    if kind == "past-cap":
+        assert legacy.stat().st_size > _CAP
+    if kind == "reindents-past-cap":
+        assert legacy.stat().st_size <= _CAP
+    sp = conductor._state_path(opts)
+    if kind == "runtime-file-exists":
+        legacy.write_text(json.dumps(_legacy_payload(plan, "compact-under-cap")))
+        conductor._persist_state(opts, {"plan_path": str(plan), "status": "running"})
+    legacy_bytes = legacy.read_bytes() if legacy.exists() else None
+    runtime_before = sp.read_bytes() if sp.exists() else None
+
+    if outcome == "blocked":
+        with pytest.raises(conductor.LegacyStateMigrationError, match=legacy.name):
+            conductor._load_or_init_state(opts)
+        assert not sp.exists()
+        result = conductor.conduct(dataclasses.replace(opts, resume=True))
+        assert result.status == "blocked"
+        assert result.summary == "legacy conduct state cannot be migrated"
+        assert str(legacy) in result.diagnostic
+        assert not sp.exists()
+    else:
+        state = conductor._load_or_init_state(opts)
+        on_disk = json.loads(sp.read_text())
+        assert on_disk["schema_version"] == conductor._STATE_SCHEMA_VERSION
+        assert on_disk["state_author"] == "claude"
+        if outcome == "kept":
+            assert runtime_before is not None
+            assert "completed_phases" not in state
+            assert "completed_phases" not in on_disk
+        elif outcome == "migrated":
+            assert "last_updated" in on_disk
+            assert [e["label"] for e in on_disk["completed_phases"]] == ["1"]
+            assert state["completed_phases"] == on_disk["completed_phases"]
+        else:
+            assert state["completed_phases"] == []
+    if legacy_bytes is not None:
+        assert legacy.read_bytes() == legacy_bytes
 
 
 def test_repeated_phase_label_completes_every_phase(repo):

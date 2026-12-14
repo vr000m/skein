@@ -2491,23 +2491,32 @@ printf 'f\n' >"$UT_REPO/sub/file"
 printf 'g\n' >"$UT_REPO/sub/gone.json"
 printf 't\n' >"$UT_REPO/trackeddir/x.jsonl"
 printf 'u\n' >"$UT_REPO/cleandir/x.jsonl"
+printf 'i\n' >"$UT_REPO/sub/ita.json"
 git -C "$UT_REPO" add -f -- T.txt sub/tracked.json sub/gone.json trackeddir/x.jsonl
+git -C "$UT_REPO" add -N -- sub/ita.json
+git -C "$UT_REPO" update-index --add --cacheinfo "160000,$(printf '%040d' 1),gitlink"
+mkdir -p "$UT_REPO/gitlink" "$UT_REPO/nested"
+git init -q "$UT_REPO/nested"
+printf 't\n' >"$UT_REPO/nested/inner.json"
+git -C "$UT_REPO/nested" add -- inner.json
 rm -f "$UT_REPO/sub/gone.json"
 ln -s "$(command -v env)" "$UT_ROOT/nogit/env"
+# A case-insensitive volume (the macOS default) resolves a wrong-case
+# spelling to the checkout itself; a case-sensitive one names nothing there.
+if [[ -d "$UT_ROOT/REAL/REPO" ]]; then UT_CI=1; else UT_CI=0; fi
+ut_ci() { if [[ "$UT_CI" == 1 ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 
-# ut_verdict LIB CWD PATH [ROOT] [ENV-ASSIGNMENT] — exit status of the predicate.
+# ut_verdict SHELL LIB CWD PATH [ROOT] [ENV-ASSIGNMENT] — exit status of the
+# predicate sourced into SHELL (bash or zsh).
 ut_verdict() {
-	local lib="$1" cwd="$2" path="$3" root="${4:-}" assign="${5:-}" rc=0
+	local shell="$1" lib="$2" cwd="$3" target="$4" root="${5:-}" assign="${6:-}" rc=0
+	# shellcheck disable=SC2016  # expanded by the inner shell
 	(
-		# shellcheck source=plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
-		. "$lib/state-path-guard.sh"
 		cd "$cwd" || exit 9
 		[[ -z "$assign" ]] || export "${assign?}"
-		if [[ -n "$root" ]]; then
-			gauntlet_path_is_untracked "$path" "$root"
-		else
-			gauntlet_path_is_untracked "$path"
-		fi
+		"$shell" -c '. "$1/state-path-guard.sh"
+			if [[ -n "$3" ]]; then gauntlet_path_is_untracked "$2" "$3"; else gauntlet_path_is_untracked "$2"; fi' \
+			ut "$lib" "$target" "$root"
 	) || rc=$?
 	printf '%s' "$rc"
 }
@@ -2548,20 +2557,61 @@ UT_CELLS=(
 	"hostile GIT_DIR|/|$UT_REPO/sub/tracked.json||GIT_DIR=/nonexistent|1"
 	"hostile GIT_WORK_TREE|/|$UT_REPO/sub/tracked.json||GIT_WORK_TREE=$UT_ROOT|1"
 	"git absent from PATH|/|$UT_REPO/sub/untracked.json||PATH=$UT_ROOT/nogit|2"
+	"intent-to-add file|/|$UT_REPO/sub/ita.json|||1"
+	"case-variant intent-to-add file|/|$UT_REPO/SUB/ITA.json|||1"
+	"tracked gitlink|/|$UT_REPO/gitlink|||1"
+	"path below a tracked gitlink|/|$UT_REPO/gitlink/x.json|||0"
+	"inside the .git directory|/|$UT_REPO/.git/x.json|||2"
+	"inside the .git directory, root named|/|$UT_REPO/.git/x.json|$UT_REPO||2"
+	"nested checkout tracked file|/|$UT_REPO/nested/inner.json|||1"
+	"nested checkout untracked file, outer root named|/|$UT_REPO/nested/other.json|$UT_REPO||0"
+	"wrong-case checkout spelling, tracked file|/|$UT_ROOT/real/REPO/sub/tracked.json|||$(ut_ci 1 2)"
+	"wrong-case checkout spelling, untracked file|/|$UT_ROOT/real/REPO/sub/untracked.json|||$(ut_ci 0 2)"
+	"wrong-case path, correct-case root named|/|$UT_ROOT/real/REPO/sub/untracked.json|$UT_REPO||$(ut_ci 0 3)"
+	"correct-case path, wrong-case root named|/|$UT_REPO/sub/untracked.json|$UT_ROOT/real/REPO||$(ut_ci 0 2)"
+	"wrong-case cwd, relative tracked file|$(ut_ci "$UT_ROOT/REAL/REPO" "$UT_REPO")|sub/tracked.json|||1"
+	"wrong-case cwd, relative absent file under absent dirs|$(ut_ci "$UT_ROOT/REAL/REPO" "$UT_REPO")|new1/x.json|||0"
 )
+# Every Git pathspec mode a caller can export must leave the verdict alone,
+# on every path kind the table covers (round 3: GIT_LITERAL_PATHSPECS made
+# the `:(icase,literal)` prefix filename text, so tracked paths read as
+# untracked). The same holds for a config override that would redirect Git.
+for ut_assign in GIT_LITERAL_PATHSPECS=1 GIT_GLOB_PATHSPECS=1 GIT_NOGLOB_PATHSPECS=1 GIT_ICASE_PATHSPECS=1 \
+	GIT_CONFIG_PARAMETERS="'core.worktree'='$UT_ROOT'" GIT_CEILING_DIRECTORIES="$UT_REPO"; do
+	for ut_cell in \
+		"tracked file|/|$UT_REPO/sub/tracked.json||1" \
+		"case-variant tracked file|/|$UT_REPO/sub/TRACKED.json||1" \
+		"directory holding a tracked file|/|$UT_REPO/trackeddir||1" \
+		"tracked file deleted from the worktree|/|$UT_REPO/sub/gone.json||1" \
+		"intent-to-add file|/|$UT_REPO/sub/ita.json||1" \
+		"tracked gitlink|/|$UT_REPO/gitlink||1" \
+		"tracked file, root named|/|$UT_REPO/sub/tracked.json|$UT_REPO|1" \
+		"directory holding a tracked file, root named|/|$UT_REPO/trackeddir/|$UT_REPO|1" \
+		"untracked file|/|$UT_REPO/sub/untracked.json||0"; do
+		IFS='|' read -r ut_name ut_cwd ut_path ut_root ut_want <<<"$ut_cell"
+		UT_CELLS+=("$ut_name under $ut_assign|$ut_cwd|$ut_path|$ut_root|$ut_assign|$ut_want")
+	done
+done
+# The SKILL.md fences and the lib scripts may run under the operator's zsh as
+# well as bash, so the whole table runs under each shell present. CI hosts
+# without zsh still run bash.
+UT_SHELLS=("$BASH")
+if command -v zsh >/dev/null 2>&1; then UT_SHELLS+=("$(command -v zsh)"); else echo "note: zsh not found; the predicate table runs under bash only" >&2; fi
 for ut_lib in "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib" "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib"; do
 	ut_label="claude"
 	[[ "$ut_lib" == */skein-codex/* ]] && ut_label="codex"
-	ut_bad=0
-	for ut_cell in "${UT_CELLS[@]}"; do
-		IFS='|' read -r ut_name ut_cwd ut_path ut_root ut_env ut_want <<<"$ut_cell"
-		ut_got="$(ut_verdict "$ut_lib" "$ut_cwd" "$ut_path" "$ut_root" "$ut_env")"
-		if [[ "$ut_got" != "$ut_want" ]]; then
-			ut_bad=$((ut_bad + 1))
-			echo "  $ut_label untracked predicate: $ut_name expected $ut_want got $ut_got" >&2
-		fi
+	for ut_shell in "${UT_SHELLS[@]}"; do
+		ut_bad=0
+		for ut_cell in "${UT_CELLS[@]}"; do
+			IFS='|' read -r ut_name ut_cwd ut_path ut_root ut_env ut_want <<<"$ut_cell"
+			ut_got="$(ut_verdict "$ut_shell" "$ut_lib" "$ut_cwd" "$ut_path" "$ut_root" "$ut_env")"
+			if [[ "$ut_got" != "$ut_want" ]]; then
+				ut_bad=$((ut_bad + 1))
+				echo "  $ut_label $ut_shell untracked predicate: $ut_name expected $ut_want got $ut_got" >&2
+			fi
+		done
+		assert_eq "$ut_bad" "0" "R2-UT-$ut_label: under ${ut_shell##*/}, gauntlet_path_is_untracked gives every path kind, spelling, root mode and Git environment its physical verdict (${#UT_CELLS[@]} cells)"
 	done
-	assert_eq "$ut_bad" "0" "R2-UT-$ut_label: gauntlet_path_is_untracked gives every path kind, spelling and root mode its physical verdict (${#UT_CELLS[@]} cells)"
 done
 
 # One copy: no lib script and no Claude SKILL.md fence carries its own query.
@@ -2572,6 +2622,74 @@ ut_copies="$(grep -l 'ls-files -- ":(icase,literal)' \
 	"$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md" 2>/dev/null | sed "s#^$ROOT_DIR/##" | sort | tr '\n' ' ')"
 assert_eq "$ut_copies" "plugins/skein-codex/skills/review-gauntlet/lib/state-path-guard.sh plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh " \
 	"R2-UT-one-copy: the scrubbed-Git trackedness query lives only in state-path-guard.sh"
+
+# --- gauntlet_state_path_writable: one safe-to-write predicate (round 3) ----
+# Invariant: a gauntlet state write is allowed iff gauntlet_assert_no_symlink
+# passes, an existing path has the expected type, and the path is untracked
+# (or outside a named root). The table crosses guard verdict x type x
+# trackedness x root mode, under bash and zsh, for both mirrors.
+UT_W="$UT_ROOT/w"
+mkdir -p "$UT_W"
+git init -q "$UT_W"
+mkdir -p "$UT_W/.gauntlet/run" "$UT_W/.gauntlet/trackeddir" "$UT_W/real"
+printf 't\n' >"$UT_W/.gauntlet/tracked.json"
+printf 'u\n' >"$UT_W/.gauntlet/untracked.json"
+printf 't\n' >"$UT_W/.gauntlet/trackeddir/x.json"
+git -C "$UT_W" add -f -- .gauntlet/tracked.json .gauntlet/trackeddir/x.json
+ln -s "$UT_W/.gauntlet/untracked.json" "$UT_W/.gauntlet/leaf-link.json"
+ln -s "$UT_W/real" "$UT_W/.gauntlet/dir-link"
+# name|path|kind|root|expected (0 writable, 1 guard refusal, 2 type, 3 tracked, 4 indeterminate)
+UT_W_CELLS=(
+	"absent file|$UT_W/.gauntlet/new.json|file||0"
+	"untracked regular file|$UT_W/.gauntlet/untracked.json|file||0"
+	"tracked file|$UT_W/.gauntlet/tracked.json|file||3"
+	"case-variant tracked file|$UT_W/.gauntlet/TRACKED.json|file||3"
+	"directory where a file is expected|$UT_W/.gauntlet/run|file||2"
+	"untracked directory|$UT_W/.gauntlet/run|directory||0"
+	"absent directory|$UT_W/.gauntlet/newdir|directory||0"
+	"file where a directory is expected|$UT_W/.gauntlet/untracked.json|directory||2"
+	"directory holding a tracked file|$UT_W/.gauntlet/trackeddir|directory||3"
+	"unknown type word|$UT_W/.gauntlet/new.json|fifo||2"
+	"symlinked leaf|$UT_W/.gauntlet/leaf-link.json|file||1"
+	"symlinked parent|$UT_W/.gauntlet/dir-link/x.json|file||1"
+	"dot-dot component|$UT_W/.gauntlet/run/../new.json|file||1"
+	"outside any checkout|$UT_ROOT/outside/w.json|file||4"
+	"untracked file, root named|$UT_W/.gauntlet/untracked.json|file|$UT_W|0"
+	"tracked file, root named|$UT_W/.gauntlet/tracked.json|file|$UT_W|3"
+	"outside the named root|$UT_ROOT/outside/w.json|file|$UT_W|0"
+	"named root is not a top level|$UT_W/.gauntlet/new.json|file|$UT_W/.gauntlet|4"
+)
+for ut_lib in "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib" "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib"; do
+	ut_label="claude"
+	[[ "$ut_lib" == */skein-codex/* ]] && ut_label="codex"
+	for ut_shell in "${UT_SHELLS[@]}"; do
+		ut_bad=0
+		for ut_cell in "${UT_W_CELLS[@]}"; do
+			IFS='|' read -r ut_name ut_path ut_kind ut_root ut_want <<<"$ut_cell"
+			ut_got=0
+			# shellcheck disable=SC2016  # expanded by the inner shell
+			"$ut_shell" -c '. "$1/state-path-guard.sh"
+				gauntlet_state_path_writable "$2" probe "$3" "$4"' ut "$ut_lib" "$ut_path" "$ut_kind" "$ut_root" 2>/dev/null || ut_got=$?
+			if [[ "$ut_got" != "$ut_want" ]]; then
+				ut_bad=$((ut_bad + 1))
+				echo "  $ut_label $ut_shell writable predicate: $ut_name expected $ut_want got $ut_got" >&2
+			fi
+		done
+		assert_eq "$ut_bad" "0" "R3-W-$ut_label: under ${ut_shell##*/}, gauntlet_state_path_writable composes guard, type and trackedness (${#UT_W_CELLS[@]} cells)"
+	done
+done
+
+# One composition: outside state-path-guard.sh only convergence-ledger.sh
+# calls the trackedness query directly, to classify existing entries it is
+# about to delete; every write site goes through gauntlet_state_path_writable.
+ut_direct="$(grep -l 'gauntlet_path_is_untracked "' \
+	"$ROOT_DIR"/plugins/skein/skills/review-gauntlet/lib/*.sh \
+	"$ROOT_DIR"/plugins/skein-codex/skills/review-gauntlet/lib/*.sh \
+	"$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md" \
+	"$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md" 2>/dev/null |
+	grep -v '/state-path-guard\.sh$' | sed "s#^$ROOT_DIR/##" | sort | tr '\n' ' ')"
+assert_eq "$ut_direct" "plugins/skein-codex/skills/review-gauntlet/lib/convergence-ledger.sh plugins/skein/skills/review-gauntlet/lib/convergence-ledger.sh " \
+	"R3-W-one-composition: no write site assembles the safe-to-write predicate itself"
 
 # ut_cli_repo — a fresh physical checkout under UT_ROOT.
 ut_cli_repo() {

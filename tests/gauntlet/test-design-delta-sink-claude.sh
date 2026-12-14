@@ -118,7 +118,7 @@ run_sink() {
 		set +e
 		if [[ "${SINK_HOSTILE_GIT:-false}" == true ]]; then
 			GIT_INDEX_FILE=/nonexistent GIT_DIR=/nonexistent GIT_WORK_TREE="$WORKDIR" \
-				GIT_CEILING_DIRECTORIES="$repo" run_design_delta_sink
+				GIT_CEILING_DIRECTORIES="$repo" GIT_LITERAL_PATHSPECS=1 run_design_delta_sink
 		else
 			run_design_delta_sink
 		fi

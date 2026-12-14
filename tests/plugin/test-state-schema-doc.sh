@@ -177,7 +177,7 @@ cat >"$WORK/scan_writer.py" <<'PY'
 import ast
 import sys
 
-src, prefix = sys.argv[1], sys.argv[2]
+src, prefix, entry_list = sys.argv[1], sys.argv[2], sys.argv[3]
 
 
 def read(name):
@@ -187,14 +187,18 @@ def read(name):
 fields = read("STATE_FIELDS")
 persisted = read("PERSISTED_STATUSES")
 results = persisted | read("RESULT_ONLY_STATUSES")
-keys, statuses, returned = set(), set(), set()
+documented_entry = set(open(entry_list).read().split())
+keys, statuses, returned, entry_keys = set(), set(), set(), set()
+entry_literals = 0
 
 
 # Names a writer binds a whole state dict to (load, Codex normalisation and
 # migration, Claude legacy bootstrap), and the phase entry whose subscript
-# writes are nested completed_phases[] fields.
+# writes and dict literals are completed_phases[] fields. A dict literal
+# with a "commit_sha" key is a phase entry whatever name it is bound to.
 STATE_NAMES = {"state", "normalized", "migrated", "parsed"}
 ENTRY_NAMES = {"completed"}
+ENTRY_MARKER = "commit_sha"
 INIT_FUNCS = {"_init_state"}
 
 
@@ -215,6 +219,12 @@ def add_dict(node):
             statuses.add(v.value)
 
 
+def add_entry_dict(node):
+    global entry_literals
+    entry_literals += 1
+    entry_keys.update(k.value for k in node.keys if literal(k))
+
+
 tree = ast.parse(open(src).read())
 for fn in ast.walk(tree):
     if isinstance(fn, ast.FunctionDef) and fn.name in INIT_FUNCS:
@@ -222,6 +232,8 @@ for fn in ast.walk(tree):
             if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict):
                 add_dict(node.value)
 for node in ast.walk(tree):
+    if isinstance(node, ast.Dict) and ENTRY_MARKER in map(literal, node.keys):
+        add_entry_dict(node)
     if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         for t in targets:
@@ -235,7 +247,14 @@ for node in ast.walk(tree):
                 and t.value.id in ENTRY_NAMES
                 and literal(t.slice)
             ):
-                keys.add("completed_phases[]." + t.slice.value)
+                entry_keys.add(t.slice.value)
+            if (
+                isinstance(t, ast.Name)
+                and t.id in ENTRY_NAMES
+                and isinstance(node.value, ast.Dict)
+                and ENTRY_MARKER not in map(literal, node.value.keys)
+            ):
+                add_entry_dict(node.value)
             if is_state(t) and isinstance(node.value, ast.Dict):
                 add_dict(node.value)
     if isinstance(node, ast.Call):
@@ -253,18 +272,33 @@ for node in ast.walk(tree):
                 if kw.arg == "status" and literal(kw.value):
                     returned.add(kw.value.value)
 
+exported_entry = {
+    f.split("[].", 1)[1] for f in fields if f.startswith("completed_phases[].")
+}
 bad = sorted(
     [f"field {k}" for k in keys - fields]
     + [f"persisted status {s}" for s in statuses - persisted]
     + [f"result status {s}" for s in returned - results]
+    + [f"undocumented entry field {k}" for k in entry_keys - documented_entry]
+    + [f"documented entry field never written {k}" for k in documented_entry - entry_keys]
+    + [f"exported entry field not on the page {k}" for k in exported_entry - documented_entry]
 )
-if not keys or not statuses or not returned:
+if not keys or not statuses or not returned or not entry_literals:
     bad.append("scan found no writes; the AST patterns no longer match the writer")
 for line in bad:
     print(line, file=sys.stderr)
 sys.exit(1 if bad else 0)
 PY
-scan_writer() { python3 -I "$WORK/scan_writer.py" "$@"; }
+# Phase-entry fields have no code export; the page list is the contract and
+# the scan checks each writer against it in both directions.
+ENTRY_LIST="$WORK/page-entry.txt"
+if page_list "$PAGE" conduct-phase-entry-fields >"$ENTRY_LIST" && [[ -s "$ENTRY_LIST" ]] &&
+	[[ "$(sorted <"$ENTRY_LIST" | uniq -d | wc -l)" -eq 0 ]]; then
+	pass "conduct-phase-entry-fields is one non-empty list without duplicates"
+else
+	fail "conduct-phase-entry-fields is one non-empty list without duplicates"
+fi
+scan_writer() { python3 -I "$WORK/scan_writer.py" "$1" "$2" "${3:-$ENTRY_LIST}"; }
 for rt in claude codex; do
 	case "$rt" in
 	claude) src="$ROOT_DIR/plugins/skein/skills/conduct/conductor.py" ;;
@@ -341,7 +375,7 @@ else
 	pass "self-check: an extra list entry is reported as a mismatch"
 fi
 
-for drift in 'state["bogus_field"] = 1' 'state["status"] = "bogus_status"' 'ConductResult(status="bogus_result")' 'normalized.setdefault("bogus_field", 1)' 'completed["bogus_entry_field"] = 1'; do
+for drift in 'state["bogus_field"] = 1' 'state["status"] = "bogus_status"' 'ConductResult(status="bogus_result")' 'normalized.setdefault("bogus_field", 1)' 'completed["bogus_entry_field"] = 1' 'completed = {"index": 0, "bogus_entry_field": 1}' 'entry = {"commit_sha": None, "bogus_entry_field": 1}'; do
 	{
 		cat "$ROOT_DIR/plugins/skein/skills/conduct/conductor.py"
 		printf '\n\ndef _drift(state, normalized, completed):\n    %s\n' "$drift"
@@ -366,6 +400,41 @@ if [[ "$(grep -cF "$init_anchor" "$codex_conductor")" == 1 ]]; then
 else
 	fail "self-check: Codex _init_state anchor ($init_anchor) not found exactly once"
 fi
+
+# A key added to a real phase-entry literal in either writer must be reported.
+entry_anchor='"no_op": True,'
+for rt in claude codex; do
+	case "$rt" in
+	claude) src="$ROOT_DIR/plugins/skein/skills/conduct/conductor.py" ;;
+	codex) src="$codex_conductor" ;;
+	esac
+	if [[ "$(grep -cF "$entry_anchor" "$src")" == 1 ]]; then
+		sed "s/$entry_anchor/$entry_anchor \"undocumented_entry_field\": 1,/" "$src" >"$WORK/drift_entry_$rt.py"
+		if scan_writer "$WORK/drift_entry_$rt.py" "$WORK/$rt" 2>/dev/null; then
+			fail "self-check: a key added to the $rt no-op phase entry must be reported"
+		else
+			pass "self-check: a key added to the $rt no-op phase entry is reported"
+		fi
+	else
+		fail "self-check: $rt no-op entry anchor ($entry_anchor) not found exactly once"
+	fi
+done
+
+# A field the writers emit but the page list omits, or the reverse, must be
+# reported.
+grep -vx 'no_op' "$ENTRY_LIST" >"$WORK/entry-missing.txt" || true
+printf 'bogus_documented_field\n' | cat "$ENTRY_LIST" - >"$WORK/entry-extra.txt"
+for variant in missing extra; do
+	case "$variant" in
+	missing) what="a page entry list missing a written field" ;;
+	extra) what="a page entry list naming an unwritten field" ;;
+	esac
+	if scan_writer "$ROOT_DIR/plugins/skein/skills/conduct/conductor.py" "$WORK/claude" "$WORK/entry-$variant.txt" 2>/dev/null; then
+		fail "self-check: $what must be reported"
+	else
+		pass "self-check: $what is reported"
+	fi
+done
 
 awk '
 	$0 == "```list findings-statuses" { inb = 1 }

@@ -537,6 +537,10 @@ class UnsafeConductPathError(RuntimeError):
     pass
 
 
+class LegacyStateMigrationError(RuntimeError):
+    """A legacy state file this runtime would carry over cannot be migrated."""
+
+
 # Cap on legacy state-file size during migration. Bounds attacker-supplied
 # JSON: a planted multi-GB file in `.conduct/` would otherwise OOM the load.
 _MAX_LEGACY_STATE_BYTES = 1 * 1024 * 1024  # 1 MiB
@@ -608,8 +612,9 @@ def _safe_read_state_text(path: Path) -> str:
 
 def _safe_read_legacy_state(path: Path) -> bytes | None:
     """Open the legacy state file refusing to follow symlinks, capped at
-    `_MAX_LEGACY_STATE_BYTES`. Returns None if the file is missing, a symlink,
-    or exceeds the cap — all of which mean migration must abort silently."""
+    `_MAX_LEGACY_STATE_BYTES`. Returns None if the file is missing or a
+    symlink. Raises ``LegacyStateMigrationError`` past the cap: the file may
+    hold this plan's completed phases, so skipping it would restart them."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(str(path), flags)
@@ -618,7 +623,10 @@ def _safe_read_legacy_state(path: Path) -> bytes | None:
     try:
         st = os.fstat(fd)
         if st.st_size > _MAX_LEGACY_STATE_BYTES:
-            return None
+            raise LegacyStateMigrationError(
+                f"legacy conduct state {path} exceeds the "
+                f"{_MAX_LEGACY_STATE_BYTES}-byte read cap"
+            )
         return os.read(fd, _MAX_LEGACY_STATE_BYTES)
     finally:
         os.close(fd)
@@ -664,13 +672,15 @@ def _pre_partition_state_path(opts: ConductOptions) -> Path:
     return opts.repo_root / ".conduct" / f"state-{opts.plan_path.stem}-{digest}.json"
 
 
-def _bootstrap_from_legacy_state(opts: ConductOptions) -> dict | None:
+def _bootstrap_from_legacy_state(opts: ConductOptions) -> tuple[Path, dict] | None:
     """Non-destructively load a legacy state file as bootstrap input.
 
     Tries the pre-runtime-partition path first, then the pre-digest path.
-    Returns the parsed state dict if a legacy file exists, parses, has a
-    matching (or absent) `plan_path`, and a `state_author` matching this
-    runtime (or absent). Returns None otherwise.
+    Returns the legacy path and its parsed state dict if a legacy file
+    exists, parses, has a matching (or absent) `plan_path`, and a
+    `state_author` matching this runtime (or absent). Returns None
+    otherwise; raises ``LegacyStateMigrationError`` for a file past the
+    read cap.
 
     The legacy file is NEVER renamed or deleted: the *other* runtime may
     still bootstrap from the same file. Each runtime persists its own
@@ -695,7 +705,7 @@ def _bootstrap_from_legacy_state(opts: ConductOptions) -> dict | None:
         if author is not None and author != _RUNTIME_AUTHOR:
             # The other runtime owns this legacy snapshot; do not consume.
             continue
-        return parsed
+        return legacy, parsed
     return None
 
 
@@ -708,31 +718,30 @@ def _migrate_legacy_state_file(opts: ConductOptions) -> None:
 
     No-op if the runtime-specific state file already exists, no eligible
     legacy file is found, or the legacy `plan_path` / `state_author` do not
-    match this runtime.
+    match this runtime. The copy is a save, so it carries the current
+    ``schema_version`` and a fresh ``last_updated``.
+
+    Raises ``LegacyStateMigrationError`` when an eligible legacy file cannot
+    be carried over (past the read cap, or too large to save), so the
+    loader never falls through to fresh state and restarts completed phases.
     """
     sp = _state_path(opts)
     if sp.exists():
         return
-    parsed = _bootstrap_from_legacy_state(opts)
-    if parsed is None:
+    found = _bootstrap_from_legacy_state(opts)
+    if found is None:
         return
+    legacy, parsed = found
     parsed["state_author"] = _RUNTIME_AUTHOR
+    _warn_if_unknown_schema_version(parsed)
     try:
-        text = _state_text_within_read_cap(parsed)
-        _ensure_safe_conduct_dir(opts.repo_root)
-        _ensure_safe_fs_path(sp, expect_dir=False)
-        _safe_write_text(sp, text)
-    except (
-        FileNotFoundError,
-        FileExistsError,
-        OSError,
-        RuntimeError,
-        UnsafeConductPathError,
-    ):
-        # Concurrent bootstrap or symlink races: bail. The next load will
-        # observe whichever file landed at sp. A legacy file that re-indents
-        # past the read cap is skipped like one already over it.
-        return
+        _persist_state(opts, parsed)
+    except UnsafeConductPathError:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise LegacyStateMigrationError(
+            f"legacy conduct state {legacy} cannot be migrated: {exc}"
+        ) from exc
 
 
 def _compute_cross_runtime_plan_id(plan_path: Path) -> str:
@@ -768,6 +777,19 @@ def _maybe_warn_unknown_schema_version(version: int) -> None:
         RuntimeWarning,
         stacklevel=2,
     )
+
+
+def _warn_if_unknown_schema_version(state: dict) -> None:
+    """Warn for a stored ``schema_version`` outside the known set
+    {absent, 1, 2, 3}, before any save restamps it."""
+    sv = state.get("schema_version")
+    if (
+        sv is not None
+        and isinstance(sv, int)
+        and sv >= 1
+        and sv not in (1, 2, _STATE_SCHEMA_VERSION)
+    ):
+        _maybe_warn_unknown_schema_version(sv)
 
 
 def _apply_v1_defaults(state: dict, opts: ConductOptions) -> bool:
@@ -817,16 +839,8 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
                 "upgrade /conduct or remove the state file to start fresh"
             )
         # Forward-compat: handle unknown schema_version BEFORE backfill so the
-        # warning fires against the raw on-disk value. Known set right now is
-        # {absent, 1, 2, 3}.
-        sv = state.get("schema_version")
-        if (
-            sv is not None
-            and isinstance(sv, int)
-            and sv >= 1
-            and sv not in (1, 2, _STATE_SCHEMA_VERSION)
-        ):
-            _maybe_warn_unknown_schema_version(sv)
+        # warning fires against the raw on-disk value.
+        _warn_if_unknown_schema_version(state)
         # Backfill keys that older state files may be missing so the on-disk
         # schema converges to what SKILL.md documents. A non-resume load
         # persists the backfill here; a resume load leaves the file untouched
@@ -1910,14 +1924,32 @@ def _run_phase(
 # _MAX_LEGACY_STATE_BYTES read cap, so one oversized review cannot crowd out
 # the rest of the run's state.
 _MAX_REVIEWER_FINDINGS_BYTES = 64 * 1024
+# The indented state encoder recurses once per nesting level, so a row the
+# parser accepts can still overflow the stack when the phase is saved.
+_MAX_REVIEWER_FINDINGS_DEPTH = 32
+
+
+def _json_depth_exceeds(value: object, limit: int) -> bool:
+    stack = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, (list, dict)):
+            if depth > limit:
+                return True
+            children = node.values() if isinstance(node, dict) else node
+            stack.extend((child, depth + 1) for child in children)
+    return False
 
 
 def validate_reviewer_findings(findings: object) -> list | None:
     """Return ``findings`` when every row is an object with string
     ``category``, ``severity`` and ``finding`` and a ``suggestion`` that is a
-    string, null or absent, and the list encodes within
+    string, null or absent, the list nests at most
+    ``_MAX_REVIEWER_FINDINGS_DEPTH`` levels and encodes within
     ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review)."""
     if not isinstance(findings, list):
+        return None
+    if _json_depth_exceeds(findings, _MAX_REVIEWER_FINDINGS_DEPTH):
         return None
     for row in findings:
         if not isinstance(row, dict):
@@ -1936,10 +1968,14 @@ def reviewer_findings_from_report(
     text: str, phase_position: int, phase_label: str
 ) -> list | None:
     """SKILL.md Step 7: the reviewer's validated findings, or None when the
-    report is malformed, names another phase, or has a malformed row."""
+    report is malformed, names another phase, or has a malformed row.
+
+    Never raises: the review is advisory, so a report the JSON parser
+    rejects (an over-long integer, nesting past the recursion limit) means
+    no validated review rather than a stopped phase."""
     try:
         report = parse_report(text, "reviewer")
-    except SchemaError:
+    except (SchemaError, ValueError, RecursionError):
         return None
     if (
         report["phase_position"] != phase_position
@@ -2191,7 +2227,21 @@ def conduct(opts: ConductOptions) -> ConductResult:
         )
     lock = StateLock(str(sp.with_suffix(sp.suffix + ".lock")))
     with lock:
-        state = _load_or_init_state(opts)
+        try:
+            state = _load_or_init_state(opts)
+        except LegacyStateMigrationError as exc:
+            return ConductResult(
+                status="blocked",
+                state={},
+                summary="legacy conduct state cannot be migrated",
+                diagnostic=(
+                    f"{exc}\n"
+                    "It may record completed phases, so conduct will not start "
+                    "over. Move the legacy file aside to start fresh, or shrink "
+                    f"it under {_MAX_LEGACY_STATE_BYTES} bytes as indented JSON "
+                    "and resume."
+                ),
+            )
         plan_text = opts.plan_path.read_text()
         all_phases = parse_phases(plan_text)
 

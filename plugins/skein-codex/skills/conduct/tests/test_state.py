@@ -282,6 +282,24 @@ def _reviewer_report(**overrides) -> str:
     return f"review\n```json\n{json.dumps(payload)}\n```"
 
 
+def _raw_reviewer_report(row_extra: str = "", top_extra: str = "") -> str:
+    """Report text spliced by hand, for values ``json.dumps`` cannot emit."""
+    row = '{"category": "Bug", "severity": "Important", "finding": "x"' + row_extra
+    return (
+        "review\n```json\n"
+        '{"role": "reviewer", "phase_position": 1, "phase_label": "2", '
+        f'"findings": [{row}}}]{top_extra}}}\n```'
+    )
+
+
+def _nested(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+_DEPTH = conductor._MAX_REVIEWER_FINDINGS_DEPTH
+_AT_DEPTH_LIMIT = [_VALID[0] | {"x": json.loads(_nested(_DEPTH - 2))}]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -292,6 +310,17 @@ def _reviewer_report(**overrides) -> str:
         (_reviewer_report(findings=[None, 7, {"category": "Logic"}]), None),
         (_reviewer_report(role="implementer"), None),
         ("no json block", None),
+        ("```json\n[1, 2]\n```", None),
+        ('```json\n{"role": \n```', None),
+        (_raw_reviewer_report(row_extra=', "x": ' + "9" * 5000), None),
+        (_raw_reviewer_report(top_extra=', "x": ' + "9" * 5000), None),
+        (_raw_reviewer_report(row_extra=', "x": ' + _nested(100_000)), None),
+        (_raw_reviewer_report(row_extra=', "x": ' + _nested(1_000)), None),
+        (_raw_reviewer_report(row_extra=', "x": ' + _nested(_DEPTH - 1)), None),
+        (
+            _raw_reviewer_report(row_extra=', "x": ' + _nested(_DEPTH - 2)),
+            _AT_DEPTH_LIMIT,
+        ),
     ],
     ids=[
         "valid",
@@ -301,6 +330,14 @@ def _reviewer_report(**overrides) -> str:
         "malformed-rows",
         "wrong-role",
         "unparseable",
+        "not-an-object",
+        "truncated-json",
+        "row-int-too-long",
+        "top-int-too-long",
+        "nesting-past-parser-limit",
+        "nesting-past-encoder-limit",
+        "nesting-one-past-depth-cap",
+        "nesting-at-depth-cap",
     ],
 )
 def test_reviewer_report_to_stored_entry(text, expected):
@@ -315,6 +352,9 @@ def test_reviewer_report_to_stored_entry(text, expected):
         assert "reviewer_findings" not in recorded
     else:
         assert recorded["reviewer_findings"] == expected
+    # Whatever the report held, the phase entry must still save and reload.
+    assert json.loads(conductor._state_text_within_read_cap(state)) == state
+    conductor.render_reviewer_findings_table(state)
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["no-op", "commit"])

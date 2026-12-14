@@ -447,6 +447,66 @@ def test_write_findings_rejects_invalid_ledger(tmp_path):
     assert not (tmp_path / "gauntlet.findings.json").exists()
 
 
+def test_report_command_path_resolves_to_the_package_script():
+    skill_dir = REPO / "plugins/skein-pi/skills/review-gauntlet"
+    script = (skill_dir / "../../lib/pi_findings.py").resolve()
+    assert script == (REPO / "plugins/skein-pi/lib/pi_findings.py").resolve()
+
+
+def _ledger_text(tmp_path, name, *outcomes):
+    path = tmp_path / name
+    for value in outcomes:
+        pi_ledger.PiLedger(path, "t").append(value)
+    return path.read_text()
+
+
+LEDGER_SNAPSHOTS = ("valid_a", "valid_b", "bad_version", "malformed", "missing")
+
+
+@pytest.mark.parametrize("first", LEDGER_SNAPSHOTS)
+@pytest.mark.parametrize("second", LEDGER_SNAPSHOTS)
+def test_write_findings_publishes_only_the_validated_snapshot(
+    tmp_path, monkeypatch, first, second
+):
+    texts = {
+        "valid_a": _ledger_text(tmp_path, "a.json", outcome(gate([row(summary="A")]))),
+        "valid_b": _ledger_text(
+            tmp_path,
+            "b.json",
+            outcome(gate([row(summary="B")]), claimed=[row(summary="B")]),
+        ),
+        "malformed": "{not json",
+    }
+    bad = json.loads(texts["valid_a"])
+    bad["schema_version"] = 99
+    texts["bad_version"] = json.dumps(bad)
+    path = tmp_path / "gauntlet.json"
+    out = tmp_path / "gauntlet.findings.json"
+
+    def put(state):
+        if state == "missing":
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(texts[state])
+
+    class SwappingLedger(pi_ledger.PiLedger):
+        def read(self):
+            put(second)
+            return super().read()
+
+    monkeypatch.setattr(pi_findings, "PiLedger", SwappingLedger)
+    put(first)
+    if first in ("malformed", "missing") or second not in ("valid_a", "valid_b"):
+        with pytest.raises(ValueError):
+            pi_findings.write_findings(path)
+        assert not out.exists()
+        return
+    pi_findings.write_findings(path)
+    assert json.loads(out.read_text()) == pi_findings.derive_findings(
+        json.loads(texts[second])
+    )
+
+
 LONE_HIGH_SURROGATE_JSON = [
     r'{"file":"a.py","category":"logic","summary":"x\ud800y"}',
     r'{"file":"a.py","category":"logic","summary":"x\udc00\ud800y"}',
@@ -560,7 +620,10 @@ def test_report_contract_skips_findings_when_no_ledger_exists(tmp_path):
     assert "where the target's ledger file exists" in " ".join(contract.split())
     assert "never creates a ledger" in contract
     step = " ".join(contract.split("A `zero_runnable_gates`", 1)[0].split())
-    assert "`python3 lib/pi_findings.py <ledger path>`" in step
+    assert "`python3 -E -s <skill dir>/../../lib/pi_findings.py <ledger path>`" in step
+    assert "this installed skill's directory" in step
+    assert "Never resolve it against the working directory" in step
+    assert "`python3 lib/pi_findings.py" not in skill
     assert "or call `pi_findings.write_findings`" not in step
     assert "Do not call `pi_findings.write_findings` alone" in step
     with pytest.raises(ValueError, match="not found"):

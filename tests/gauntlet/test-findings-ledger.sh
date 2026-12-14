@@ -339,6 +339,21 @@ run_suite() {
 	"$cl" --init --ledger "$L" --target "branch:stamp" >/dev/null
 	assert_eq "$(jq -r '.schema_version' "$L")" "2" "${p}--init stamps schema_version 2"
 	assert_eq "$(jq -c 'has("fixed_keys") or has("pending_claims")' "$L")" "false" "${p}--init stays free of fixed_keys and pending_claims"
+	# Each script owns a LEDGER_SCHEMA_VERSION constant; this pins them equal
+	# through behaviour. The writer's stamp must be the reader's maximum, so a
+	# bump on one side alone either warns on a known ledger or stays silent
+	# on a newer one.
+	local stamped
+	stamped="$(jq -r '.schema_version' "$L")"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$RC|$ERR" "0|" "${p}findings-ledger reads the version convergence-ledger stamps without a warning"
+	jq --argjson v "$((stamped + 1))" '.schema_version = $v' "$L" >"$L.tmp" && mv "$L.tmp" "$L"
+	run_findings "$lib" --ledger "$L"
+	if [[ "$RC" -eq 0 && "$ERR" == *"schema_version $((stamped + 1)) exceeds supported version $stamped;"* ]]; then
+		pass "${p}findings-ledger warns on the first version above the one convergence-ledger stamps"
+	else
+		fail "${p}findings-ledger and convergence-ledger disagree on the supported schema_version (rc=$RC err='$ERR')"
+	fi
 	"$cl" --init --force --ledger "$L" --target "branch:stamp" >/dev/null
 	assert_eq "$(jq -r '.schema_version' "$L")" "2" "${p}--init --force re-stamps schema_version 2"
 	rm -f "$L"
@@ -506,20 +521,24 @@ repeat() { printf '%*s' "$2" '' | tr ' ' "$1"; }
 
 # deferred_space LIB PREFIX — `deferred` over the whole space: per-round
 # quarantine.jsonl presence (8 patterns over 3 rounds) x open-guardrail8.jsonl
-# presence x key tracking, with 32 keys per run covering per-round listing,
-# Guardrail 8 listing and whether a round showed the key.
+# presence x key tracking, with 64 keys per run covering per-round listing,
+# Guardrail 8 listing (its row's round cycling over every completed round),
+# whether a round showed the key, and state from an unfinished round: a
+# stray round-4/quarantine.jsonl the ledger never appended, and a Guardrail 8
+# row whose round is 4, 0 or a string. That state never defers a key (round 3).
 deferred_space() {
 	local lib="$1" p="$2" tracking g8 pattern i r T S L key want cells=0 bad=0
-	local seen_keys want_all got_all
+	local seen_keys want_all got_all stray_round
 	local -a all_keys=()
-	for ((i = 0; i < 32; i++)); do all_keys+=("$(hex_key "$i")"); done
+	for ((i = 0; i < 64; i++)); do all_keys+=("$(hex_key "$i")"); done
 	for tracking in true false; do
 		for g8 in absent present; do
 			for pattern in 0 1 2 3 4 5 6 7; do
 				T="$(new_empty_checkout)"
 				S="$T/.gauntlet/ledger"
 				L="$T/.gauntlet/ledger.json"
-				mkdir -p "$S/round-1" "$S/round-2" "$S/round-3"
+				mkdir -p "$S/round-1" "$S/round-2" "$S/round-3" "$S/round-4"
+				: >"$S/round-4/quarantine.jsonl"
 				seen_keys=()
 				want_all=""
 				for r in 1 2 3; do
@@ -528,7 +547,7 @@ deferred_space() {
 					if (((pattern >> (r - 1)) & 1)); then : >"$S/round-$r/quarantine.jsonl"; fi
 				done
 				[[ "$g8" == present ]] && : >"$S/open-guardrail8.jsonl"
-				for ((i = 0; i < 32; i++)); do
+				for ((i = 0; i < 64; i++)); do
 					key="${all_keys[$i]}"
 					want=none
 					if (((i >> 4) & 1)); then
@@ -543,8 +562,15 @@ deferred_space() {
 						fi
 					done
 					if (((i >> 3) & 1)) && [[ "$g8" == present ]]; then
-						printf '{"key":"%s","file":"g.sh","summary":"g","round":1}\n' "$key" >>"$S/open-guardrail8.jsonl"
+						printf '{"key":"%s","file":"g.sh","summary":"g","round":%d}\n' "$key" "$((i % 3 + 1))" >>"$S/open-guardrail8.jsonl"
 						want=deferred
+					fi
+					if (((i >> 5) & 1)); then
+						printf '{"key":"%s","file":"q.sh","summary":"q","round":4}\n' "$key" >>"$S/round-4/quarantine.jsonl"
+						if ! (((i >> 3) & 1)) && [[ "$g8" == present ]]; then
+							case "$((i % 3))" in 0) stray_round=4 ;; 1) stray_round=0 ;; *) stray_round='"1"' ;; esac
+							printf '{"key":"%s","file":"g.sh","summary":"g","round":%s}\n' "$key" "$stray_round" >>"$S/open-guardrail8.jsonl"
+						fi
 					fi
 					want_all+="$key $want"$'\n'
 				done
@@ -561,7 +587,7 @@ deferred_space() {
 				run_findings "$lib" --ledger "$L"
 				got_all="$(jq -r '(.findings | map({key, value: .status}) | from_entries) as $status
 					| $ARGS.positional[] | "\(.) \($status[.] // "none")"' "${L%.json}.findings.json" --args "${all_keys[@]}" </dev/null 2>/dev/null || true)"$'\n'
-				cells=$((cells + 32))
+				cells=$((cells + 64))
 				if [[ "$RC" -ne 0 || "$got_all" != "$want_all" ]]; then
 					bad=$((bad + 1))
 					echo "  deferred_space mismatch: tracking=$tracking g8=$g8 pattern=$pattern rc=$RC" >&2
@@ -570,7 +596,7 @@ deferred_space() {
 			done
 		done
 	done
-	assert_eq "$bad" "0" "${p}deferred is the union of every round's quarantine.jsonl and open-guardrail8.jsonl over $cells cells"
+	assert_eq "$bad" "0" "${p}deferred is the union of every completed round's quarantine.jsonl and open-guardrail8.jsonl rows over $cells cells"
 }
 
 # replay_space LIB PREFIX — round_fixed against the real ledger CLI. Rounds 2

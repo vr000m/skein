@@ -1821,14 +1821,32 @@ def _run_phase(
 # _MAX_LEGACY_STATE_BYTES read cap, so one oversized review cannot crowd out
 # the rest of the run's state.
 _MAX_REVIEWER_FINDINGS_BYTES = 64 * 1024
+# The indented state encoder recurses once per nesting level, so a row the
+# parser accepts can still overflow the stack when the phase is saved.
+_MAX_REVIEWER_FINDINGS_DEPTH = 32
+
+
+def _json_depth_exceeds(value: object, limit: int) -> bool:
+    stack = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, (list, dict)):
+            if depth > limit:
+                return True
+            children = node.values() if isinstance(node, dict) else node
+            stack.extend((child, depth + 1) for child in children)
+    return False
 
 
 def validate_reviewer_findings(findings: object) -> list | None:
     """Return ``findings`` when every row is an object with string
     ``category``, ``severity`` and ``finding`` and a ``suggestion`` that is a
-    string, null or absent, and the list encodes within
+    string, null or absent, the list nests at most
+    ``_MAX_REVIEWER_FINDINGS_DEPTH`` levels and encodes within
     ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review)."""
     if not isinstance(findings, list):
+        return None
+    if _json_depth_exceeds(findings, _MAX_REVIEWER_FINDINGS_DEPTH):
         return None
     for row in findings:
         if not isinstance(row, dict):
@@ -1847,10 +1865,14 @@ def reviewer_findings_from_report(
     text: str, phase_position: int, phase_label: str
 ) -> list | None:
     """SKILL.md Step 7: the reviewer's validated findings, or None when the
-    report is malformed, names another phase, or has a malformed row."""
+    report is malformed, names another phase, or has a malformed row.
+
+    Never raises: the review is advisory, so a report the JSON parser
+    rejects (an over-long integer, nesting past the recursion limit) means
+    no validated review rather than a stopped phase."""
     try:
         report = parse_report(text, "reviewer")
-    except SchemaError:
+    except (SchemaError, ValueError, RecursionError):
         return None
     if (
         report["phase_position"] != phase_position
