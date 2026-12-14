@@ -32,6 +32,8 @@ FINDING_FIELDS = (
     "fix_oid",
     "root_cause_key",
 )
+FINDINGS_TOP_FIELDS = ("schema_version", "tracking", "skipped_rows", "findings")
+FINDINGS_STATUSES = ("claimed", "open")
 
 # jq's Oniguruma ``\s`` is Unicode-aware (matches NBSP, U+2003, U+0085, ...)
 # and Python's ``str`` ``\s`` also covers U+001C-U+001F, which jq does not.
@@ -140,7 +142,9 @@ def derive_findings(ledger: dict) -> dict:
             {
                 "id": "F-" + (key[:8] if prefixes[key[:6]] > 1 else key[:6]),
                 "key": key,
-                "status": "claimed" if claim is not None and not reappears else "open",
+                "status": FINDINGS_STATUSES[0]
+                if claim is not None and not reappears
+                else FINDINGS_STATUSES[1],
                 "file": row.get("file"),
                 "line": row.get("line"),
                 "category": row.get("category"),
@@ -153,12 +157,14 @@ def derive_findings(ledger: dict) -> dict:
                 "root_cause_key": None,
             }
         )
-    return {
+    report = {
         "schema_version": FINDINGS_SCHEMA_VERSION,
         "tracking": True,
         "skipped_rows": skipped,
         "findings": records,
     }
+    assert tuple(report) == FINDINGS_TOP_FIELDS
+    return report
 
 
 def write_findings(ledger_path: Path) -> Path:

@@ -25,7 +25,7 @@ just lens-tests                  # disk-first lens results: persist-lens-result 
 just release-script-tests         # Release library, schema, template and read-only release preflight checks
 just reconciliation-tests        # Reconciliation parity + fixture + renderer + determinism suite + review-plan state persistence + report-template lint
 just lint-scripts                # shellcheck + shfmt on scripts/ and review-gauntlet's lib/
-just plugin-tests                # Plugin-level guards + skill-script guard suites: the `git add -A` hook guard + manifest checks (incl. AGENTS.md recipe registration and the skein both-manifests-equal-version check, `test-release-manifests.sh`) + temp-path lint + fan-out slug/base-branch guards
+just plugin-tests                # Plugin-level guards + skill-script guard suites: the `git add -A` hook guard + manifest checks (incl. AGENTS.md recipe registration and the skein both-manifests-equal-version check, `test-release-manifests.sh`) + temp-path lint + fan-out slug/base-branch guards + the state-schema page's field and status lists against the code (`test-state-schema-doc.sh`)
 just noqa-probe                  # Diagnostic (not a suite member): does ~/.claude/hooks/format-on-edit.sh strip `# noqa`? Hook is sync-computer-owned
 just lint-python                 # ruff format --check + ruff check (rule set = ruff defaults at the `SKEIN_CI_RUFF` pin in `ci-tools.env`; docs/ excluded, see ruff.toml)
 just lint                        # lint-python + lint-scripts
@@ -59,6 +59,7 @@ Requires `brew install just jq uv`. The lint recipes use `uv tool run` with the 
 
 - Edit Claude skills in `plugins/skein/skills/`, Codex skills in `plugins/skein-codex/skills/`, and Pi skills in `plugins/skein-pi/skills/`. The plugin trees are authoritative. Reinstall through the harness after changes to update a live installation.
 - Edit canonical shared scripts under `scripts/`, register new bundles in `scripts/lib/bundle-map.sh`, and regenerate with `just bundle-appliers`. Check byte identity with `just check-sync`. Review-gauntlet's hand-authored `lib/` has a separate mirror parity contract.
+- State files (gauntlet ledger, `findings.json`, conduct state, Pi ledger and findings) are documented in [`docs/state-schema.md`](docs/state-schema.md). Change a writer's fields or statuses and that page together.
 - Keep the harness-specific path and dispatch conventions. Claude uses `${CLAUDE_PLUGIN_ROOT}/skills/<name>/scripts/` and `Agent`. Codex uses `"$SKILL_DIR"/scripts/` and `spawn_agent`. See [path-resolution details](docs/contributor-reference.md#path-resolution-idiom-harness-divergent).
 - Global Claude instructions and hooks belong to sync-computer. Global Codex instructions belong to the `skills.md` repo. See the [authority model](docs/contributor-reference.md#authority-model).
 

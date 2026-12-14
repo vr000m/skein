@@ -471,7 +471,7 @@ Loader compatibility:
 - Known versions `1`, `2`, and `3` load without a schema warning. Loading leaves the file on disk unchanged.
 - Unknown integer versions above `3` load the known fields, preserve unknown fields for round-trip, and emit one warning per process: `state file written by newer schema_version=<n>; reading known fields only`.
 - `incompatible_with_pre_vN` hard-fails when set to `true` or any positive integer. The loader reports `state file requires a newer conduct loader (incompatible_with_pre_vN=<value>); upgrade the conduct skill or remove the state file to start fresh`. `false` and `0` pass.
-- Mid-run downgrades are unsupported. An older writer stamps its own schema version when it saves.
+- Mid-run downgrades are unsupported. On save, Codex 0.16.1 leaves the version untouched and Claude 0.16.1 stamps `2` only when a `ci_parity_*` field exists, so `schema_version: 3` can coexist with stale `last_updated`, `session_id`, and `completed_phases[].reviewer_findings` because both writers preserve unknown keys (see [docs/state-schema.md](../../../../docs/state-schema.md)).
 
 Progress fields:
 

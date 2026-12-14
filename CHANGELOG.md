@@ -4,6 +4,17 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+- `review-gauntlet` (Claude and Codex): a per-finding ledger. `lib/findings-ledger.sh` derives `.gauntlet/<stem>.findings.json` read-only from the convergence ledger and the per-round files (id, status `fixed`/`claimed`/`deferred`/`open`/`regressed`, file, summary, rounds found, claimed and fixed, and `found_at_oid`/`fix_oid`), and the terminal summary prints it as a table in place of the prose per-round list. The conductor writes `oids.json`, `quarantine.jsonl` and `present-findings.jsonl` per round, and the fixer output gains a `quarantined` list.
+- `conduct` (Claude and Codex): the mid-phase reviewer's findings are stored per phase as `completed_phases[].reviewer_findings` and printed in an end-of-run table attributed to each phase's `commit_sha`.
+- `skein-pi`: `review-gauntlet` derives the same per-finding table and `<stem>.findings.json` from the Pi ledger (statuses `claimed` and `open` only), and a Pi ledger round gains an optional `claimed` list (the ledger `schema_version` stays 1).
+- `docs/state-schema.md`: the contract for outside tools that read skein state. It documents the review-gauntlet ledger, the derived `findings.json`, the conduct state file and the Pi ledger and findings file, with field tables, version history, statuses, the forward-compat rule per reader and what is not promised. `tests/plugin/test-state-schema-doc.sh` (in `just plugin-tests`) fails when its field and status lists drift from the code.
+- `skein-pi`: `pi_findings.py` exports `FINDINGS_TOP_FIELDS` and `FINDINGS_STATUSES` beside `FINDING_FIELDS`, the code-side source for the schema page's Pi lists.
+
+### Changed
+- The review-gauntlet ledger carries `schema_version: 2` on every new ledger; a ledger without the field reads as 1 and is never rewritten by a read. A version above 2 warns once per call and reads known fields.
+- Conduct state is `schema_version` 3 in both runtimes, stamped on every save, with `last_updated` and (Claude only, when `CLAUDE_CODE_SESSION_ID` is set) `session_id`. Old state files load unchanged. Both conductors export `PERSISTED_STATUSES`, `RESULT_ONLY_STATUSES` and `STATE_FIELDS`, and the conduct SKILL.md status union lists every status the code emits.
+
 ## [0.16.1] - 2026-12-10
 
 ### Added

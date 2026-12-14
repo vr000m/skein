@@ -78,6 +78,10 @@ _rich_manifest.json          /plan-view `--rich` manifest of plans needing LLM r
 
 All eight non-anchor files are byte-identical across the two mirrors; the list is registered as `GAUNTLET_LIB_PARITY_FILES` in `tests/parity/test-applier-bundle-parity.sh`, which fails on any `lib/*.sh` or `lib/*.jq` basename that is neither registered nor the documented exclusion. A new file here must be registered there.
 
+### State schema
+
+[`docs/state-schema.md`](state-schema.md) is the contract for the gauntlet ledger, `findings.json`, the conduct state file and the two Pi files: fields, versions, statuses, the forward-compat rule per reader and what is not promised. Its fenced `list <id>` blocks are checked against the code by `tests/plugin/test-state-schema-doc.sh` (part of `just plugin-tests`). Change a writer's fields or statuses and the page together.
+
 ### Path-resolution idiom (harness-divergent)
 
 - **Claude mirror** (`plugins/skein/skills/<name>/SKILL.md`): bundled-script anchors use `${CLAUDE_PLUGIN_ROOT}/skills/<name>/scripts/...`. Resolution is **template substitution at SKILL.md render time** — `$SKILL_DIR` is not exported on Claude.

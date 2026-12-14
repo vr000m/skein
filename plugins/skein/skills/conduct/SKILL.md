@@ -508,7 +508,7 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 
 The loader treats `schema_version` values `>=1` and not in the known set (`{absent, 1, 2, 3}`) as a future version: it reads the **known subset** of fields (every field documented in this section literally), emits a one-shot warning `state file written by newer schema_version=<n>; reading known fields only`, and proceeds. The warning is suppressed for the rest of the same Python process (idempotent within process) and re-fires on a fresh `--resume` (new process).
 
-Mid-run downgrades are unsupported: an older conductor that saves a v3 file stamps its own version and drops fields it does not know. A newer file never breaks an older reader beyond the one-shot warning.
+Mid-run downgrades are unsupported: a 0.16.1 conductor that saves a v3 file does not reliably re-stamp its version (Claude 0.16.1 stamps only when a `ci_parity_*` field exists), and neither runtime drops unknown keys, so a `schema_version` of 3 does not guarantee a fresh `last_updated`. See `docs/state-schema.md` in the skein repository. A newer file never breaks an older reader beyond the one-shot warning.
 
 Future schema versions MUST add only optional fields, or fields with documented safe defaults for older readers. Required-semantics fields require an explicit `incompatible_with_pre_vN: true` marker that older loaders hard-fail on — the contract is "older loaders silently degrade to the known subset unless the writer explicitly opts the field into a hard-fail".
 

@@ -266,7 +266,7 @@ sequenceDiagram
 - [x] Phase 2: Versioned conduct state
 - [x] Phase 3: Conduct reviewer findings per phase
 - [x] Phase 4: Pi per-finding table
-- [ ] Phase 5: Schema page and docs
+- [x] Phase 5: Schema page and docs
 
 ## Findings
 
@@ -294,6 +294,7 @@ sequenceDiagram
   - Minor: Pi `_summary_key` (Unicode `.lower()`/`split()`) and the ported key (ASCII lowercase, jq space set) can disagree, leaving an orphan `claimed` record with null `round_found`.
   - Minor: `write_findings` raises when no ledger exists (zero_runnable_gates preflight stop), but the Report contract says to run it on every terminal decision; it parses the ledger and then re-reads via `PiLedger.read()`.
   - Minor: Pi conduct SKILL.md:31 says reviewer findings come from the Pi review-gauntlet ledger; conduct reviewer findings are never written there.
+- Phase 5 advisory reviewer: fixed in-phase (Pi constants wired and drift-tested via `derive_findings`, `present_supplied` test, Phase 1-4 CHANGELOG entries, `review_scope`/load/`session_id`/non-integer-version page accuracy, both conduct SKILL.md downgrade sentences corrected). Still open: the Pi gauntlet ledger section of the page is not drift-checked (marked as such); `docs/dev_plans/README.md` row move waits for the plan's Status to change (lint-plan-index ties the section to `**Status**`); Phase 1 reviewer notes above (quarantine `deferred` on `success_with_quarantine`, improvised present-findings step, table columns vs Acceptance Criteria) and Phase 3's Step 7 to 8 hand-off ambiguity remain.
 - Phase 1 fix-loop: Codex SKILL.md dropped a pinned "Never collapse a permanent gap..." sentence (restored); `just lint-scripts` needed repo shfmt on both lib copies (applied to the Claude copy, copied byte-identically to Codex).
 
 ## Promoted Decisions

@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# docs/state-schema.md fenced `list <id>` blocks must equal the code-side
+# sources: the gauntlet ledger, findings-ledger.sh --schema, both conductor.py
+# exports and the Pi findings constants.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+PAGE="$ROOT_DIR/docs/state-schema.md"
+LIB="$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib"
+FIXTURE="$ROOT_DIR/tests/gauntlet/fixtures/findings-ledger/main"
+
+PASS=0
+FAIL=0
+pass() {
+	echo "PASS: $1"
+	PASS=$((PASS + 1))
+}
+fail() {
+	echo "FAIL: $1" >&2
+	FAIL=$((FAIL + 1))
+}
+
+TMP_DIRS=()
+cleanup() {
+	local d
+	for d in ${TMP_DIRS[@]+"${TMP_DIRS[@]}"}; do
+		[[ -n "$d" && -d "$d" ]] && rm -rf "$d"
+	done
+}
+trap cleanup EXIT
+
+WORK="$(mktemp -d)"
+TMP_DIRS+=("$WORK")
+
+# page_list PAGE ID — prints the entries of the one `list ID` block, in page
+# order. Exit 3 when the block is missing, 4 when it is duplicated.
+page_list() {
+	awk -v id="$2" '
+		$0 == "```list " id { n++; inblock = (n == 1); next }
+		inblock && $0 == "```" { inblock = 0; next }
+		inblock { print }
+		END { if (n == 0) exit 3; if (n > 1) exit 4 }
+	' "$1"
+}
+
+sorted() { LC_ALL=C sort; }
+
+# check_list PAGE ID ACTUAL_FILE ordered|set
+# Returns 0 on equal, 1 on mismatch, so the self-check can invert it.
+check_list() {
+	local page="$1" id="$2" actual="$3" mode="$4" rc=0 got
+	got="$WORK/page.$id.txt"
+	page_list "$page" "$id" >"$got" || rc=$?
+	if [[ "$rc" -eq 3 ]]; then
+		echo "list '$id' is missing from the page" >&2
+		return 1
+	elif [[ "$rc" -eq 4 ]]; then
+		echo "list '$id' is duplicated on the page" >&2
+		return 1
+	fi
+	if [[ ! -s "$got" ]]; then
+		echo "list '$id' is empty" >&2
+		return 1
+	fi
+	if [[ "$(sort "$got" | uniq -d | wc -l)" -ne 0 ]]; then
+		echo "list '$id' has duplicate entries" >&2
+		return 1
+	fi
+	if [[ "$mode" == "set" ]]; then
+		sorted <"$got" >"$got.cmp"
+		sorted <"$actual" >"$actual.cmp"
+		got="$got.cmp"
+		actual="$actual.cmp"
+	fi
+	if diff "$got" "$actual" >"$WORK/diff.txt"; then
+		return 0
+	fi
+	echo "list '$id' differs (< page, > code):" >&2
+	cat "$WORK/diff.txt" >&2
+	return 1
+}
+
+assert_list() {
+	if check_list "${@:2}"; then pass "$1"; else fail "$1"; fi
+}
+
+assert_files_equal() { # LABEL A B
+	if diff <(sorted <"$2") <(sorted <"$3") >/dev/null; then pass "$1"; else fail "$1"; fi
+}
+
+# --- gauntlet ledger: --init plus one keyed append ---------------------------
+LEDGER="$WORK/ledger.json"
+printf '%s\n' "$(printf 'a%.0s' $(seq 1 40))" >"$WORK/present.txt"
+printf '%s\n' "$(printf 'a%.0s' $(seq 1 40))" >"$WORK/claimed.txt"
+"$LIB/convergence-ledger.sh" --init --ledger "$LEDGER" --target "branch:schema-doc" >/dev/null
+"$LIB/convergence-ledger.sh" --ledger "$LEDGER" --target "branch:schema-doc" \
+	--count 1 --structural 0 --local 1 --pass-type full --quarantine 0 \
+	--present-keys "$WORK/present.txt" --claimed-keys "$WORK/claimed.txt" >/dev/null 2>&1 || true
+jq -r 'keys_unsorted[]' "$LEDGER" >"$WORK/root.txt"
+jq -r '.rounds[0] | keys_unsorted[]' "$LEDGER" >"$WORK/round.txt"
+if [[ "$(jq '.rounds | length' "$LEDGER")" == "1" ]]; then pass "keyed append recorded one round"; else fail "keyed append recorded one round"; fi
+assert_list "gauntlet-ledger-root-fields" "$PAGE" gauntlet-ledger-root-fields "$WORK/root.txt" set
+assert_list "gauntlet-ledger-round-fields" "$PAGE" gauntlet-ledger-round-fields "$WORK/round.txt" set
+
+# present_supplied is conditionally stored (never in the list): a tracked full
+# pass with no unresolved gates recorded without --present-keys stores false.
+if [[ "$(jq '.rounds[0] | has("present_supplied")' "$LEDGER")" == "false" ]]; then
+	pass "keyed append with --present-keys stores no present_supplied"
+else
+	fail "keyed append with --present-keys stores no present_supplied"
+fi
+"$LIB/convergence-ledger.sh" --ledger "$LEDGER" --target "branch:schema-doc" \
+	--count 1 --structural 0 --local 1 --pass-type full --quarantine 0 \
+	--unresolved 0 >/dev/null 2>&1 || true
+if [[ "$(jq '.rounds | length' "$LEDGER")" == "2" && "$(jq '.rounds[1].present_supplied' "$LEDGER")" == "false" ]]; then
+	pass "tracked full pass without --present-keys stores present_supplied false"
+else
+	fail "tracked full pass without --present-keys stores present_supplied false"
+fi
+
+# --- findings-ledger.sh --schema and a fixture findings.json ----------------
+SCHEMA="$WORK/schema.json"
+bash "$LIB/findings-ledger.sh" --schema >"$SCHEMA"
+jq -r '.fields[]' "$SCHEMA" >"$WORK/f-top.txt"
+jq -r '.finding_fields[]' "$SCHEMA" >"$WORK/f-rec.txt"
+jq -r '.statuses[]' "$SCHEMA" >"$WORK/f-status.txt"
+assert_list "findings-top-fields" "$PAGE" findings-top-fields "$WORK/f-top.txt" ordered
+assert_list "findings-record-fields" "$PAGE" findings-record-fields "$WORK/f-rec.txt" ordered
+assert_list "findings-statuses" "$PAGE" findings-statuses "$WORK/f-status.txt" ordered
+
+FIXT_CHECKOUT="$WORK/fixture-checkout"
+mkdir "$FIXT_CHECKOUT"
+git init -q "$FIXT_CHECKOUT"
+cp -R "$FIXTURE/gauntlet" "$FIXT_CHECKOUT/.gauntlet"
+bash "$LIB/findings-ledger.sh" --ledger "$FIXT_CHECKOUT/.gauntlet/ledger.json" >/dev/null
+FJSON="$FIXT_CHECKOUT/.gauntlet/ledger.findings.json"
+if [[ -f "$FJSON" ]]; then
+	jq -r 'keys_unsorted[]' "$FJSON" >"$WORK/fx-top.txt"
+	jq -r '.findings[0] | keys_unsorted[]' "$FJSON" >"$WORK/fx-rec.txt"
+	jq -r '[.findings[].status] | unique[]' "$FJSON" >"$WORK/fx-status.txt"
+	assert_files_equal "fixture findings.json top-level keys equal --schema fields" "$WORK/fx-top.txt" "$WORK/f-top.txt"
+	assert_files_equal "fixture findings.json record keys equal --schema finding_fields" "$WORK/fx-rec.txt" "$WORK/f-rec.txt"
+	if [[ -z "$(sorted <"$WORK/fx-status.txt" | comm -23 - <(sorted <"$WORK/f-status.txt"))" ]]; then
+		pass "fixture findings.json statuses are within --schema statuses"
+	else
+		fail "fixture findings.json statuses are within --schema statuses"
+	fi
+else
+	fail "findings-ledger.sh wrote no findings.json for the fixture"
+fi
+
+# --- conduct: both runtimes --------------------------------------------------
+dump_conduct() { # RUNTIME_DIR IMPORT_STMT OUTPREFIX
+	(
+		cd "$1"
+		python3 -I -c "
+import sys
+sys.path.insert(0, '.')
+$2
+for name in ('STATE_FIELDS', 'PERSISTED_STATUSES', 'RESULT_ONLY_STATUSES'):
+    open(sys.argv[1] + '.' + name, 'w').write('\n'.join(sorted(getattr(c, name))) + '\n')
+" "$3"
+	)
+}
+dump_conduct "$ROOT_DIR/plugins/skein/skills/conduct" "import conductor as c" "$WORK/claude"
+dump_conduct "$ROOT_DIR/plugins/skein-codex/skills" "from conduct import conductor as c" "$WORK/codex"
+assert_list "conduct-state-fields-claude" "$PAGE" conduct-state-fields-claude "$WORK/claude.STATE_FIELDS" ordered
+assert_list "conduct-state-fields-codex" "$PAGE" conduct-state-fields-codex "$WORK/codex.STATE_FIELDS" ordered
+assert_list "conduct-persisted-statuses vs Claude" "$PAGE" conduct-persisted-statuses "$WORK/claude.PERSISTED_STATUSES" ordered
+assert_list "conduct-persisted-statuses vs Codex" "$PAGE" conduct-persisted-statuses "$WORK/codex.PERSISTED_STATUSES" ordered
+assert_list "conduct-result-only-statuses vs Claude" "$PAGE" conduct-result-only-statuses "$WORK/claude.RESULT_ONLY_STATUSES" ordered
+assert_list "conduct-result-only-statuses vs Codex" "$PAGE" conduct-result-only-statuses "$WORK/codex.RESULT_ONLY_STATUSES" ordered
+
+# --- Pi ----------------------------------------------------------------------
+(
+	cd "$ROOT_DIR/plugins/skein-pi/lib"
+	python3 -I -c "
+import sys
+sys.path.insert(0, '.')
+import pi_findings as p
+for name, path in (('FINDINGS_TOP_FIELDS', 'top'), ('FINDING_FIELDS', 'rec'), ('FINDINGS_STATUSES', 'status')):
+    open(sys.argv[1] + '/pi-' + path + '.txt', 'w').write('\n'.join(getattr(p, name)) + '\n')
+" "$WORK"
+)
+assert_list "pi-findings-top-fields" "$PAGE" pi-findings-top-fields "$WORK/pi-top.txt" ordered
+assert_list "pi-findings-record-fields" "$PAGE" pi-findings-record-fields "$WORK/pi-rec.txt" ordered
+assert_list "pi-findings-statuses" "$PAGE" pi-findings-statuses "$WORK/pi-status.txt" ordered
+assert_files_equal "Pi record keys equal gauntlet finding_fields" "$WORK/pi-rec.txt" "$WORK/f-rec.txt"
+
+# derive_findings output on a tiny two-round ledger must match the page lists.
+(
+	cd "$ROOT_DIR/plugins/skein-pi/lib"
+	python3 -I -c "
+import sys
+sys.path.insert(0, '.')
+import pi_findings as p
+row = {'file': 'a.py', 'line': 1, 'category': 'Bug', 'summary': 'one'}
+other = {'file': 'b.py', 'line': 2, 'category': 'Bug', 'summary': 'two'}
+ledger = {'schema_version': 1, 'target': 't', 'decision': 'success', 'rounds': [
+    {'round': 1, 'status': 'continue', 'gates': [{'gate': 'g', 'status': 'findings', 'findings': [row, other]}], 'claimed': [row]},
+    {'round': 2, 'status': 'continue', 'gates': [{'gate': 'g', 'status': 'findings', 'findings': [other]}]},
+]}
+out = p.derive_findings(ledger)
+base = sys.argv[1]
+open(base + '/pid-top.txt', 'w').write('\n'.join(out) + '\n')
+open(base + '/pid-rec.txt', 'w').write('\n'.join(out['findings'][0]) + '\n')
+open(base + '/pid-status.txt', 'w').write('\n'.join(sorted({f['status'] for f in out['findings']})) + '\n')
+" "$WORK"
+)
+assert_list "pi derive_findings top-level keys equal pi-findings-top-fields" "$PAGE" pi-findings-top-fields "$WORK/pid-top.txt" ordered
+assert_list "pi derive_findings record keys equal pi-findings-record-fields" "$PAGE" pi-findings-record-fields "$WORK/pid-rec.txt" ordered
+assert_files_equal "pi derive_findings emits every page status (claimed and open)" "$WORK/pid-status.txt" <(page_list "$PAGE" pi-findings-statuses)
+
+# --- negative self-checks: a drifted page must be reported -------------------
+awk '
+	$0 == "```list findings-record-fields" { inb = 1 }
+	inb && $0 == "fix_oid" { next }
+	inb && $0 == "```" { inb = 0 }
+	{ print }
+' "$PAGE" >"$WORK/drift-removed.md"
+if check_list "$WORK/drift-removed.md" findings-record-fields "$WORK/f-rec.txt" ordered 2>/dev/null; then
+	fail "self-check: a removed list entry must be reported as a mismatch"
+else
+	pass "self-check: a removed list entry is reported as a mismatch"
+fi
+
+awk '
+	$0 == "```list conduct-persisted-statuses" { inb = 1 }
+	inb && $0 == "```" { print "bogus_status"; inb = 0 }
+	{ print }
+' "$PAGE" >"$WORK/drift-added.md"
+if check_list "$WORK/drift-added.md" conduct-persisted-statuses "$WORK/codex.PERSISTED_STATUSES" ordered 2>/dev/null; then
+	fail "self-check: an extra list entry must be reported as a mismatch"
+else
+	pass "self-check: an extra list entry is reported as a mismatch"
+fi
+
+awk '
+	$0 == "```list findings-statuses" { inb = 1 }
+	inb && $0 == "regressed" { held = $0; next }
+	inb && $0 == "fixed" { print; print held; next }
+	inb && $0 == "```" { inb = 0 }
+	{ print }
+' "$PAGE" >"$WORK/drift-order.md"
+if check_list "$WORK/drift-order.md" findings-statuses "$WORK/f-status.txt" ordered 2>/dev/null; then
+	fail "self-check: a reordered ordered list must be reported as a mismatch"
+else
+	pass "self-check: a reordered ordered list is reported as a mismatch"
+fi
+
+if check_list "$PAGE" no-such-list-id "$WORK/f-status.txt" set 2>/dev/null; then
+	fail "self-check: a missing list id must be reported"
+else
+	pass "self-check: a missing list id is reported"
+fi
+
+{
+	cat "$PAGE"
+	# shellcheck disable=SC2016 # literal backticks form the fence
+	printf '\n```list findings-statuses\nopen\n```\n'
+} >"$WORK/drift-dup.md"
+if check_list "$WORK/drift-dup.md" findings-statuses "$WORK/f-status.txt" ordered 2>/dev/null; then
+	fail "self-check: a duplicated list id must be reported"
+else
+	pass "self-check: a duplicated list id is reported"
+fi
+
+echo "Results: $PASS passed, $FAIL failed"
+[[ "$FAIL" -eq 0 ]]

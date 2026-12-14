@@ -1,0 +1,325 @@
+# State schema
+
+This page is the contract for outside tools that read skein's state files. It covers the review-gauntlet ledger, the derived `findings.json`, the conduct state file, the Pi gauntlet ledger and the Pi derived findings file. `tests/plugin/test-state-schema-doc.sh` fails when the field and status lists below drift from what the code writes.
+
+## How to read the lists
+
+Every field or status list is also a fenced block whose info string is `list <id>`, one entry per line, nothing else. The test parses those blocks.
+
+The rule for each list: **it is the exact set of keys the writer emits in the described shape, with optional keys included once they apply.** Concretely:
+
+- Ledger root and round lists are what a ledger built by `convergence-ledger.sh --init` plus one keyed append (one call with `--present-keys` and `--claimed-keys`) contains. `fixed_keys`, `pending_claims`, `present_keys` and `claimed_keys` appear only once key-tracking is active, which that first keyed append activates.
+- Keys emitted only under another condition are named in prose and kept out of the lists (the root `review_scope`, written only when `--init` gets `--review-base`).
+- Conduct lists are the module-level exports of each `conductor.py` (`STATE_FIELDS`, `PERSISTED_STATUSES`, `RESULT_ONLY_STATUSES`), sorted. A nested key is written `parent[].key`.
+- Findings and Pi lists are the constants or the `--schema` output of the code that writes the file.
+
+An absent field means "unknown", not a default. A reader must not treat a missing optional key as a value.
+
+## Version summary
+
+| File | Current `schema_version` | History |
+| --- | --- | --- |
+| Gauntlet ledger | 2 | 1 (field absent) to 2: the field itself |
+| `<stem>.findings.json` | 1 | none |
+| Conduct state (Claude and Codex) | 3 | 1 (absent), 2 CI-parity gate, 3 `last_updated`, `session_id`, `completed_phases[].reviewer_findings` |
+| Pi ledger | 1 | none; one optional key added without a bump |
+| Pi `<stem>.findings.json` | 1 | none |
+
+All changes are additive. A version bump never removes or renames a key.
+
+## Gauntlet ledger
+
+Written by `lib/convergence-ledger.sh` (byte-identical in the Claude and Codex review-gauntlet skills) to `.gauntlet/<target>.json`.
+
+Root fields:
+
+```list gauntlet-ledger-root-fields
+schema_version
+target
+run_id
+cap
+k
+loop_counter
+rounds
+fixed_keys
+pending_claims
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | 2 on every ledger created by `--init` or by the first append. Absent reads as 1. A read or an append never stamps an unstamped ledger. |
+| `target` | The review target the ledger belongs to. |
+| `run_id` | 20 hex characters, fixed at creation. |
+| `cap`, `k` | Round cap and convergence window. |
+| `loop_counter` | Non-negative integer, incremented per appended round. |
+| `rounds` | Array of round objects, oldest first. |
+| `fixed_keys` | Finding keys confirmed absent on a later full pass. Only grows. Key-tracking ledgers only. |
+| `pending_claims` | Finding keys claimed and not yet confirmed. Key-tracking ledgers only. |
+| `review_scope` | Optional object `{base_oid, head_oid, branch}`. Written by `--init` when it gets the scope flags, or later by `--bind-review-scope`, which also backfills a missing `target`. Not in the list above. |
+
+Round fields:
+
+```list gauntlet-ledger-round-fields
+count
+structural_tally
+local_tally
+pass_type
+quarantine_size
+unresolved_gates
+present_keys
+claimed_keys
+```
+
+| Field | Meaning |
+| --- | --- |
+| `count` | Findings counted this round. |
+| `structural_tally`, `local_tally` | Convergence tallies. |
+| `pass_type` | `full` or `confirm`. Only a full pass with no unresolved gates promotes pending claims. |
+| `quarantine_size` | Quarantined findings counted this round, including Guardrail 8 open findings. |
+| `unresolved_gates` | Gates that did not produce a verdict. |
+| `present_keys`, `claimed_keys` | Finding-key hashes seen and claimed this round. Key-tracking ledgers only. A ledger that never received `--present-keys` or `--claimed-keys` has the six fields before them and no root `fixed_keys` / `pending_claims`. |
+
+`present_supplied` is a conditionally stored round key, kept out of the list above under the list rule (the list is what `--init` plus one keyed append emits, and that append supplied `--present-keys`). It is written, only as `false`, on a round recorded with key-tracking active as a full pass with no unresolved gates but without `--present-keys`; it is never stored as `true`. It means the round could have evaluated claims but supplied no present-keys evidence, so promotion did not run and `round_fixed` may be ambiguous. It is absent from every other round.
+
+Forward-compat rule: a missing `schema_version` reads as 1. A non-integer value is an error. A value above 2 prints one warning on stderr per call (each script call is a new process) and reads the known fields. Unknown root and round keys are accepted. `findings-ledger.sh` applies the same rule.
+
+## Derived findings file
+
+`lib/findings-ledger.sh` reads the ledger and the per-round files read-only and writes `.gauntlet/<ledger-stem>.findings.json`. It is rebuilt at every terminal summary and on `--resume`; it is never a second source of truth, and `--fresh` removes it. `findings-ledger.sh --schema` prints the lists below.
+
+Top-level keys:
+
+```list findings-top-fields
+schema_version
+tracking
+skipped_rounds
+findings
+```
+
+`schema_version` is 1. `tracking` is `false` when the ledger has no key-tracking, in which case only `open` and `deferred` can appear. `skipped_rounds` counts rounds without `present-findings.jsonl` or `reconciled.json` (legacy or errored rounds), whose display fields are null.
+
+Record keys (one record per distinct finding key):
+
+```list findings-record-fields
+id
+key
+status
+file
+line
+category
+summary
+round_found
+round_claimed
+round_fixed
+found_at_oid
+fix_oid
+root_cause_key
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | `F-` plus the first 6 hex characters of `key`, 8 when two keys in one run share a 6-character prefix. |
+| `key` | The full hash from `scripts/finding-key.sh`; the identity. |
+| `file`, `line`, `category`, `summary` | Display fields from the first round that shows the key. Null when the round files are gone. |
+| `round_found`, `round_claimed`, `round_fixed` | Round numbers. `round_claimed` is the latest claiming round; `round_fixed` is the round whose full pass promoted the key. Null when not applicable. |
+| `found_at_oid` | HEAD at the start of the round that first found the finding, from `oids.json`. |
+| `fix_oid` | HEAD after the fixer and applier commits of the latest claiming round. Set only for `claimed`, `fixed` and `regressed`, and null when that round committed nothing. |
+| `root_cause_key` | Always null. Reserved so the record shape stays stable. |
+
+Statuses, in precedence order (first match wins):
+
+```list findings-statuses
+regressed
+fixed
+deferred
+claimed
+open
+```
+
+| Status | Rule |
+| --- | --- |
+| `regressed` | Key is in `fixed_keys` and present in the last round. |
+| `fixed` | Key is in `fixed_keys`, confirmed absent on a later full pass. |
+| `deferred` | Key is in the last round's `quarantine.jsonl` or in `open-guardrail8.jsonl`. |
+| `claimed` | Key is in `pending_claims`: claimed, not yet confirmed. |
+| `open` | Everything else, including a claimed finding that reappeared. |
+
+`key`, `status`, `round_found` and `round_claimed` come from the ledger alone. Round files supply only display fields, oids and the `deferred` inputs, so a deleted round directory nulls display fields and never changes a status.
+
+## Conduct state
+
+Written by the conductor to a repo-local, gitignored state file. Claude and Codex runtimes never share a file: the filename prefix (`state-claude-` or `state-codex-`) and `state_author` record the author.
+
+Version history:
+
+| Version | Added |
+| --- | --- |
+| 1 | Phase progress and resume metadata. An absent `schema_version` is v1. |
+| 2 | The CI-parity gate fields: `ci_parity_request`, `ci_parity_request_written_at`, `ci_parity_result`, `ci_parity_dispatched`, `ci_parity_missing_resume_count`. |
+| 3 | `last_updated`, `session_id`, `completed_phases[].reviewer_findings`. All optional, none defaulted on load. |
+
+Both runtimes stamp the current version (3) on every save. Loading differs by runtime. The Claude loader saves during load, and so stamps 3, on `--resume` and whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
+
+The new v3 fields:
+
+- `last_updated`: UTC `YYYY-MM-DDTHH:MM:SSZ`, refreshed on every save.
+- `session_id`: best-effort and optional. The Claude conductor copies the `CLAUDE_CODE_SESSION_ID` environment variable on a save when it is set and non-empty, and does not touch the field otherwise. It never removes the field, so it is the last session that saved with the variable set and may be stale. The variable name was observed in a Claude Code process; it is not a documented contract. The Codex conductor never writes the field.
+- `completed_phases[].reviewer_findings`: the mid-phase reviewer's validated findings (`category`, `severity`, `finding`, `suggestion`, unkeyed). Absent means no data was recorded (an old file, or no reviewer ran). `[]` means a reviewer ran and found nothing. `null` is stored for a phase whose `commit_sha` is null. Entries are keyed by phase `label`, and a resumed run replaces an entry rather than appending. The findings are raised against the phase; they carry no fixed or open status.
+
+The two runtimes export different `STATE_FIELDS`. Each list below is that runtime's export, unmodified.
+
+Claude `STATE_FIELDS` includes `_internal`, which no code writes, and does not include `autonomous`, which the documentation names but the Claude conductor does not persist:
+
+```list conduct-state-fields-claude
+_internal
+base_sha
+blocker
+ci_parity_dispatched
+ci_parity_missing_resume_count
+ci_parity_request
+ci_parity_request_written_at
+ci_parity_result
+completed_phases
+completed_phases[].reviewer_findings
+current_phase_title
+iteration_count
+last_summary
+last_updated
+phase_index
+plan_content_hash
+plan_id
+plan_path
+resume_base_sha
+schema_version
+session_id
+stall_count
+stall_signatures
+state_author
+status
+```
+
+Codex `STATE_FIELDS` adds `autonomous` and `paused_stash_rev`, which the Codex conductor writes, and `incompatible_with_pre_vN`, a read-only marker a loader checks and the conductor does not write:
+
+```list conduct-state-fields-codex
+autonomous
+base_sha
+blocker
+ci_parity_dispatched
+ci_parity_missing_resume_count
+ci_parity_request
+ci_parity_request_written_at
+ci_parity_result
+completed_phases
+completed_phases[].reviewer_findings
+current_phase_title
+incompatible_with_pre_vN
+iteration_count
+last_summary
+last_updated
+paused_stash_rev
+phase_index
+plan_content_hash
+plan_id
+plan_path
+resume_base_sha
+schema_version
+session_id
+stall_count
+stall_signatures
+state_author
+status
+```
+
+Each `completed_phases[]` entry carries `index`, `label`, `title`, `commit_sha`, `tests` and `iterations`, plus `rogue_commit_sha` for a rogue-commit phase. `commit_sha` is null for a rogue-commit phase, and no-op phases can share one sha. `tests` is `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed.
+
+Statuses a state file can carry on disk (`PERSISTED_STATUSES`, identical in both runtimes):
+
+```list conduct-persisted-statuses
+awaiting_ci_parity
+awaiting_user
+blocked
+ci_failed
+complete
+paused
+running
+schema_error
+```
+
+Statuses only a `ConductResult` carries, never written to state (`RESULT_ONLY_STATUSES`):
+
+```list conduct-result-only-statuses
+aborted
+preflight_fail
+```
+
+Forward-compat rule: an absent version reads as 1. A non-integer `schema_version` differs by runtime: Codex refuses the file (`schema_version must be an int`) and treats an integer below 1 as 1; the Claude loader ignores a non-integer value and reads on, and its next save stamps 3. A version of 1 or more outside the known set `{1, 2, 3}` warns once per process (`state file written by newer schema_version=<n>; reading known fields only`) and reads the known fields; a fresh `--resume` is a new process and warns again. A file carrying `incompatible_with_pre_vN` set truthy is refused by loaders that know the marker. Future versions add only optional fields or fields with documented safe defaults for older readers.
+
+Downgrade: switching to an older conductor in the middle of a run is unsupported. A 0.16.1 writer that saves a v3 file does not reliably re-stamp the version: Claude 0.16.1 stamps only when a `ci_parity_*` field exists, and neither 0.16.1 runtime drops unknown keys. A `schema_version` of 3 therefore does not guarantee `last_updated` is fresh.
+
+## Pi gauntlet ledger
+
+Written by `plugins/skein-pi/lib/pi_ledger.py` to the Pi ledger path. Its shape differs from the gauntlet ledger. **This section is not drift-checked by `tests/plugin/test-state-schema-doc.sh`**: the root fields and the round, decision and gate statuses below are prose only, so check them against `pi_ledger.py` before relying on them.
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | 1. |
+| `target` | The review target. Must equal the target the reader passes. |
+| `rounds` | Array of round outcomes with `round` (1-based, sequential), `status` (`continue`, `success`, `partial`, `degraded`, `zero_runnable`), `gates` (non-empty array of `{gate, status, findings}`), an optional `findings_count`, and an optional `claimed`. |
+| `decision` | `no-rounds`, `continue`, `success`, `partial`, `degraded`, `zero_runnable` or `cap`. |
+
+`claimed` is an optional list of finding objects per round, the only source of the derived `claimed` status. It was added without a version bump. This differs from the gauntlet ledger and conduct state, which bump `schema_version` for new fields: the Pi reader ignores unknown round keys, so a 0.16.1 Pi reader still reads a ledger that carries `claimed`, and `schema_version` stays 1.
+
+Forward-compat rule: Pi rejects any `schema_version` other than 1 (`PiLedger.read()` raises). There is no warn-and-read mode.
+
+## Pi derived findings
+
+`plugins/skein-pi/lib/pi_findings.py` derives `<ledger-stem>.findings.json` beside the Pi ledger from `rounds[].gates[].findings`, deduplicated by key across gates, plus each round's optional `claimed`. The key is a Python port of `finding-key.sh`; a test pins that the two produce equal keys on shared fixtures.
+
+Top-level keys (`schema_version` is 1; `skipped_rows` counts gate rows with no usable key because `file`, `category` or `summary` is not a string, and replaces the gauntlet's `skipped_rounds`):
+
+```list pi-findings-top-fields
+schema_version
+tracking
+skipped_rows
+findings
+```
+
+Record keys equal the gauntlet record keys. The oids and `round_fixed` are always null, and `root_cause_key` is always null:
+
+```list pi-findings-record-fields
+id
+key
+status
+file
+line
+category
+summary
+round_found
+round_claimed
+round_fixed
+found_at_oid
+fix_oid
+root_cause_key
+```
+
+Pi has no later-pass confirmation, no regression terminal and no persisted quarantine record, so it emits two statuses, in precedence order:
+
+```list pi-findings-statuses
+claimed
+open
+```
+
+`claimed` means a round claimed the key and no later round shows it. `open` is everything else, including a claimed key that reappears in a later round.
+
+## What is not promised
+
+- `deferred` derives only from the last round's `quarantine.jsonl` and from `open-guardrail8.jsonl`. A run that ends `success_with_quarantine` after a clean last round prints previously quarantined findings as `open`, as does a run older than the `quarantine.jsonl` file.
+- `root_cause_key` is always null in every file.
+- A ledger without key-tracking cannot tell `claimed` or `fixed` from `open`; the findings file records `tracking: false`.
+- The gauntlet's `fix_oid` assumes the fixer commits its fixes. An uncommitted fix records null.
+- Conduct attribution of reviewer findings is approximate. The reviewer reads the staged diff before the boundary commit, and nothing in conduct pins the tree between the review and the commit, so a finding is "raised against" the phase and its `commit_sha`, not proven to be in it.
+- Pi `tracking` is always `true`, even for a 0.16.1 ledger that never recorded claims; such a ledger derives all `open`. Pi `claimed` records a claim, not evidence that the fix applied and validated, so a run that ends before a later round can print `claimed` for a patch that did not land.
+- A Pi `claimed` record can be an orphan with a null `round_found` when Pi's own claim matching and the ported key disagree on a summary.
+- `session_id` is best-effort and Claude-only.
+- A mid-run downgrade of a conductor, and resuming one runtime's state file with the other, are unsupported.
+- Round files under `.gauntlet/<run>/round-N/` are run state. Only the files named on this page are a contract, and only through the derived findings file.
