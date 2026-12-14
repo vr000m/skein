@@ -256,7 +256,8 @@ sequenceDiagram
 - Claude, Codex and Pi mirrors updated as scoped (Pi per Resolved decision 6); `check-sync` and the parity tests pass; the new shell tests run under `just ci`.
 - `just ci` green on every commit; code reviewed and documentation updated.
 
-<!-- reviewed: YYYY-MM-DD @ <hash> -->
+<!-- reviewed: 2026-12-14 @ 08b9e6b2577fd94c17832c9ccaf224febf82378a -->
+
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
 
 ## Progress
