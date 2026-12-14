@@ -1447,6 +1447,8 @@ fi
 # above. The run_id added later is injected from the fresh ledger because its
 # opaque value is intentionally different per initialization. The rest of the
 # golden JSON is constructed inline (via jq, not a checked-in fixture).
+# A fresh ledger is stamped schema_version 2 (the stamp is the only intended
+# difference from the pre-stamp golden shape).
 
 golden_flag_absent_round() {
 	local label="$1" count="$2" structural="$3" local_="$4" pass_type="$5" quarantine="$6" expected_json="$7"
@@ -1464,18 +1466,65 @@ golden_flag_absent_round() {
 }
 
 golden_flag_absent_round "clean-full-pass" 0 0 0 full 0 \
-	'{"target":"branch:golden-clean-full-pass","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":0,"structural_tally":0,"local_tally":0,"pass_type":"full","quarantine_size":0,"unresolved_gates":0}]}'
+	'{"schema_version":2,"target":"branch:golden-clean-full-pass","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":0,"structural_tally":0,"local_tally":0,"pass_type":"full","quarantine_size":0,"unresolved_gates":0}]}'
 
 golden_flag_absent_round "quarantine-success" 0 0 0 full 3 \
-	'{"target":"branch:golden-quarantine-success","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":0,"structural_tally":0,"local_tally":0,"pass_type":"full","quarantine_size":3,"unresolved_gates":0}]}'
+	'{"schema_version":2,"target":"branch:golden-quarantine-success","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":0,"structural_tally":0,"local_tally":0,"pass_type":"full","quarantine_size":3,"unresolved_gates":0}]}'
 
 golden_flag_absent_round "confirm-with-findings" 4 0 4 confirm 0 \
-	'{"target":"branch:golden-confirm-with-findings","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":4,"structural_tally":0,"local_tally":4,"pass_type":"confirm","quarantine_size":0,"unresolved_gates":0}]}'
+	'{"schema_version":2,"target":"branch:golden-confirm-with-findings","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":4,"structural_tally":0,"local_tally":4,"pass_type":"confirm","quarantine_size":0,"unresolved_gates":0}]}'
 
 # Decision tokens for the same three vectors must also be unchanged.
 L_golden_tok="$(new_ledger)"
 tok_golden="$(round "$L_golden_tok" 0 0 0 full 0)"
 assert_eq "$tok_golden" "success" "flag-absent decision token unchanged: clean full pass -> success"
+
+# --- 18b. Ledger schema_version: stamp on creation, reader rule ------------
+# Plan: docs/dev_plans/20261212-feature-ledger-state-schema.md, Resolved
+# decision 13. Every creation path writes 2; an absent field reads as 1 and is
+# never rewritten by a read or an append; a non-integer is an error; a future
+# value warns once per call and still reads known fields.
+
+SV_BASE="$(mktemp -d)"
+SV_BASE="$(cd "$SV_BASE" && pwd -P)"
+git init -q "$SV_BASE"
+TMP_DIRS+=("$SV_BASE")
+mkdir -p "$SV_BASE/.gauntlet"
+
+SV_INIT="$SV_BASE/.gauntlet/sv-init.json"
+"$LEDGER_SCRIPT" --init --ledger "$SV_INIT" --target "branch:sv" >/dev/null
+assert_eq "$(jq -r '.schema_version' "$SV_INIT")" "2" "schema_version: --init stamps 2"
+assert_eq "$(jq -c 'has("fixed_keys") or has("pending_claims")' "$SV_INIT")" "false" "schema_version: --init stays free of fixed_keys/pending_claims"
+"$LEDGER_SCRIPT" --init --force --ledger "$SV_INIT" --target "branch:sv" >/dev/null
+assert_eq "$(jq -r '.schema_version' "$SV_INIT")" "2" "schema_version: --init --force re-stamps 2"
+
+SV_FIRST="$SV_BASE/.gauntlet/sv-first.json"
+"$LEDGER_SCRIPT" --ledger "$SV_FIRST" --target "branch:sv" --count 1 --structural 0 --local 1 --pass-type confirm --quarantine 0 >/dev/null
+assert_eq "$(jq -r '.schema_version' "$SV_FIRST")" "2" "schema_version: the first append (no --init) stamps 2"
+
+SV_OLD="$SV_BASE/.gauntlet/sv-old.json"
+printf '{"target":"branch:sv","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":3,"structural_tally":0,"local_tally":3,"pass_type":"confirm","quarantine_size":0,"unresolved_gates":0}]}\n' >"$SV_OLD"
+sv_before="$(cat "$SV_OLD")"
+sv_err="$("$LEDGER_SCRIPT" --last-decision --ledger "$SV_OLD" --target "branch:sv" 2>&1 >/dev/null || true)"
+assert_eq "$sv_err" "" "schema_version: an absent value reads as 1 with no warning"
+assert_eq "$(cat "$SV_OLD")" "$sv_before" "schema_version: a read never rewrites an unstamped ledger"
+"$LEDGER_SCRIPT" --ledger "$SV_OLD" --target "branch:sv" --count 2 --structural 0 --local 2 --pass-type confirm --quarantine 0 >/dev/null
+assert_eq "$(jq 'has("schema_version")' "$SV_OLD")" "false" "schema_version: an append onto an unstamped ledger leaves it unstamped"
+
+for sv_bad in '"two"' '1.5' 'null'; do
+	jq --argjson v "$sv_bad" '.schema_version = $v' "$SV_OLD" >"$SV_OLD.tmp" && mv "$SV_OLD.tmp" "$SV_OLD"
+	sv_snap="$(cat "$SV_OLD")"
+	assert_nonzero_exit "schema_version: $sv_bad is an error on append" \
+		"$LEDGER_SCRIPT" --ledger "$SV_OLD" --target "branch:sv" --count 1 --structural 0 --local 1 --pass-type confirm --quarantine 0
+	assert_nonzero_exit "schema_version: $sv_bad is an error on --last-decision" \
+		"$LEDGER_SCRIPT" --last-decision --ledger "$SV_OLD" --target "branch:sv"
+	assert_eq "$(cat "$SV_OLD")" "$sv_snap" "schema_version: $sv_bad error leaves the ledger untouched"
+done
+
+jq '.schema_version = 99' "$SV_OLD" >"$SV_OLD.tmp" && mv "$SV_OLD.tmp" "$SV_OLD"
+sv_err="$("$LEDGER_SCRIPT" --ledger "$SV_OLD" --target "branch:sv" --count 1 --structural 0 --local 1 --pass-type confirm --quarantine 0 2>&1 >/dev/null)"
+assert_eq "$(printf '%s\n' "$sv_err" | grep -c 'warning')" "1" "schema_version: a future value warns once per call"
+assert_eq "$(jq -r '.schema_version' "$SV_OLD")" "99" "schema_version: a future value is never rewritten"
 
 # --- 19. Backward compat: --resume (append + --last-decision) on a
 #         pre-change ledger file lacking the new fields (no fixed_keys key

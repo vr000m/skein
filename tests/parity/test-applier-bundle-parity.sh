@@ -223,7 +223,9 @@ fi
 # `jq -f` -- a drifted copy changes what the ledger treats as proven-fixed
 # with no shell diff to notice. Hence the enumeration below walks *.jq as
 # well as *.sh.
-GAUNTLET_LIB_PARITY_FILES=(run-gate.sh convergence-ledger.sh gate-bounded.sh state-path-guard.sh resolve-plan.sh write-design-deltas.sh ledger-promote.jq)
+# findings-ledger.sh derives the read-only per-finding table from the ledger
+# and round files; a drifted copy would change what the terminal summary shows.
+GAUNTLET_LIB_PARITY_FILES=(run-gate.sh convergence-ledger.sh gate-bounded.sh state-path-guard.sh resolve-plan.sh write-design-deltas.sh ledger-promote.jq findings-ledger.sh)
 for f in "${GAUNTLET_LIB_PARITY_FILES[@]}"; do
 	claude_f="$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/$f"
 	codex_f="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/$f"

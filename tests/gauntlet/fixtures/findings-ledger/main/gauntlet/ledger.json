@@ -1,0 +1,89 @@
+{
+  "schema_version": 2,
+  "target": "branch:fixture-main",
+  "run_id": "0123456789abcdef0123",
+  "cap": 10,
+  "k": 2,
+  "loop_counter": 3,
+  "fixed_keys": [
+    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+  ],
+  "pending_claims": [
+    "1818181818181818181818181818181818181818",
+    "2929292929292929292929292929292929292929",
+    "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+  ],
+  "rounds": [
+    {
+      "count": 9,
+      "structural_tally": 0,
+      "local_tally": 9,
+      "pass_type": "full",
+      "quarantine_size": 0,
+      "unresolved_gates": 0,
+      "present_keys": [
+        "0707070707070707070707070707070707070707",
+        "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "abcdef01000000000000000000000000000000aa",
+        "abcdef02000000000000000000000000000000bb",
+        "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+        "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
+      ],
+      "claimed_keys": [
+        "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+      ]
+    },
+    {
+      "count": 8,
+      "structural_tally": 0,
+      "local_tally": 8,
+      "pass_type": "full",
+      "quarantine_size": 0,
+      "unresolved_gates": 0,
+      "present_keys": [
+        "0707070707070707070707070707070707070707",
+        "1818181818181818181818181818181818181818",
+        "abcdef01000000000000000000000000000000aa",
+        "abcdef02000000000000000000000000000000bb",
+        "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+        "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
+      ],
+      "claimed_keys": [
+        "1818181818181818181818181818181818181818"
+      ]
+    },
+    {
+      "count": 10,
+      "structural_tally": 0,
+      "local_tally": 10,
+      "pass_type": "confirm",
+      "quarantine_size": 1,
+      "unresolved_gates": 0,
+      "present_keys": [
+        "0707070707070707070707070707070707070707",
+        "1818181818181818181818181818181818181818",
+        "2929292929292929292929292929292929292929",
+        "abcdef01000000000000000000000000000000aa",
+        "abcdef02000000000000000000000000000000bb",
+        "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+        "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
+      ],
+      "claimed_keys": [
+        "2929292929292929292929292929292929292929",
+        "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+      ]
+    }
+  ]
+}

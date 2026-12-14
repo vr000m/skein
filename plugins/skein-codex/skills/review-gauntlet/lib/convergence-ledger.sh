@@ -39,12 +39,12 @@
 # prior run's stale round dir and would collide with the new run's `round-1/`.
 # Both `--init` and `--init --force` therefore remove it, including the
 # writer-owned `open-guardrail8.jsonl`, `seam-tripwire.json`, and
-# `.seam-tripwire.tmp` files, and remove the stale sibling
-# `<ledger-stem>.report.html`, after the ledger-path guards pass and right
+# `.seam-tripwire.tmp` files, and remove the stale siblings
+# `<ledger-stem>.report.html` and `<ledger-stem>.findings.json`, after the ledger-path guards pass and right
 # before they write the fresh ledger — but only when the ledger's parent dir is
 # named `.gauntlet`. Recognized owned entries are removed individually; unknown
 # files and directories are preserved with a warning. A symlink or wrong-type
-# owned entry refuses initialization. The report is removed only when it is a
+# owned entry refuses initialization. A sibling is removed only when it is a
 # regular non-symlink file. `--init`
 # refused (exit 6, or a guard refusal) touches nothing.
 # Target/run-keyed `design-deltas-*.scope.json` files sit beside the ledger,
@@ -71,6 +71,8 @@
 # --last-decision is read-only. It recomputes the token implied by the current
 # on-disk ledger and exits 5 for terminal tokens so the conductor can refuse
 # resume deterministically.
+# New ledgers carry schema_version 2. Unstamped ledgers read as version 1
+# and keep their on-disk shape when appended to. Future versions warn once.
 #
 # --present-keys <file> and --claimed-keys <file> (both optional) feed the
 # regression-loop stop condition with DEFERRED (next-full-pass) promotion
@@ -154,6 +156,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # exact atomic-write temp name. Keep every writer-owned file in one list so
 # cleanup validation and guarding cannot drift onto different hardcoded sets.
 RUN_DIR_OWNED_FILES=("open-guardrail8.jsonl" "seam-tripwire.json" ".seam-tripwire.tmp")
+LEDGER_SCHEMA_VERSION=2
 
 usage() {
 	cat >&2 <<'EOF'
@@ -500,10 +503,29 @@ validate_append_args() {
 
 validate_ledger_shape() {
 	local ledger_path="$1"
-	if ! jq -e 'has("loop_counter") and (.loop_counter | type == "number") and has("rounds") and (.rounds | type == "array")' "$ledger_path" >/dev/null 2>&1; then
+	local version_state
+	if ! version_state="$(jq -ers --argjson max "$LEDGER_SCHEMA_VERSION" '
+		select(length == 1) | .[0]
+		| select(type == "object" and (.loop_counter | type == "number") and (.rounds | type == "array"))
+		| (if has("schema_version") then .schema_version else 1 end)
+		| if type != "number" or floor != . then "invalid"
+		  elif . > $max then "future \(.)"
+		  else "known" end
+	' "$ledger_path" 2>/dev/null)"; then
 		echo "convergence-ledger: ledger at $ledger_path is not a valid gauntlet ledger (expected {loop_counter, rounds})" >&2
 		exit 2
 	fi
+	case "$version_state" in
+	invalid)
+		echo "convergence-ledger: ledger at $ledger_path has a non-integer schema_version" >&2
+		exit 2
+		;;
+	future\ *)
+		if [[ "${2:-}" != quiet ]]; then
+			echo "convergence-ledger: warning: schema_version ${version_state#future } exceeds supported version $LEDGER_SCHEMA_VERSION; reading known fields" >&2
+		fi
+		;;
+	esac
 }
 
 # validate_ledger_fields guards decision_from_ledger's bash arithmetic
@@ -707,7 +729,7 @@ round_dir_is_runtime_owned() {
 		[[ -f "$entry" && ! -L "$entry" ]] || return 1
 		name="${entry##*/}"
 		case "$name" in
-		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json) ;;
+		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl) ;;
 		*) return 1 ;;
 		esac
 	done
@@ -800,7 +822,7 @@ clear_run_dir_owned_entries() {
 }
 
 # clear_stale_run_dir <ledger-path> — remove a prior run's artifacts beside the
-# ledger: the round dir `<ledger-stem>/` and the report `<ledger-stem>.report.html`.
+# ledger: `<ledger-stem>/`, `<ledger-stem>.report.html` and `<ledger-stem>.findings.json`.
 # Called only when a fresh ledger is about to be written (i.e. any existing
 # round dir is stale by construction), and only AFTER the ledger path itself
 # passed every guard.
@@ -810,11 +832,11 @@ clear_run_dir_owned_entries() {
 # otherwise `--ledger .gauntlet/cache.json` could delete `cache/`). The round
 # recognized writer-owned entries are removed individually. Unknown regular
 # files and directories are kept with a warning. A symlink or wrong-type owned
-# entry is refused (exit 1, nothing removed). The report is removed only
+# entry is refused (exit 1, nothing removed). A sibling is removed only
 # when the guard accepts it and it is a regular file; otherwise it is left in
 # place with a warning.
 clear_stale_run_dir() {
-	local run_dir report ledger_name owned_name owned_path
+	local run_dir sibling ledger_name owned_name owned_path
 	run_dir="$(ledger_run_dir "$1")" || return 0
 	ledger_in_gauntlet_dir "$1" || return 0
 	ledger_name="${1##*/}"
@@ -836,14 +858,15 @@ clear_stale_run_dir() {
 			return 1
 		fi
 	fi
-	report="$run_dir.report.html"
-	if [[ -e "$report" || -L "$report" ]]; then
-		if ledger_assert_no_symlink "$report" && [[ -f "$report" ]]; then
-			rm -f -- "$report"
-		else
-			echo "convergence-ledger: warning: leaving $report in place (not a regular file)" >&2
+	for sibling in "$run_dir.report.html" "$run_dir.findings.json"; do
+		if [[ -e "$sibling" || -L "$sibling" ]]; then
+			if ledger_assert_no_symlink "$sibling" && [[ -f "$sibling" ]]; then
+				rm -f -- "$sibling"
+			else
+				echo "convergence-ledger: warning: leaving $sibling in place (not a regular file)" >&2
+			fi
 		fi
-	fi
+	done
 }
 
 # assert_fresh_ledger_path <ledger-path> — every guard write_fresh_ledger runs,
@@ -891,15 +914,15 @@ write_fresh_ledger() {
 	# fields are added lazily, only once a round actually supplies one of
 	# those flags — see the append-mode handler below.
 	if [[ "$REVIEW_SCOPE_ARG_COUNT" -eq 3 && -n "$target" ]]; then
-		jq -n --arg target "$target" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
+		jq -n --argjson version "$LEDGER_SCHEMA_VERSION" --arg target "$target" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
 			--arg base_oid "$review_base" --arg head_oid "$review_head" --arg branch "$review_branch" \
-			'{target: $target, run_id: $run_id, review_scope: {base_oid: $base_oid, head_oid: $head_oid, branch: $branch}, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
+			'{schema_version: $version, target: $target, run_id: $run_id, review_scope: {base_oid: $base_oid, head_oid: $head_oid, branch: $branch}, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
 	elif [[ -n "$target" ]]; then
-		jq -n --arg target "$target" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
-			'{target: $target, run_id: $run_id, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
+		jq -n --argjson version "$LEDGER_SCHEMA_VERSION" --arg target "$target" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
+			'{schema_version: $version, target: $target, run_id: $run_id, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
 	else
-		jq -n --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
-			'{run_id: $run_id, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
+		jq -n --argjson version "$LEDGER_SCHEMA_VERSION" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
+			'{schema_version: $version, run_id: $run_id, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
 	fi
 	mv "$tmp" "$ledger_path"
 }
@@ -1100,7 +1123,7 @@ bind_review_scope() {
 		echo "convergence-ledger: cannot bind reviewed scope" >&2
 		exit 2
 	fi
-	validate_ledger_shape "$tmp"
+	validate_ledger_shape "$tmp" quiet
 	validate_ledger_root_fields "$tmp"
 	assert_fresh_ledger_path "$LEDGER_PATH"
 	mv -- "$tmp" "$LEDGER_PATH"
@@ -1309,7 +1332,15 @@ append)
 		--argjson keys_active "$keys_active" \
 		--argjson present_supplied "$present_supplied" \
 		-f "$SCRIPT_DIR/ledger-promote.jq" \
-		"$LEDGER_PATH" >"$tmp_ledger"
+		"$LEDGER_PATH" | {
+		# An omitted input and a supplied empty file both serialize as [].
+		# Preserve the distinction on rounds that could evaluate claims.
+		if [[ "$keys_active" == true && "$present_supplied" == false && "$PASS_TYPE" == full && "$UNRESOLVED" -eq 0 ]]; then
+			jq '.rounds[-1].present_supplied = false'
+		else
+			cat
+		fi
+	} >"$tmp_ledger"
 	mv "$tmp_ledger" "$LEDGER_PATH"
 
 	decision_from_ledger "$LEDGER_PATH" "$CAP" "$K"

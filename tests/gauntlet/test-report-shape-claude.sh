@@ -220,6 +220,40 @@ else
 	pass "GENERIC block does not mention render-report.py"
 fi
 
+echo '== review-gauntlet: per-finding table, round files and resume rebuild =='
+# One round-file writer paragraph per file, each guarded by the state-path guard.
+has "$GAUNTLET" 'Immediately after `--prepare-round` succeeds, capture `start_oid`' 'oids.json start_oid is written right after --prepare-round'
+has "$GAUNTLET" '$run_dir/round-$round_n/oids.json' 'the start_oid write targets round-N/oids.json'
+has "$GAUNTLET" 'add `end_oid` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
+has "$GAUNTLET" 'oids.tmp.tool-out.json' 'oids.json is written through a same-directory temp and rename'
+has "$GAUNTLET" 'Use `end_oid: null` if the source tree is dirty' 'a dirty tree or uncommitted claim records a null end_oid'
+has "$GAUNTLET" '`quarantined` arrays' 'the fixer report merges a quarantined list'
+has "$GAUNTLET" '$gate_out_dir/quarantine.jsonl' 'quarantine.jsonl is written from the fixer quarantined list'
+has "$GAUNTLET" 'quarantine.tmp.tool-out.json' 'quarantine.jsonl is written through a same-directory temp'
+has "$GAUNTLET" '$gate_out_dir/present-findings.jsonl' 'present-findings.jsonl is persisted where present-keys.txt is built'
+has "$GAUNTLET" 'present-findings.tmp.tool-out.json' 'present-findings.jsonl is written through a same-directory temp'
+has "$GAUNTLET" "jq -r '.key' \"\$gate_out_dir/present-findings.jsonl\" > \"\$present_keys_file\"" 'present-keys.txt is derived from the keyed sidecar so the two agree row for row'
+has "$GAUNTLET" 'open-guardrail8.jsonl` to `present-findings.jsonl`' 'the JSONL writes reuse the open-guardrail8.jsonl guard and trackedness predicate'
+has "$GAUNTLET" '`--fresh` removes the writer-owned round files and the ledger'"'"'s sibling `<ledger-stem>.findings.json`' '--fresh removal of findings.json is documented'
+
+pm_line="$(line_of "$GAUNTLET" 'Immediately after `--prepare-round` succeeds, capture `start_oid`')"
+fr_line="$(line_of "$GAUNTLET" '--table --ledger "$ledger_path"')"
+if [[ "$pm_line" -gt 0 && "$fr_line" -gt "$pm_line" ]]; then pass 'the OID writes precede the terminal findings-ledger call'; else fail "ordering: oids write ($pm_line) must precede the terminal call ($fr_line)"; fi
+
+assert_eq "$(count_re "$GAUNTLET" '^if .*findings-ledger\.sh"? --ledger "\$ledger_path" &&$')" "1" 'exactly one terminal findings-ledger.sh write call'
+assert_eq "$(count_re "$GAUNTLET" 'findings_table="\$\(.*findings-ledger\.sh"? --table --ledger "\$ledger_path"\)"')" "1" 'the table is read from the persisted file in the same guarded call'
+has "$GAUNTLET" 'in place of the findings-fixed-per-round prose' 'the table replaces the findings-fixed-per-round prose'
+has "$GAUNTLET" 'On every terminal ledger token, rebuild `<ledger-stem>.findings.json`' 'every terminal token rebuilds the findings file'
+has "$GAUNTLET" 'independent of `--report`' 'the table is independent of --report'
+has "$GAUNTLET" "Per-finding table unavailable. See the findings-ledger error." 'a failed rebuild falls back to the prose summary and names the error'
+has "$GAUNTLET" 'On a rebuild failure, name the diagnostic and use the prose summary' 'the prose fallback never prints a partial table'
+has "$GAUNTLET" 'Invocation errors and gate errors that stop before a ledger decision skip the terminal summary' 'error exits skip the terminal summary'
+has "$GAUNTLET" 'On a non-terminal `--resume`, rebuild the findings file from completed rounds' 'a non-terminal resume rebuilds the findings file'
+has "$GAUNTLET" 'including the exit-5 path that returns an existing terminal result' 'a terminal resume (exit 5) rebuilds the table'
+has "$GAUNTLET" 'schema_version: 2' 'the SKILL.md documents the ledger schema_version'
+has "$GAUNTLET" 'An absent version reads as 1 and stays absent on append' 'the reader rule for an absent schema_version is documented'
+lacks_re "$GAUNTLET" 'render-report\.py[^.]*findings-ledger' 'findings-ledger is not wired into the --report hook'
+
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"
 

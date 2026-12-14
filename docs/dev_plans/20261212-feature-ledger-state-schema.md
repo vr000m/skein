@@ -262,7 +262,7 @@ sequenceDiagram
 
 ## Progress
 
-- [ ] Phase 1: Per-finding ledger and ledger schema version for review-gauntlet
+- [x] Phase 1: Per-finding ledger and ledger schema version for review-gauntlet
 - [ ] Phase 2: Versioned conduct state
 - [ ] Phase 3: Conduct reviewer findings per phase
 - [ ] Phase 4: Pi per-finding table
@@ -270,7 +270,14 @@ sequenceDiagram
 
 ## Findings
 
-- (append findings here as work proceeds)
+- Phase 1 advisory reviewer (conduct Step 7), unresolved, decide before or during later phases:
+  - Important: `findings-ledger.sh:193` derives `deferred` only from the last round's `quarantine.jsonl`, which SKILL.md writes from that round's fixer list only. On `success_with_quarantine` (clean final full pass, non-empty cumulative queue) every queued finding prints `open`. Fix idea: write the cumulative queue per round, or union all rounds' files; add a clean-last-round fixture.
+  - Important: Claude SKILL.md (~991-1000) replaced the pinned `jq -c '.findings[]?' reconciled.json | finding-key.sh -` command with a comment, so the `present-findings.jsonl` build (which feeds promotion into `fixed_keys`) is improvised. Keep an executable snippet.
+  - Minor: Claude SKILL.md lines ~155,157 name `prepare_quick_design_delta_state`, which exists only in the Codex mirror.
+  - Minor: Codex quick mode writes `oids.json`/`end_oid` for a round it never appends (dead state).
+  - Minor: `convergence-ledger.sh` adds an undeclared round field `present_supplied: false`; Phase 5's schema page and drift test must list it.
+  - Minor: the printed table shows ID, Status, File, Summary (decision 5); Acceptance Criteria also list rounds, `found_at_oid`, `fix_oid`. Plan contradiction, suggest `/skein:grill`.
+- Phase 1 fix-loop: Codex SKILL.md dropped a pinned "Never collapse a permanent gap..." sentence (restored); `just lint-scripts` needed repo shfmt on both lib copies (applied to the Claude copy, copied byte-identically to Codex).
 
 ## Promoted Decisions
 
