@@ -263,7 +263,7 @@ sequenceDiagram
 ## Progress
 
 - [x] Phase 1: Per-finding ledger and ledger schema version for review-gauntlet
-- [ ] Phase 2: Versioned conduct state
+- [x] Phase 2: Versioned conduct state
 - [ ] Phase 3: Conduct reviewer findings per phase
 - [ ] Phase 4: Pi per-finding table
 - [ ] Phase 5: Schema page and docs
@@ -277,6 +277,10 @@ sequenceDiagram
   - Minor: Codex quick mode writes `oids.json`/`end_oid` for a round it never appends (dead state).
   - Minor: `convergence-ledger.sh` adds an undeclared round field `present_supplied: false`; Phase 5's schema page and drift test must list it.
   - Minor: the printed table shows ID, Status, File, Summary (decision 5); Acceptance Criteria also list rounds, `found_at_oid`, `fix_oid`. Plan contradiction, suggest `/skein:grill`.
+- Phase 2 advisory reviewer (unresolved; carry the first into Phase 5):
+  - Important: Claude `conduct/SKILL.md:507` says an older conductor saving a v3 file "stamps its own version and drops fields it does not know". 0.16.1 Claude `_persist_state` stamps only when a `ci_parity_*` field exists and neither 0.16.1 runtime drops unknown keys, so a 0.16.1 save usually leaves `schema_version: 3` with a stale `last_updated`. Correct that sentence (and decision 4's "re-stamps its own version") before the Phase 5 schema page copies it; state that a v3 stamp does not guarantee a fresh `last_updated` after a downgraded save.
+  - Minor: Claude `STATE_FIELDS` carries `_internal` (never written) and omits the documented `autonomous`; no Claude counterpart to Codex's `test_documented_state_schema_matches_conductor`. Codex `STATE_FIELDS` includes read-only `incompatible_with_pre_vN`, so the two exports differ in meaning. Settle both before Phase 5's drift test.
+  - Minor: Claude loader persists on load when backfill fires even without `--resume` (`conductor.py:822-847`); Codex never writes on load; SKILL.md:475 claims otherwise.
 - Phase 1 fix-loop: Codex SKILL.md dropped a pinned "Never collapse a permanent gap..." sentence (restored); `just lint-scripts` needed repo shfmt on both lib copies (applied to the Claude copy, copied byte-identically to Codex).
 
 ## Promoted Decisions

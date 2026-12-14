@@ -1267,6 +1267,8 @@ def test_pause_phase_stashes_and_marks_state(repo):
     assert result.status == "paused"
     state = json.loads(state_file.read_text())
     assert state["status"] == "paused"
+    assert state["schema_version"] == 3
+    assert "last_updated" in state
     stash = _git(["stash", "list"], repo).stdout
     assert "conduct-pause-phase" in stash
 
@@ -1914,13 +1916,14 @@ def test_phase_with_no_slot_falls_back_to_repo_default(repo, capsys):
     assert "Unfinished phases with no test command" not in capsys.readouterr().err
 
 
-def test_state_file_written_by_conduct_matches_documented_schema(repo):
+def test_state_file_written_by_conduct_matches_documented_schema(repo, monkeypatch):
     """Round-trip through conduct() and assert the on-disk state has the
     documented keys. Guards against drift between SKILL.md's schema block,
     STATE_REQUIRED_KEYS, and what conductor.py actually persists.
     """
     from tests.test_state import STATE_REQUIRED_KEYS  # type: ignore
 
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     plan = _scratch_plan(repo, PLAN_ONE_PHASE)
     spawner = StubSpawner(repo)
     spawner.script(
@@ -1945,6 +1948,36 @@ def test_state_file_written_by_conduct_matches_documented_schema(repo):
     assert not missing, f"conductor-written state missing keys: {missing}"
     assert on_disk["last_summary"], "last_summary should be populated on handback"
     assert len(on_disk["plan_content_hash"]) == 40
+    assert set(on_disk) <= conductor_mod.STATE_FIELDS
+    assert on_disk["schema_version"] == 3
+    assert "last_updated" in on_disk
+    assert "session_id" not in on_disk
+
+
+def test_status_constants_match_conductor_literals():
+    tree = ast.parse(Path(conductor_mod.__file__).read_text())
+    persisted = set()
+    results = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Assign(
+                targets=[
+                    ast.Subscript(
+                        value=ast.Name(id="state"), slice=ast.Constant(value="status")
+                    )
+                ],
+                value=ast.Constant(value=status),
+            ):
+                persisted.add(status)
+            case ast.Call(func=ast.Name(id="ConductResult"), keywords=keywords):
+                results.update(
+                    kw.value.value
+                    for kw in keywords
+                    if kw.arg == "status" and isinstance(kw.value, ast.Constant)
+                )
+
+    assert persisted == conductor_mod.PERSISTED_STATUSES
+    assert results - persisted == conductor_mod.RESULT_ONLY_STATUSES
 
 
 def test_nested_precommit_hook_failure_inside_retry_loop_recovers(repo):
@@ -2904,6 +2937,9 @@ def test_unknown_schema_version_warning_refires_after_resume(repo):
 
     # Simulate "fresh --resume invocation" by resetting the flag (a real new
     # Python process starts with module globals reinitialised).
+    # The resume load above rewrote the file at the current version, so seed
+    # the future-version file again for the "new process" read.
+    _write_unknown_schema_state(plan, repo, version=99)
     _reset_unknown_schema_warned_flag()
     with _warnings.catch_warnings(record=True) as second_caught:
         _warnings.simplefilter("always")

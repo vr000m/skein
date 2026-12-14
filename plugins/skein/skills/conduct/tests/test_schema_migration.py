@@ -1,13 +1,14 @@
-"""Phase 3 state-schema migration tests.
+"""State-schema migration tests.
 
 Covers the on-disk schema_version transitions exercised through a full
 ``conduct()`` resume round-trip (vs. the loader-only tests in
 ``test_conductor_harness.py``):
 
-- absent ``schema_version`` resumes cleanly, next save emits v2.
-- explicit ``schema_version: 1`` resumes cleanly, next save emits v2.
-- A full v2 state file round-trips through the loader without drift.
-- An unknown ``schema_version: 99`` resumes with the one-shot warning.
+- absent ``schema_version`` resumes cleanly, next save emits v3.
+- explicit ``schema_version: 1`` / ``2`` resume cleanly, next save emits v3
+  with the old fields intact and no v3 field defaulted.
+- v3 state is stamped on every save and read back unchanged.
+- An unknown future ``schema_version`` resumes with the one-shot warning.
 """
 
 from __future__ import annotations
@@ -15,10 +16,12 @@ from __future__ import annotations
 import json
 import subprocess
 import warnings
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from conductor import (
+    _STATE_SCHEMA_VERSION,
     ConductOptions,
     _load_or_init_state,
     _persist_state,
@@ -98,19 +101,17 @@ def test_absent_schema_version_resumes_cleanly(repo):
     )
 
     state = _load_or_init_state(opts)
-    # Absent treated as 1; backfill populates v1 defaults.
-    assert state["schema_version"] == 1
+    # Absent is read as 1; resume backfills v1 defaults and persists, which
+    # stamps the current version.
+    assert json.loads(sp.read_text())["schema_version"] == 3
     assert state["stall_signatures"] == []
     assert state["stall_count"] == 0
     assert state["plan_id"]
     assert state["state_author"] == "claude"
 
-    # Now mutate a Phase-3 field and persist; schema_version should be bumped
-    # to v2 because a Phase-3 field is present.
-    state["ci_parity_dispatched"] = False
     _persist_state(opts, state)
     on_disk = json.loads(sp.read_text())
-    assert on_disk["schema_version"] == 2
+    assert on_disk["schema_version"] == 3
 
 
 # ---------------------------------------------------------------------------
@@ -132,14 +133,14 @@ def test_explicit_schema_version_1_resumes_cleanly(repo):
     )
 
     state = _load_or_init_state(opts)
-    assert state["schema_version"] == 1
+    assert json.loads(sp.read_text())["schema_version"] == 3
     assert state["stall_signatures"] == []
 
-    # Phase-3 field present → bumps to v2 on persist.
     state["ci_parity_request"] = {"plan_id": "x", "request_written_at_unix": 0.0}
     _persist_state(opts, state)
     on_disk = json.loads(sp.read_text())
-    assert on_disk["schema_version"] == 2
+    assert on_disk["schema_version"] == 3
+    assert on_disk["ci_parity_request"]["plan_id"] == "x"
 
 
 # ---------------------------------------------------------------------------
@@ -180,11 +181,12 @@ def test_v2_state_file_roundtrip(repo):
     state = _load_or_init_state(opts)
     for key, value in full_v2.items():
         assert key in state, key
-        assert state[key] == value, key
+        if key != "schema_version":
+            assert state[key] == value, key
 
     _persist_state(opts, state)
     on_disk = json.loads(sp.read_text())
-    assert on_disk["schema_version"] == 2
+    assert on_disk["schema_version"] == 3
     # All Phase 3 fields survive the round-trip.
     for key in (
         "ci_parity_request",
@@ -226,3 +228,155 @@ def test_unknown_schema_version_99_resumes_with_warning(repo, monkeypatch):
     # The known-subset backfill ran: v1 defaults are populated.
     assert state["stall_signatures"] == []
     assert state["plan_id"]
+
+
+# ---------------------------------------------------------------------------
+# v1 / v2 -> v3 on save; v3 write and read; future version
+# ---------------------------------------------------------------------------
+
+
+def _complete_old_state(plan: Path, version: int) -> dict:
+    """A state with every v1 loader default present, so loading it is a no-op."""
+    return {
+        "plan_path": str(plan),
+        "plan_content_hash": "a" * 40,
+        "last_summary": "kept",
+        "schema_version": version,
+        "phase_index": 1,
+        "completed_phases": [
+            {"index": 0, "label": "1", "title": "Phase 1", "commit_sha": "deadbeef"}
+        ],
+        "iteration_count": 0,
+        "status": "awaiting_user",
+        "stall_signatures": [],
+        "stall_count": 0,
+        "plan_id": "0123456789ab",
+        "state_author": "claude",
+    }
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_old_state_loads_unchanged_and_saves_as_v3(repo, version, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-1")
+    plan = _plan(repo)
+    opts = _opts(repo, plan)
+    old_state = _complete_old_state(plan, version)
+    sp = _seed_state(opts, old_state)
+    original_text = sp.read_text()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        state = _load_or_init_state(opts)
+    assert not caught
+    assert sp.read_text() == original_text
+    assert state == old_state
+    assert "last_updated" not in state
+    assert "session_id" not in state
+    assert "reviewer_findings" not in state["completed_phases"][0]
+
+    _persist_state(opts, state)
+    on_disk = json.loads(sp.read_text())
+    assert {k: on_disk[k] for k in old_state} == old_state | {"schema_version": 3}
+    assert "last_updated" in on_disk
+
+
+def test_state_schema_version_constant_is_3():
+    assert _STATE_SCHEMA_VERSION == 3
+
+
+def test_v3_written_on_every_save_and_read_back(repo, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    plan = _plan(repo)
+    opts = _opts(repo, plan)
+    state = _load_or_init_state(opts)
+    assert "session_id" not in state
+    state["completed_phases"] = [{"index": 0, "reviewer_findings": []}]
+
+    _persist_state(opts, state)
+    written = json.loads(_state_path(opts).read_text())
+    assert written["schema_version"] == 3
+    assert written["completed_phases"] == [{"index": 0, "reviewer_findings": []}]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        loaded = _load_or_init_state(opts)
+    assert not caught
+    assert loaded["schema_version"] == 3
+    assert loaded["last_updated"] == written["last_updated"]
+    assert loaded["completed_phases"] == written["completed_phases"]
+
+    # Stamped again on a later save even though the version is already 3.
+    loaded["last_updated"] = "2000-01-01T00:00:00Z"
+    _persist_state(opts, loaded)
+    assert json.loads(_state_path(opts).read_text())["last_updated"] != (
+        "2000-01-01T00:00:00Z"
+    )
+
+
+def test_last_updated_is_utc_iso8601_after_save(repo):
+    plan = _plan(repo)
+    opts = _opts(repo, plan)
+    state = _load_or_init_state(opts)
+    _persist_state(opts, state)
+    stamp = json.loads(_state_path(opts).read_text())["last_updated"]
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    assert datetime.strptime(stamp, fmt).replace(tzinfo=UTC).strftime(fmt) == stamp
+
+
+def test_session_id_copied_from_env_when_set(repo, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-abc")
+    plan = _plan(repo)
+    opts = _opts(repo, plan)
+    _seed_state(opts, _complete_old_state(plan, 2))
+    state = _load_or_init_state(opts)
+    assert "session_id" not in state
+    _persist_state(opts, state)
+    assert json.loads(_state_path(opts).read_text())["session_id"] == "sess-abc"
+
+
+@pytest.mark.parametrize("env", [None, ""])
+def test_session_id_absent_when_env_unset_or_empty(repo, monkeypatch, env):
+    if env is None:
+        monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", env)
+    plan = _plan(repo)
+    opts = _opts(repo, plan)
+    state = _load_or_init_state(opts)
+    _persist_state(opts, state)
+    assert "session_id" not in json.loads(_state_path(opts).read_text())
+
+
+def test_unknown_future_version_warns_once_reads_known_fields(repo, monkeypatch):
+    plan = _plan(repo)
+    opts = _opts(repo, plan)
+    _seed_state(
+        opts,
+        _complete_old_state(plan, 4)
+        | {"last_updated": "2026-12-13T00:00:00Z", "future_field": {"data": 1}},
+    )
+    monkeypatch.setattr("conductor._UNKNOWN_SCHEMA_VERSION_WARNED", False)
+
+    with warnings.catch_warnings(record=True) as first:
+        warnings.simplefilter("always")
+        state = _load_or_init_state(opts)
+    with warnings.catch_warnings(record=True) as second:
+        warnings.simplefilter("always")
+        _load_or_init_state(opts)
+
+    assert sum("schema_version=4" in str(w.message) for w in first) == 1
+    assert not any("schema_version=4" in str(w.message) for w in second)
+    assert state["last_summary"] == "kept"
+    assert state["last_updated"] == "2026-12-13T00:00:00Z"
+
+
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_known_versions_do_not_warn(repo, monkeypatch, version):
+    plan = _plan(repo)
+    opts = _opts(repo, plan)
+    _seed_state(opts, _complete_old_state(plan, version))
+    monkeypatch.setattr("conductor._UNKNOWN_SCHEMA_VERSION_WARNED", False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _load_or_init_state(opts)
+    assert not caught

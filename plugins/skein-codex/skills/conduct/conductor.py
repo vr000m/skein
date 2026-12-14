@@ -36,6 +36,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -159,7 +160,7 @@ class ConductOptions:
 
 @dataclass
 class ConductResult:
-    status: str  # awaiting_user | blocked | schema_error | complete | preflight_fail | awaiting_ci_parity | ci_failed
+    status: str
     state: dict
     summary: str
     next_command: str | None = None
@@ -178,7 +179,51 @@ class UnsafeConductPathError(RuntimeError):
     pass
 
 
-STATE_SCHEMA_VERSION = 2
+STATE_SCHEMA_VERSION = 3
+PERSISTED_STATUSES = frozenset(
+    {
+        "awaiting_ci_parity",
+        "awaiting_user",
+        "blocked",
+        "ci_failed",
+        "complete",
+        "paused",
+        "running",
+        "schema_error",
+    }
+)
+RESULT_ONLY_STATUSES = frozenset({"aborted", "preflight_fail"})
+STATE_FIELDS = frozenset(
+    {
+        "autonomous",
+        "base_sha",
+        "blocker",
+        "ci_parity_dispatched",
+        "ci_parity_missing_resume_count",
+        "ci_parity_request",
+        "ci_parity_request_written_at",
+        "ci_parity_result",
+        "completed_phases",
+        "completed_phases[].reviewer_findings",
+        "current_phase_title",
+        "incompatible_with_pre_vN",
+        "iteration_count",
+        "last_summary",
+        "last_updated",
+        "paused_stash_rev",
+        "phase_index",
+        "plan_content_hash",
+        "plan_id",
+        "plan_path",
+        "resume_base_sha",
+        "schema_version",
+        "session_id",
+        "stall_count",
+        "stall_signatures",
+        "state_author",
+        "status",
+    }
+)
 
 
 def _validate_options(opts: ConductOptions) -> None:
@@ -563,7 +608,6 @@ def _normalize_loaded_state(state: dict) -> dict:
     normalized.setdefault("ci_parity_result", None)
     normalized.setdefault("ci_parity_dispatched", False)
     normalized.setdefault("ci_parity_missing_resume_count", 0)
-    normalized["schema_version"] = STATE_SCHEMA_VERSION
     return _validate_state_shape(normalized)
 
 
@@ -582,14 +626,11 @@ def _migrate_loaded_state(state: dict) -> dict:
         raise UnsafeConductPathError(
             "invalid conduct state: schema_version must be an int"
         )
-    if version >= 1 and version not in (1, STATE_SCHEMA_VERSION):
+    if version >= 1 and version not in (1, 2, STATE_SCHEMA_VERSION):
         _maybe_warn_unknown_schema_version(version)
     migrated = dict(state)
     if version < 1:
         migrated["schema_version"] = 1
-    if version < 2:
-        migrated.setdefault("paused_stash_rev", None)
-        migrated["schema_version"] = 2
     return migrated
 
 
@@ -800,6 +841,8 @@ def _state_mismatch_result(
 def _persist_state(opts: ConductOptions, state: dict) -> None:
     sp = _state_path(opts)
     _ensure_safe_conduct_dir(opts.repo_root)
+    state["schema_version"] = STATE_SCHEMA_VERSION
+    state["last_updated"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     _safe_write_text(sp, json.dumps(state, indent=2))
 
 

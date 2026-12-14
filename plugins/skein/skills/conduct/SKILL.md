@@ -453,11 +453,15 @@ Schema:
   "stall_signatures": [],
   "stall_count": 0,
   "plan_id": "<sha1(abs(plan_path))[:12]>",
-  "schema_version": 1,
-  "status": "awaiting_user | running | paused | blocked | schema_error | complete",
+  "schema_version": 3,
+  "last_updated": "2026-12-13T10:30:00Z",
+  "session_id": "<CLAUDE_CODE_SESSION_ID, when set>",
+  "status": "awaiting_user | running | paused | blocked | schema_error | complete | awaiting_ci_parity | ci_failed",
   "blocker": null
 }
 ```
+
+`preflight_fail` and `aborted` are result-only statuses: a `ConductResult` carries them but they are never written to state. The code exports the two sets as `PERSISTED_STATUSES` and `RESULT_ONLY_STATUSES`, and the persisted top-level keys as `STATE_FIELDS` (plus the nested `completed_phases[].reviewer_findings`).
 
 Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed. The resolved test command and `--no-tests` are per invocation.
 
@@ -468,7 +472,16 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 - **`autonomous`** — diagnostic-only echo of the `--autonomous` flag, surfaced for state-file readers.
 - **`plan_id`** — stable 12-character digest of the absolute plan path (`sha1(abs(plan_path))[:12]`), computed via `_compute_cross_runtime_plan_id`. Computed once on first state write. Distinct from the state-file naming digest (which scopes to the repo-relative path inside a worktree); `plan_id` is filesystem-absolute so a future autonomous main-Claude orchestrator can re-derive it without re-loading state.
 - **`state_author`** — `"claude"` or `"codex"`. Diagnostic counterpart to the runtime-specific state filename prefix (`state-claude-…` / `state-codex-…`). The two runtimes MUST NOT share a state file; this field is a readable cross-check independent of `schema_version`.
-- **`schema_version`** — serialization-contract marker. Absent is treated as `1`. Claude-side writes `1` until any `ci_parity_*` field is set on the state, then `2`. Note: `schema_version` is NOT a runtime-author signal — runtime authorship is carried by `state_author` and the runtime-specific state filename.
+- **`schema_version`** — serialization-contract marker. Absent is treated as `1`. Every save (`_persist_state`) stamps the current version, `3`; a file loaded from disk is not rewritten until its next save. Note: `schema_version` is NOT a runtime-author signal — runtime authorship is carried by `state_author` and the runtime-specific state filename.
+
+### Version history and fields introduced in schema_version 3
+
+- v1 stored phase progress and resume metadata. Unversioned state is treated as v1.
+- v2 added the CI-parity gate fields below.
+- v3 adds `last_updated`, `session_id` and `completed_phases[].reviewer_findings`. All three are optional and have no in-memory defaults: a v1 or v2 file loads unchanged, and the fields appear only once written.
+- **`last_updated`** — UTC `YYYY-MM-DDTHH:MM:SSZ`, refreshed on every save.
+- **`session_id`** — copied from the `CLAUDE_CODE_SESSION_ID` environment variable on save when set and non-empty, omitted otherwise. Best-effort: it identifies the session that last wrote the file, not a guaranteed identity.
+- **`completed_phases[].reviewer_findings`** — reserved for the phase reviewer's findings; absent until written.
 
 ### Fields introduced for the CI-parity gate (schema_version 2)
 
@@ -489,7 +502,9 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 
 ### Forward-compat contract for `schema_version`
 
-The loader treats `schema_version` values `>=1` and not in the known set (`{absent, 1, 2}`) as a future version: it reads the **known subset** of fields (every field documented in this section literally), emits a one-shot warning `state file written by newer schema_version=<n>; reading known fields only`, and proceeds. The warning is suppressed for the rest of the same Python process (idempotent within process) and re-fires on a fresh `--resume` (new process).
+The loader treats `schema_version` values `>=1` and not in the known set (`{absent, 1, 2, 3}`) as a future version: it reads the **known subset** of fields (every field documented in this section literally), emits a one-shot warning `state file written by newer schema_version=<n>; reading known fields only`, and proceeds. The warning is suppressed for the rest of the same Python process (idempotent within process) and re-fires on a fresh `--resume` (new process).
+
+Mid-run downgrades are unsupported: an older conductor that saves a v3 file stamps its own version and drops fields it does not know. A newer file never breaks an older reader beyond the one-shot warning.
 
 Future schema versions MUST add only optional fields, or fields with documented safe defaults for older readers. Required-semantics fields require an explicit `incompatible_with_pre_vN: true` marker that older loaders hard-fail on — the contract is "older loaders silently degrade to the known subset unless the writer explicitly opts the field into a hard-fail".
 

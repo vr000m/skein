@@ -128,9 +128,9 @@ Older shared names (`state-<plan-stem>-<digest>.json` and `state-<plan-stem>.jso
 - If present and `--resume`: load only when `state.plan_path` still matches the current reviewed plan. Migrate/validate the stored state shape first, run the review-marker preflight, parse the phase list, and verify each stored `completed_phases` entry matches a contiguous window of parsed phases at its recorded document positions. A Codex-owned suffix may begin after earlier phases already checked complete in `## Progress`; every phase before that window must be checked complete, and edits/insertion within or gaps inside the stored window still fail closed. Only after this check may a refreshed marker resync `state.plan_content_hash`. On match, restore any recorded paused stash, continue from `phase_index`, and refresh `state.resume_base_sha = git rev-parse HEAD` so the rogue-commit check (Step 8) treats any user commits made during handback as the new phase baseline rather than as subagent commits.
 - If present and the stored plan path/hash do not match the current reviewed plan after resume preflight resync: hard-stop and tell the user to `--abort-run` before starting over.
 - If present without `--resume`: warn, print state summary, suggest `--resume` or `--abort-run`, exit without entering the phase loop.
-- If absent: initialise with `plan_content_hash = compute_plan_hash(plan)`, `base_sha = git rev-parse HEAD`, `phase_index = 0`, `current_phase_title = ""`, `last_summary = ""`, `iteration_count = 0`, `stall_signatures = []`, `stall_count = 0`, `autonomous = false`, `plan_id = sha1(abs(plan_path))[:12]`, `state_author = "codex"`, `schema_version = 2`, `status = "running"`.
+- If absent: initialise with `plan_content_hash = compute_plan_hash(plan)`, `base_sha = git rev-parse HEAD`, `phase_index = 0`, `current_phase_title = ""`, `last_summary = ""`, `iteration_count = 0`, `stall_signatures = []`, `stall_count = 0`, `autonomous = false`, `plan_id = sha1(abs(plan_path))[:12]`, `state_author = "codex"`, `schema_version = 3`, `status = "running"`.
 
-Acquire an advisory lock on the runtime-specific state lock before any write (see `lock.py` shipped with this skill).
+Acquire an advisory lock on the runtime-specific state lock before any write (see `lock.py` shipped with this skill). Save through `_persist_state` to stamp the version and timestamp on every write.
 
 ### 5. Phase parsing
 
@@ -423,7 +423,8 @@ Schema:
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
+  "last_updated": "2026-12-13T10:30:00Z",
   "plan_path": "docs/dev_plans/20260422-feature-conduct-skill.md",
   "plan_content_hash": "<sha1 of plan with marker stripped>",
   "base_sha": "<git sha before phase 1>",
@@ -451,16 +452,22 @@ Schema:
 }
 ```
 
-Unknown fields are ignored by the current algorithm and preserved on write. Codex writes `schema_version = 2`.
+Version history
+
+- v1 stored phase progress and resume metadata. Unversioned state is treated as v1.
+- v2 added CI-parity state.
+- v3 adds `last_updated`, optional `session_id`, and optional `completed_phases[].reviewer_findings`. `_persist_state` stamps `schema_version = 3` and a fresh UTC `last_updated` in `YYYY-MM-DDTHH:MM:SSZ` format on every save. Codex has no verified session ID source and leaves `session_id` absent in state it creates. `reviewer_findings` is reserved for the phase reviewer's findings. Missing v3 fields stay absent on load.
+
+`aborted` and `preflight_fail` are result-only statuses. All persisted statuses appear in the `status` field above.
 
 Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed. The resolved test command and `--no-tests` are per invocation.
 
 Loader compatibility:
 
-- Missing `schema_version` is treated as `1`.
-- Known versions `1` and `2` load normally and are rewritten as the current Codex schema on the next save.
-- Unknown integer versions `>=1` load the known subset, preserve unknown fields for round-trip, and emit one one-shot warning: `state file written by newer schema_version=<n>; reading known fields only`.
-- `incompatible_with_pre_vN: true` or any positive integer hard-fails with `state file requires a newer conduct loader (incompatible_with_pre_vN=<value>); upgrade the conduct skill or remove the state file to start fresh`. `false` and `0` pass.
+- Known versions `1`, `2`, and `3` load without a schema warning. Loading leaves the file on disk unchanged.
+- Unknown integer versions above `3` load the known fields, preserve unknown fields for round-trip, and emit one warning per process: `state file written by newer schema_version=<n>; reading known fields only`.
+- `incompatible_with_pre_vN` hard-fails when set to `true` or any positive integer. The loader reports `state file requires a newer conduct loader (incompatible_with_pre_vN=<value>); upgrade the conduct skill or remove the state file to start fresh`. `false` and `0` pass.
+- Mid-run downgrades are unsupported. An older writer stamps its own schema version when it saves.
 
 Progress fields:
 

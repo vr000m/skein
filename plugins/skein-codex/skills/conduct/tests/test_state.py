@@ -1,10 +1,7 @@
-"""Tests for state-file schema round-trip and lockfile semantics.
+"""Tests for the documented state-file schema and lockfile semantics.
 
-The schema test asserts the JSON round-trip for the documented keys; it does
-not assert against any runtime code that writes the state file (main Codex
-writes it via the skill flow). Lock tests exercise acquire, release,
-contention, flock safety, and stale fallback-lockdir handling on
-``lock.StateLock``.
+Lock tests exercise acquire, release, contention, flock safety, and stale
+fallback-lockdir handling on ``lock.StateLock``.
 """
 
 from __future__ import annotations
@@ -16,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from conduct import conductor
 from conduct.lock import (
     STALE_SECONDS,
     LockError,
@@ -26,51 +24,21 @@ from conduct.lock import (
     main as lock_main,
 )
 
-STATE_REQUIRED_KEYS = {
-    "schema_version",
-    "plan_path",
-    "plan_content_hash",
-    "base_sha",
-    "phase_index",
-    "current_phase_title",
-    "completed_phases",
-    "last_summary",
-    "iteration_count",
-    "status",
-    "blocker",
-    "paused_stash_rev",
-}
 
-
-def test_state_schema_round_trip(tmp_path: Path):
-    state = {
-        "schema_version": 2,
-        "plan_path": "docs/dev_plans/example.md",
-        "plan_content_hash": "a" * 40,
-        "base_sha": "b" * 40,
-        "phase_index": 2,
-        "current_phase_title": "Scaffolding",
-        "completed_phases": [
-            {
-                "index": 1,
-                "label": "1",
-                "title": "First",
-                "commit_sha": "c" * 40,
-                "tests": "passed",
-                "iterations": 1,
-            }
-        ],
-        "last_summary": "All good.",
-        "iteration_count": 0,
-        "status": "awaiting_user",
-        "blocker": None,
-        "paused_stash_rev": None,
+def test_documented_state_schema_matches_conductor():
+    skill = Path(conductor.__file__).with_name("SKILL.md").read_text()
+    state_section = skill.split("\n## State File\n", 1)[1].split("\n## ", 1)[0]
+    state = json.loads(state_section.split("```json\n", 1)[1].split("\n```", 1)[0])
+    fields_documented_in_prose = {
+        "completed_phases[].reviewer_findings",
+        "incompatible_with_pre_vN",
+        "session_id",
     }
-    assert STATE_REQUIRED_KEYS.issubset(state.keys())
-    path = tmp_path / "state.json"
-    path.write_text(json.dumps(state))
-    loaded = json.loads(path.read_text())
-    assert loaded == state
+    assert set(state) | fields_documented_in_prose == conductor.STATE_FIELDS
+    assert set(state["status"].split(" | ")) == conductor.PERSISTED_STATUSES
+    assert state["schema_version"] == conductor.STATE_SCHEMA_VERSION
+    for name in fields_documented_in_prose | conductor.RESULT_ONLY_STATUSES:
+        assert f"`{name}`" in state_section
 
 
 def test_lock_acquire_and_release_roundtrip(tmp_path: Path):

@@ -34,6 +34,7 @@ import time
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -80,56 +81,61 @@ _RUNTIME_AUTHOR = "claude"
 _UNKNOWN_SCHEMA_VERSION_WARNED: bool = False
 
 
-# Tolerated-extras field set for the v2 "known subset" forward-compat contract.
-# Future versions add only optional fields or fields with documented safe
-# defaults; required-semantics fields require an ``incompatible_with_pre_vN:
-# true`` marker that older loaders hard-fail on.
-_V1_KNOWN_FIELDS = frozenset(
+# Current state schema version, stamped on every save by ``_persist_state``.
+# Versions 1 and 2 (and an absent version) load unchanged; a newer version
+# loads the known subset with a one-shot warning.
+_STATE_SCHEMA_VERSION = 3
+
+# Statuses a state file can carry on disk.
+PERSISTED_STATUSES = frozenset(
     {
-        "plan_path",
-        "plan_content_hash",
-        "base_sha",
-        "resume_base_sha",
-        "phase_index",
-        "current_phase_title",
-        "completed_phases",
-        "last_summary",
-        "iteration_count",
-        "status",
-        "blocker",
+        "awaiting_ci_parity",
+        "awaiting_user",
+        "blocked",
+        "ci_failed",
+        "complete",
+        "paused",
+        "running",
+        "schema_error",
+    }
+)
+
+# Statuses only a ConductResult can carry; never written to state.
+RESULT_ONLY_STATUSES = frozenset({"aborted", "preflight_fail"})
+
+# Persisted top-level keys, plus the nested completed_phases[].reviewer_findings
+# entry-key. Future versions add only optional fields or fields with documented
+# safe defaults; required-semantics fields need ``incompatible_with_pre_vN:
+# true``, which older loaders hard-fail on.
+STATE_FIELDS = frozenset(
+    {
         "_internal",
-        # Tolerated extras introduced in Phase 1 (still schema_version=1):
-        "stall_signatures",
-        "stall_count",
+        "base_sha",
+        "blocker",
+        "ci_parity_dispatched",
+        "ci_parity_missing_resume_count",
+        "ci_parity_request",
+        "ci_parity_request_written_at",
+        "ci_parity_result",
+        "completed_phases",
+        "completed_phases[].reviewer_findings",
+        "current_phase_title",
+        "iteration_count",
+        "last_summary",
+        "last_updated",
+        "phase_index",
+        "plan_content_hash",
         "plan_id",
-        "state_author",
+        "plan_path",
+        "resume_base_sha",
         "schema_version",
-        # Phase 3 (schema_version=2) additions:
-        "ci_parity_request",
-        "ci_parity_request_written_at",
-        "ci_parity_result",
-        "ci_parity_dispatched",
-        "ci_parity_missing_resume_count",
+        "session_id",
+        "stall_count",
+        "stall_signatures",
+        "state_author",
+        "status",
     }
 )
-
-
-# Phase 3 fields whose presence on a state write triggers a v2 serialization.
-# When any of these are set, ``_persist_state`` stamps ``schema_version: 2``.
-_PHASE_3_STATE_FIELDS = frozenset(
-    {
-        "ci_parity_request",
-        "ci_parity_request_written_at",
-        "ci_parity_result",
-        "ci_parity_dispatched",
-        "ci_parity_missing_resume_count",
-    }
-)
-
-
-# Current state schema version this runtime knows how to write fully. Loader
-# tolerates older / newer files per the forward-compat contract.
-_STATE_SCHEMA_VERSION = 2
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +255,7 @@ class ConductOptions:
 
 @dataclass
 class ConductResult:
-    status: str  # 'awaiting_user' | 'blocked' | 'schema_error' | 'complete' | 'preflight_fail' | 'awaiting_ci_parity'
+    status: str  # PERSISTED_STATUSES | RESULT_ONLY_STATUSES
     state: dict
     summary: str
     next_command: str | None = None
@@ -803,9 +809,14 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
             )
         # Forward-compat: handle unknown schema_version BEFORE backfill so the
         # warning fires against the raw on-disk value. Known set right now is
-        # {absent, 1, 2}; Phase 1 writes 1, Phase 3 will write 2.
+        # {absent, 1, 2, 3}.
         sv = state.get("schema_version")
-        if sv is not None and isinstance(sv, int) and sv >= 1 and sv not in (1, 2):
+        if (
+            sv is not None
+            and isinstance(sv, int)
+            and sv >= 1
+            and sv not in (1, 2, _STATE_SCHEMA_VERSION)
+        ):
             _maybe_warn_unknown_schema_version(sv)
         # Backfill keys that older state files may be missing so the on-disk
         # schema converges to what SKILL.md documents. Persist immediately so
@@ -850,19 +861,18 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
         "stall_count": 0,
         "plan_id": _compute_cross_runtime_plan_id(opts.plan_path),
         "state_author": _RUNTIME_AUTHOR,
-        "schema_version": 1,
+        "schema_version": _STATE_SCHEMA_VERSION,
     }
     _persist_state(opts, state)
     return state
 
 
 def _persist_state(opts: ConductOptions, state: dict) -> None:
-    # Phase 3: bump on-disk ``schema_version`` to 2 once any of the
-    # ci_parity_* fields are present in the in-memory state. Phases 1-2 keep
-    # writing 1; the loader treats unknown ≥1 with a one-shot warning so older
-    # readers still degrade gracefully.
-    if any(field in state for field in _PHASE_3_STATE_FIELDS):
-        state["schema_version"] = _STATE_SCHEMA_VERSION
+    state["schema_version"] = _STATE_SCHEMA_VERSION
+    state["last_updated"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if session_id:
+        state["session_id"] = session_id
     sp = _state_path(opts)
     _ensure_safe_conduct_dir(opts.repo_root)
     _safe_write_text(sp, json.dumps(state, indent=2))

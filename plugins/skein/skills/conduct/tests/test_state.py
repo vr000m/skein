@@ -13,6 +13,7 @@ import os
 import time
 from pathlib import Path
 
+import conductor
 import pytest
 from lock import STALE_SECONDS, LockError, StateLock
 
@@ -28,6 +29,12 @@ STATE_REQUIRED_KEYS = {
     "status",
     "blocker",
 }
+
+
+def test_required_keys_are_known_state_fields():
+    assert STATE_REQUIRED_KEYS <= conductor.STATE_FIELDS
+    assert {"last_updated", "session_id"} <= conductor.STATE_FIELDS
+    assert not hasattr(conductor, "_PHASE_3_STATE_FIELDS")
 
 
 def test_state_schema_round_trip(tmp_path: Path):

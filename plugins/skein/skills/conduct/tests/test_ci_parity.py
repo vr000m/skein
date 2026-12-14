@@ -43,6 +43,7 @@ from _scaffold import (
 )
 from ci_parity import detect_ci_entrypoint
 from conductor import (
+    _STATE_SCHEMA_VERSION,
     CIParitySpawnRequest,
     ConductOptions,
     _ci_parity_result_path,
@@ -1345,7 +1346,7 @@ def _seed_awaiting_state(repo: Path, plan: Path, written_at: float, **overrides)
     sp.parent.mkdir(parents=True, exist_ok=True)
     state = {
         "plan_path": str(plan),
-        "schema_version": 2,
+        "schema_version": _STATE_SCHEMA_VERSION,
         "completed_phases": [{"label": "1", "title": "Phase 1", "commit_sha": "abc"}],
         "iteration_count": 0,
         "status": "awaiting_ci_parity",

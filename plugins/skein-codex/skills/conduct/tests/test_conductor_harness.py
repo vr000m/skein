@@ -1800,6 +1800,8 @@ def test_pause_phase_stashes_and_marks_state(repo):
     assert result.status == "paused"
     state = json.loads(state_file.read_text())
     assert state["status"] == "paused"
+    assert state["schema_version"] == 3
+    assert "last_updated" in state
     assert state["paused_stash_rev"]
     stash = _git(["stash", "list"], repo).stdout
     assert "conduct-pause-phase" in stash
@@ -1813,7 +1815,7 @@ def test_resume_restores_paused_stash_before_continuing(repo):
     state_file.write_text(
         json.dumps(
             {
-                "schema_version": 2,
+                "schema_version": conductor.STATE_SCHEMA_VERSION,
                 "plan_path": str(plan),
                 "plan_content_hash": compute_plan_hash(plan),
                 "base_sha": _git(["rev-parse", "HEAD"], repo).stdout.strip(),
@@ -3039,9 +3041,38 @@ def test_state_file_includes_documented_contract_keys(repo):
         "blocker",
         "paused_stash_rev",
     }.issubset(state)
-    assert state["schema_version"] == 2
+    assert set(state) <= conductor.STATE_FIELDS
+    assert state["schema_version"] == 3
+    assert "last_updated" in state
+    assert "session_id" not in state
     assert state["plan_content_hash"] == compute_plan_hash(plan)
     assert state["last_summary"] == result.summary
+
+
+def test_status_constants_match_conductor_literals():
+    tree = ast.parse(Path(conductor.__file__).read_text())
+    persisted = set()
+    results = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Assign(
+                targets=[
+                    ast.Subscript(
+                        value=ast.Name(id="state"), slice=ast.Constant(value="status")
+                    )
+                ],
+                value=ast.Constant(value=status),
+            ):
+                persisted.add(status)
+            case ast.Call(func=ast.Name(id="ConductResult"), keywords=keywords):
+                results.update(
+                    kw.value.value
+                    for kw in keywords
+                    if kw.arg == "status" and isinstance(kw.value, ast.Constant)
+                )
+
+    assert persisted == conductor.PERSISTED_STATUSES
+    assert results - persisted == conductor.RESULT_ONLY_STATUSES
 
 
 def test_resume_migrates_legacy_state_file_without_schema_version(repo):
@@ -3095,7 +3126,7 @@ def test_resume_migrates_legacy_state_file_without_schema_version(repo):
     )
     assert result.status == "awaiting_user"
     migrated = json.loads(state_path.read_text())
-    assert migrated["schema_version"] == 2
+    assert migrated["schema_version"] == 3
     assert "paused_stash_rev" in migrated
 
 
@@ -3163,7 +3194,7 @@ def _phase1_opts(repo: Path, plan: Path, **overrides) -> ConductOptions:
 
 def _bound_state() -> dict:
     return {
-        "schema_version": 2,
+        "schema_version": conductor.STATE_SCHEMA_VERSION,
         "plan_path": "docs/dev_plans/example.md",
         "plan_content_hash": "a" * 40,
         "base_sha": "b" * 40,
@@ -3501,7 +3532,7 @@ def test_pre_phase_1_state_files_load_cleanly_under_new_loader(repo):
 
     migrated = conductor._normalize_loaded_state(conductor._migrate_loaded_state(state))
 
-    assert migrated["schema_version"] == conductor.STATE_SCHEMA_VERSION
+    assert migrated["schema_version"] == 1
     assert migrated["stall_signatures"] == []
     assert migrated["stall_count"] == 0
     assert migrated["state_author"] == "codex"
@@ -3517,7 +3548,7 @@ def test_incompatible_with_pre_vn_loader_hard_fails(marker):
 
 @pytest.mark.parametrize("marker", [False, 0, None])
 def test_false_or_zero_incompatible_marker_passes(marker):
-    state = _bound_state() | {"schema_version": 2, "incompatible_with_pre_vN": marker}
+    state = _bound_state() | {"incompatible_with_pre_vN": marker}
 
     migrated = conductor._normalize_loaded_state(conductor._migrate_loaded_state(state))
 
@@ -3533,7 +3564,7 @@ def test_unknown_schema_version_99_loader_warns_once(
 
     loaded = conductor._normalize_loaded_state(conductor._migrate_loaded_state(state))
 
-    assert loaded["schema_version"] == conductor.STATE_SCHEMA_VERSION
+    assert loaded["schema_version"] == 99
     assert (
         capsys.readouterr().err.count(
             "state file written by newer schema_version=99; reading known fields only"
@@ -3625,7 +3656,10 @@ def test_cross_runtime_schema_divergence_phases_1_2_both_load_each_other(repo):
         "plan_id": "abc123def456",
     }
 
-    for state_author, schema_version in [("claude", 1), ("codex", 2)]:
+    for state_author, schema_version in [
+        ("claude", 1),
+        ("codex", conductor.STATE_SCHEMA_VERSION),
+    ]:
         loaded = conductor._normalize_loaded_state(
             conductor._migrate_loaded_state(
                 base | {"state_author": state_author, "schema_version": schema_version}

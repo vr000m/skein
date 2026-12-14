@@ -195,7 +195,13 @@ def _write_result(path: Path, text: str) -> None:
     conductor._write_ci_parity_result(path, text)
 
 
-def _seed_awaiting_state(repo: Path, plan: Path, written_at: float) -> str:
+def _seed_awaiting_state(
+    repo: Path,
+    plan: Path,
+    written_at: float,
+    *,
+    schema_version: int = conductor.STATE_SCHEMA_VERSION,
+) -> str:
     plan_id = conductor._compute_cross_runtime_plan_id(plan)
     head = _git(["rev-parse", "HEAD"], repo).stdout.strip()
     opts = ConductOptions(
@@ -206,7 +212,7 @@ def _seed_awaiting_state(repo: Path, plan: Path, written_at: float) -> str:
     sp.write_text(
         json.dumps(
             {
-                "schema_version": conductor.STATE_SCHEMA_VERSION,
+                "schema_version": schema_version,
                 "plan_path": str(plan),
                 "plan_content_hash": compute_plan_hash(plan),
                 "base_sha": head,
@@ -1192,10 +1198,15 @@ def test_skip_ci_parity_shortcuts_and_preserves_awaiting_artifacts(repo) -> None
     assert result_path.exists()
 
 
-def test_ci_parity_result_file_present_valid_consumes_and_moves(repo) -> None:
+@pytest.mark.parametrize("schema_version", [2, conductor.STATE_SCHEMA_VERSION])
+def test_ci_parity_result_file_present_valid_consumes_and_moves(
+    repo, schema_version
+) -> None:
     plan = _scratch_plan(repo, _plan_with_phases(1))
     written_at = time.time()
-    plan_id = _seed_awaiting_state(repo, plan, written_at)
+    plan_id = _seed_awaiting_state(
+        repo, plan, written_at, schema_version=schema_version
+    )
     result_path = _result_path(repo, plan, plan_id)
     _write_result(result_path, _ci_parity_report(plan_id, written_at, "passed"))
 
@@ -1204,6 +1215,9 @@ def test_ci_parity_result_file_present_valid_consumes_and_moves(repo) -> None:
     assert result.status == "complete"
     assert result.state["ci_parity_result"]["status"] == "passed"
     assert result.state["ci_parity_missing_resume_count"] == 0
+    saved = json.loads(next(result_path.parent.glob("state-codex-*.json")).read_text())
+    assert saved["schema_version"] == 3
+    assert "last_updated" in saved
     assert not result_path.exists()
     assert list(result_path.parent.glob(f"ci-parity-result-{plan_id}.consumed-*.json"))
 
