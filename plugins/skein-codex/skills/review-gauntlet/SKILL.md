@@ -461,7 +461,7 @@ run_design_delta_sink() {
     -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES "$GIT_BIN" -C "$REPO_ROOT")
   . "$SKILL_DIR"/lib/state-path-guard.sh
   design_delta_write_path_is_untracked() {
-    local path="$1" rel git_root tracked_output
+    local path="$1" rc=0
     gauntlet_assert_no_symlink "$path" design-delta-sink || return 1
     if [[ -e "$path" || -L "$path" ]]; then
       [[ -f "$path" && ! -L "$path" ]] || {
@@ -469,24 +469,13 @@ run_design_delta_sink() {
         return 1
       }
     fi
-    case "$path" in
-      "$REPO_ROOT"/*) rel="${path#"$REPO_ROOT"/}" ;;
-      *) return 0 ;;
+    gauntlet_path_is_untracked "$path" "$REPO_ROOT" || rc=$?
+    case "$rc" in
+      0 | 3) return 0 ;;
+      1) echo "warning: refusing to write tracked design delta path: ${path#"$REPO_ROOT"/}" >&2 ;;
+      *) echo "warning: cannot classify design delta write path: ${path#"$REPO_ROOT"/}" >&2 ;;
     esac
-    if ! git_root="$("${clean_git[@]}" rev-parse --show-toplevel 2>/dev/null)" ||
-      [[ "$git_root" != "$REPO_ROOT" ]]; then
-      echo "warning: cannot verify reviewed checkout for design delta write: $rel" >&2
-      return 1
-    fi
-    if ! tracked_output="$("${clean_git[@]}" ls-files -- ":(icase,literal)$rel" 2>/dev/null)"; then
-      echo "warning: cannot classify design delta write path: $rel" >&2
-      return 1
-    fi
-    if [[ -n "$tracked_output" ]]; then
-      echo "warning: refusing to write tracked design delta path: $rel" >&2
-      return 1
-    fi
-    return 0
+    return 1
   }
   design_delta_single_link_file() {
     local path="$1" links
@@ -939,30 +928,12 @@ After each accepted fixer round, derive `current_touched_seams_json` from the ve
 seam_tripwire_file="$run_dir/seam-tripwire.json"
 . "$SKILL_DIR"/lib/state-path-guard.sh
 seam_tripwire_write_path_is_untracked() {
-  local path="$1" repo_root rel git_bin env_bin git_root tracked_output
-  git_bin="$(command -v git || true)"
-  env_bin="$(command -v env || true)"
-  [[ -n "$git_bin" && -x "$git_bin" && -n "$env_bin" && -x "$env_bin" ]] || return 1
+  local path="$1"
   gauntlet_assert_no_symlink "$path" seam-tripwire || return 1
   if [[ -e "$path" || -L "$path" ]]; then
     [[ -f "$path" && ! -L "$path" ]] || return 1
   fi
-  repo_root="$("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-    -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    "$git_bin" -C "$run_dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
-  repo_root="$(cd "$repo_root" 2>/dev/null && pwd -P)" || return 1
-  case "$path" in
-    "$repo_root"/*) rel="${path#"$repo_root"/}" ;;
-    *) return 1 ;;
-  esac
-  git_root="$("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-    -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    "$git_bin" -C "$repo_root" rev-parse --show-toplevel 2>/dev/null)" || return 1
-  [[ "$git_root" == "$repo_root" ]] || return 1
-  tracked_output="$("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-    -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    "$git_bin" -C "$repo_root" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" || return 1
-  [[ -z "$tracked_output" ]]
+  gauntlet_path_is_untracked "$path"
 }
 gauntlet_assert_no_symlink "$seam_tripwire_file" seam-tripwire || exit 1
 seam_tripwire_write_path_is_untracked "$seam_tripwire_file" || exit 1
@@ -1042,7 +1013,7 @@ If the fixer's summary claims edits, commits, or a test addition that the live d
 
 For a finding about a contract - reader/writer pair, state matrix, validator/producer, serialization pair, or similar - the conductor, not the fixer's self-declaration, decides whether Guardrail 8 applies. Also check that the fixer's report carries the contract statement, justifies any one-sided fix, and includes a whole-space test plus its mutation-check result. Confirm that the diff shows the test. If a Guardrail 8 fix lacks the contract statement, whole-space test, or mutation result, dispatch one follow-up fixer in the same round whose brief names the missing piece. If that follow-up still lacks it, the edit stays in the tree but is not counted as applied: the finding stays open and out of `claimed` and the `--claimed-keys` file. The conductor does not revert the edit.
 
-Persist each such open finding as exactly one JSON object per finding key in `$run_dir/open-guardrail8.jsonl`, one object per line with string fields `key`, `file`, and `summary` plus integer `round`; replace an existing line for the same key instead of duplicating it. Before every create, replace, append, truncate, or delete, use one predicate that applies the state-path guard, accepts only an absent path or an existing regular non-symlink file, and runs the seam-tripwire block's scrubbed-Git `:(icase,literal)` trackedness query: tracked, differently-cased tracked, non-regular, or indeterminate means refuse without changing the file; only a proven-untracked safe type is writable. `--resume` reads this file. Remove an entry only when a later fixer report supplies its contract statement, whole-space test, and mutation result and the conductor's Guardrail 4 check passes. Every subsequent round sets `--quarantine <N>` to the design-conflict queue size plus the line count still present in this file, and the terminal report names those entries; a later clean round therefore remains `success_with_quarantine` while any entry survives. Proceed to the ledger call with only the durable tally the repository confirms.
+Persist each such open finding as exactly one JSON object per finding key in `$run_dir/open-guardrail8.jsonl`, one object per line with string fields `key`, `file`, and `summary` plus integer `round`; replace an existing line for the same key instead of duplicating it. Before every create, replace, append, truncate, or delete, use one predicate that applies the state-path guard, accepts only an absent path or an existing regular non-symlink file, and runs `gauntlet_path_is_untracked` from `lib/state-path-guard.sh` (the scrubbed-Git `:(icase,literal)` trackedness query the seam-tripwire block also uses): tracked, differently-cased tracked, non-regular, or indeterminate means refuse without changing the file; only a proven-untracked safe type is writable. `--resume` reads this file. Remove an entry only when a later fixer report supplies its contract statement, whole-space test, and mutation result and the conductor's Guardrail 4 check passes. Every subsequent round sets `--quarantine <N>` to the design-conflict queue size plus the line count still present in this file, and the terminal report names those entries; a later clean round therefore remains `success_with_quarantine` while any entry survives. Proceed to the ledger call with only the durable tally the repository confirms.
 
 ### Guardrail 5 - run the full CI recipe after every fixer round
 

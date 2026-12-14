@@ -219,6 +219,82 @@ def test_shared_six_hex_prefix_gets_eight_hex_ids(monkeypatch):
     assert ids[keys["other"]] == "F-123456"
 
 
+def shell_ids(keys):
+    source = FINDINGS_LEDGER_SH.read_text()
+    defn = re.search(r"def shared_prefixes:.*?from_entries;", source, re.DOTALL)
+    expr = re.search(r'id: (\("F-" \+ \$key\[0:.*?\]\)),\n', source)
+    assert defn and expr, "findings-ledger.sh id rule moved"
+    program = (
+        defn[0]
+        + " sort as $k | ($k | shared_prefixes) as $shared"
+        + f" | [$k[] as $key | {{key: $key, value: {expr[1]}}}] | from_entries"
+    )
+    result = subprocess.run(
+        ["jq", "-c", program],
+        input=json.dumps(keys).encode(),
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def py_ids(keys, monkeypatch):
+    by_summary = {str(i): key for i, key in enumerate(keys)}
+    monkeypatch.setattr(
+        pi_findings, "finding_key", lambda f, ln, c, summary: by_summary[summary]
+    )
+    report = pi_findings.derive_findings(
+        ledger_of(outcome(gate([row(summary=s) for s in by_summary])))
+    )
+    return {r["key"]: r["id"] for r in report["findings"]}
+
+
+def keys_sharing(n):
+    base = "0123456789abcdef" * 3
+    left = base[:n] + "0" + "1" * (39 - n)
+    right = base[:n] + "f" + "2" * (39 - n)
+    return [left[:40], right[:40], "e" * 40]
+
+
+@pytest.mark.parametrize("shared", range(40))
+def test_display_ids_match_shell_for_every_shared_prefix(shared, monkeypatch):
+    keys = keys_sharing(shared)
+    ids = py_ids(keys, monkeypatch)
+    assert ids == shell_ids(keys)
+    assert len(set(ids.values())) == len(keys)
+
+
+def test_display_ids_match_shell_for_reported_collision(monkeypatch):
+    keys = [py_key(row(category="Logic", summary=s)) for s in ("11699", "102668")]
+    assert keys[0][:8] == keys[1][:8]
+    ids = py_ids(keys, monkeypatch)
+    assert ids == shell_ids(keys)
+    assert ids[keys[0]] != ids[keys[1]]
+
+
+def test_display_ids_match_shell_for_mixed_key_set(monkeypatch):
+    keys = [k for n in (0, 3, 6, 7, 8, 9, 15) for k in keys_sharing(n)[:2]]
+    keys += [py_key(row(summary=str(i))) for i in range(200)]
+    keys = sorted(set(keys))
+    ids = py_ids(keys, monkeypatch)
+    assert ids == shell_ids(keys)
+    assert len(set(ids.values())) == len(keys)
+
+
+def test_review_gauntlet_does_not_import_the_report_writer():
+    probe = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import review_gauntlet; "
+        "print('pi_findings' in sys.modules)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(REPO / "plugins/skein-pi/lib")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "False"
+
+
 def test_non_string_field_row_is_skipped_and_counted():
     good = row()
     report = pi_findings.derive_findings(
@@ -318,6 +394,27 @@ def test_write_findings_cli(tmp_path):
     )
     assert (tmp_path / "gauntlet.findings.json").exists()
     assert re.search(r"F-[0-9a-f]{6}", result.stdout)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "ascii"])
+@pytest.mark.parametrize(
+    "field", [{"summary": "x\udc00y"}, {"file": "a\udfff.py"}, {"line": "\ud800"}]
+)
+def test_write_findings_cli_prints_table_for_lone_surrogates(tmp_path, field, encoding):
+    path = tmp_path / "gauntlet.json"
+    pi_ledger.PiLedger(path, "t").append(outcome(gate([row(**field)])))
+    result = subprocess.run(
+        [sys.executable, str(REPO / "plugins/skein-pi/lib/pi_findings.py"), str(path)],
+        capture_output=True,
+        env={"PYTHONIOENCODING": encoding, "PATH": "/usr/bin:/bin"},
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    table = result.stdout.decode("utf-8")
+    assert len(table.splitlines()) == 3
+    assert re.search(r"F-[0-9a-f]{6}", table)
+    if "line" not in field:
+        assert "\ufffd" in table
 
 
 def test_write_findings_refuses_symlinked_output(tmp_path):
@@ -430,11 +527,19 @@ CELL_FIXTURES = [
     "pipe | amp & back\\slash *star* _under_",
     "new\nline\rcarriage\ttab\x7fdel\x85nel\x00nul",
     "ünï 日本語 \U0001f600 &amp; already",
+    "lone \udc00 low and \udfff end",
 ]
 
 
 def test_cell_matches_shell_cell():
     assert [pi_findings._cell(v) for v in CELL_FIXTURES] == shell_cell(CELL_FIXTURES)
+
+
+@pytest.mark.parametrize("point", [0xD800, 0xDA00, 0xDBFF, 0xDC00, 0xDE00, 0xDFFF])
+def test_cell_is_utf8_encodable_for_any_surrogate(point):
+    text = pi_findings._cell(f"a{chr(point)}b")
+    assert text == "a\ufffdb"
+    text.encode("utf-8")
 
 
 def test_render_table_escapes_untrusted_cells():
@@ -454,6 +559,10 @@ def test_report_contract_skips_findings_when_no_ledger_exists(tmp_path):
     contract = skill.split("## Report contract", 1)[1]
     assert "where the target's ledger file exists" in " ".join(contract.split())
     assert "never creates a ledger" in contract
+    step = " ".join(contract.split("A `zero_runnable_gates`", 1)[0].split())
+    assert "`python3 lib/pi_findings.py <ledger path>`" in step
+    assert "or call `pi_findings.write_findings`" not in step
+    assert "Do not call `pi_findings.write_findings` alone" in step
     with pytest.raises(ValueError, match="not found"):
         pi_findings.write_findings(tmp_path / "absent.json")
 

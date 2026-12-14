@@ -190,8 +190,16 @@ results = persisted | read("RESULT_ONLY_STATUSES")
 keys, statuses, returned = set(), set(), set()
 
 
+# Names a writer binds a whole state dict to (load, Codex normalisation and
+# migration, Claude legacy bootstrap), and the phase entry whose subscript
+# writes are nested completed_phases[] fields.
+STATE_NAMES = {"state", "normalized", "migrated", "parsed"}
+ENTRY_NAMES = {"completed"}
+INIT_FUNCS = {"_init_state"}
+
+
 def is_state(node):
-    return isinstance(node, ast.Name) and node.id == "state"
+    return isinstance(node, ast.Name) and node.id in STATE_NAMES
 
 
 def literal(node):
@@ -200,7 +208,20 @@ def literal(node):
     return None
 
 
-for node in ast.walk(ast.parse(open(src).read())):
+def add_dict(node):
+    keys.update(k.value for k in node.keys if literal(k))
+    for k, v in zip(node.keys, node.values):
+        if literal(k) == "status" and literal(v):
+            statuses.add(v.value)
+
+
+tree = ast.parse(open(src).read())
+for fn in ast.walk(tree):
+    if isinstance(fn, ast.FunctionDef) and fn.name in INIT_FUNCS:
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict):
+                add_dict(node.value)
+for node in ast.walk(tree):
     if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         for t in targets:
@@ -208,11 +229,15 @@ for node in ast.walk(ast.parse(open(src).read())):
                 keys.add(t.slice.value)
                 if t.slice.value == "status" and literal(node.value):
                     statuses.add(node.value.value)
-            if isinstance(t, ast.Name) and t.id == "state" and isinstance(node.value, ast.Dict):
-                keys.update(k.value for k in node.value.keys if literal(k))
-                for k, v in zip(node.value.keys, node.value.values):
-                    if literal(k) == "status" and literal(v):
-                        statuses.add(v.value)
+            if (
+                isinstance(t, ast.Subscript)
+                and isinstance(t.value, ast.Name)
+                and t.value.id in ENTRY_NAMES
+                and literal(t.slice)
+            ):
+                keys.add("completed_phases[]." + t.slice.value)
+            if is_state(t) and isinstance(node.value, ast.Dict):
+                add_dict(node.value)
     if isinstance(node, ast.Call):
         func = node.func
         if (
@@ -316,10 +341,10 @@ else
 	pass "self-check: an extra list entry is reported as a mismatch"
 fi
 
-for drift in 'state["bogus_field"] = 1' 'state["status"] = "bogus_status"' 'ConductResult(status="bogus_result")'; do
+for drift in 'state["bogus_field"] = 1' 'state["status"] = "bogus_status"' 'ConductResult(status="bogus_result")' 'normalized.setdefault("bogus_field", 1)' 'completed["bogus_entry_field"] = 1'; do
 	{
 		cat "$ROOT_DIR/plugins/skein/skills/conduct/conductor.py"
-		printf '\n\ndef _drift(state):\n    %s\n' "$drift"
+		printf '\n\ndef _drift(state, normalized, completed):\n    %s\n' "$drift"
 	} >"$WORK/drift_conductor.py"
 	if scan_writer "$WORK/drift_conductor.py" "$WORK/claude" 2>/dev/null; then
 		fail "self-check: writer drift ($drift) must be reported"
@@ -327,6 +352,20 @@ for drift in 'state["bogus_field"] = 1' 'state["status"] = "bogus_status"' 'Cond
 		pass "self-check: writer drift ($drift) is reported"
 	fi
 done
+
+# A key added to the Codex initializer's returned dict must be reported.
+codex_conductor="$ROOT_DIR/plugins/skein-codex/skills/conduct/conductor.py"
+init_anchor='"state_author": "codex",'
+if [[ "$(grep -cF "$init_anchor" "$codex_conductor")" == 1 ]]; then
+	sed "s/$init_anchor/$init_anchor \"undocumented_field\": 1,/" "$codex_conductor" >"$WORK/drift_codex_init.py"
+	if scan_writer "$WORK/drift_codex_init.py" "$WORK/codex" 2>/dev/null; then
+		fail "self-check: a key added to the Codex _init_state dict must be reported"
+	else
+		pass "self-check: a key added to the Codex _init_state dict is reported"
+	fi
+else
+	fail "self-check: Codex _init_state anchor ($init_anchor) not found exactly once"
+fi
 
 awk '
 	$0 == "```list findings-statuses" { inb = 1 }

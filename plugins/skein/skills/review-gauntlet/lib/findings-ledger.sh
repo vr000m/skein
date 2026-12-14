@@ -75,28 +75,8 @@ guard_regular() {
 	fi
 }
 
-# Same scrubbed-Git trackedness query as convergence-ledger.sh's
-# runtime_path_is_untracked: tracked, case-variant tracked or indeterminate
-# all refuse the write.
 guard_untracked() {
-	local path="$1" dir repo_root rel git_bin env_bin tracked_output
-	git_bin="$(command -v git || true)"
-	env_bin="$(command -v env || true)"
-	if [[ -n "$git_bin" && -x "$git_bin" && -n "$env_bin" && -x "$env_bin" ]] &&
-		dir="$(cd "${path%/*}" && pwd -P)" &&
-		repo_root="$("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-			-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-			"$git_bin" -C "$dir" rev-parse --show-toplevel 2>/dev/null)" &&
-		[[ "$dir" == "$repo_root"/* ]]; then
-		rel="${dir#"$repo_root"/}/${path##*/}"
-		if tracked_output="$("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-			-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-			"$git_bin" -C "$repo_root" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" &&
-			[[ -z "$tracked_output" ]]; then
-			return 0
-		fi
-	fi
-	fail "refusing to write tracked or indeterminate path $path"
+	gauntlet_path_is_untracked "$1" || fail "refusing to write tracked or indeterminate path $1"
 }
 
 read_object() {

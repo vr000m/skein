@@ -42,12 +42,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The checkout helpers run inside command substitutions, where a TMP_DIRS
+# append is lost with the subshell, so they create under one parent that the
+# main shell registered.
+CHECKOUT_ROOT="$(mktemp -d)"
+TMP_DIRS+=("$CHECKOUT_ROOT")
+CHECKOUT_ROOT="$(cd "$CHECKOUT_ROOT" && pwd -P)"
+
 # new_checkout FIXTURE — a git checkout holding .gauntlet/ copied from a fixture.
 new_checkout() {
 	local d
-	d="$(mktemp -d)"
-	d="$(cd "$d" && pwd -P)"
-	TMP_DIRS+=("$d")
+	d="$(mktemp -d "$CHECKOUT_ROOT/checkout.XXXXXX")"
 	git init -q "$d"
 	cp -R "$FIXTURES/$1/gauntlet" "$d/.gauntlet"
 	printf '%s\n' "$d"
@@ -482,9 +487,7 @@ display_fallback() {
 # new_empty_checkout — a git checkout with an empty .gauntlet/ directory.
 new_empty_checkout() {
 	local d
-	d="$(mktemp -d)"
-	d="$(cd "$d" && pwd -P)"
-	TMP_DIRS+=("$d")
+	d="$(mktemp -d "$CHECKOUT_ROOT/checkout.XXXXXX")"
 	git init -q "$d"
 	mkdir -p "$d/.gauntlet"
 	printf '%s\n' "$d"

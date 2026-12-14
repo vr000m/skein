@@ -19,6 +19,11 @@
 #     otherwise. <label> prefixes the diagnostic so each caller keeps its own
 #     wording (`convergence-ledger: …`, `gate_run_bounded: …`, `run-gate: …`).
 #     The caller decides what to do with a refusal; this function never exits.
+#   gauntlet_path_is_untracked <path> [<checkout-root>]
+#     The one scrubbed-Git trackedness query for `.gauntlet/` state (round 2
+#     of the ledger-state-schema gauntlet: three hand-written copies had
+#     drifted). Exit 0 untracked, 1 tracked, 2 indeterminate, 3 outside
+#     <checkout-root> (only when a root is named). See the function.
 #
 # WHY ONE FUNCTION AND NOT A COPY PER CALLER (round 6, F1/F2/F3). Round 5
 # closed "gate-bounded.sh has no symlink guard" by writing a NEW, WEAKER copy
@@ -303,5 +308,78 @@ gauntlet_assert_no_symlink() {
 		parent="$next"
 	done
 
+	return 0
+}
+
+# gauntlet_path_is_untracked <path> [<checkout-root>] — does Git prove that no
+# case-insensitively equal literal path at or below <path> is tracked?
+#
+#   0  untracked (a directory counts only when nothing beneath it is tracked)
+#   1  tracked
+#   2  indeterminate: no git/env binary, `..` in the path, an ancestor that
+#      exists but is not a directory, no checkout around the path, a
+#      <checkout-root> that is not a checkout's top level, or a Git error
+#   3  outside <checkout-root>; returned only when a root is named, so the
+#      caller decides whether a write outside the reviewed checkout is in scope
+#
+# THE PATH IS COMPARED PHYSICALLY. Git prints the physical top level
+# (`/private/tmp/r`, never `/tmp/r`), so the path's deepest existing ancestor
+# is resolved with `pwd -P` and the not-yet-created components below it are
+# appended as spelled. Comparing a lexical spelling against the physical top
+# level instead answered "indeterminate" for every relative path and every
+# path under a symlinked prefix, and with a named root it answered "outside"
+# (fail-open) for an alias of that root. Symlinks inside the checkout are
+# gauntlet_assert_no_symlink's concern, which every caller runs first; this
+# function only classifies the file the path physically names.
+#
+# Git's environment is scrubbed so caller-controlled repository and index
+# overrides cannot change the verdict. A case-insensitive match on a
+# case-sensitive filesystem is an intentional fail-closed false positive.
+gauntlet_path_is_untracked() {
+	local path="$1" root="${2:-}" dir leaf suffix="" phys top rel tracked_output git_bin env_bin
+	local -a scrub=()
+	[[ -n "$path" ]] || return 2
+	git_bin="$(command -v git || true)"
+	env_bin="$(command -v env || true)"
+	[[ -n "$git_bin" && -x "$git_bin" && -n "$env_bin" && -x "$env_bin" ]] || return 2
+	scrub=("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR
+		-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES "$git_bin")
+
+	[[ "$path" == /* ]] || path="$PWD/$path"
+	while [[ "$path" == *//* ]]; do path="${path//\/\///}"; done
+	while [[ "$path" == */./* ]]; do path="${path//\/.\///}"; done
+	while [[ "$path" == */ || "$path" == */. ]]; do
+		[[ "$path" != "/" ]] || return 2
+		path="${path%.}"
+		path="${path%/}"
+	done
+	case "/$path/" in */../*) return 2 ;; esac
+	leaf="${path##*/}"
+	[[ -n "$leaf" ]] || return 2
+	dir="${path%/*}"
+	[[ -n "$dir" ]] || dir="/"
+	while [[ ! -d "$dir" ]]; do
+		[[ ! -e "$dir" && ! -L "$dir" ]] || return 2
+		suffix="/${dir##*/}$suffix"
+		dir="${dir%/*}"
+		[[ -n "$dir" ]] || dir="/"
+	done
+	dir="$(cd -- "$dir" 2>/dev/null && pwd -P)" || return 2
+	phys="${dir%/}$suffix/$leaf"
+
+	if [[ -n "$root" ]]; then
+		root="$(cd -- "$root" 2>/dev/null && pwd -P)" || return 2
+		case "$phys" in "$root"/*) ;; *) return 3 ;; esac
+		top="$("${scrub[@]}" -C "$root" rev-parse --show-toplevel 2>/dev/null)" || return 2
+		[[ "$top" == "$root" ]] || return 2
+	else
+		top="$("${scrub[@]}" -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 2
+	fi
+	case "$phys" in
+	"$top"/*) rel="${phys#"$top"/}" ;;
+	*) return 2 ;;
+	esac
+	tracked_output="$("${scrub[@]}" -C "$top" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" || return 2
+	[[ -z "$tracked_output" ]] || return 1
 	return 0
 }

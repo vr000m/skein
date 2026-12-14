@@ -158,13 +158,13 @@ Version history:
 | 2 | The CI-parity gate fields: `ci_parity_request`, `ci_parity_request_written_at`, `ci_parity_result`, `ci_parity_dispatched`, `ci_parity_missing_resume_count`. |
 | 3 | `last_updated`, `session_id`, `completed_phases[].reviewer_findings`. All optional, none defaulted on load. |
 
-Both runtimes stamp the current version (3) on every save. Loading differs by runtime. The Claude loader saves during a non-resume load, and so stamps 3, whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). On `--resume` the Claude conductor saves only after it has confirmed that the stored `plan_path` matches and the completed phases still match the plan, so a file it rejects stays as it was. The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
+Both runtimes stamp the current version (3) on every save. Loading differs by runtime. The Claude loader saves during a non-resume load, and so stamps 3, whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). On `--resume` the Claude conductor writes nothing until it has confirmed that the stored `plan_path` matches, so a file that belongs to another plan stays as it was. When the plan matches but the completed phases no longer match it, the conductor saves the file once as `blocked` with its `blocker`, which stamps 3 and also writes any v1 backfill and `resume_base_sha`. The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
 
 The new v3 fields:
 
 - `last_updated`: UTC `YYYY-MM-DDTHH:MM:SSZ`, refreshed on every save.
 - `session_id`: best-effort and optional. The Claude conductor copies the `CLAUDE_CODE_SESSION_ID` environment variable on a save when it is set and non-empty, and does not touch the field otherwise. It never removes the field, so it is the last session that saved with the variable set and may be stale. The variable name was observed in a Claude Code process; it is not a documented contract. The Codex conductor never writes the field.
-- `completed_phases[].reviewer_findings`: the mid-phase reviewer's validated findings (`category`, `severity`, `finding`, `suggestion`, unkeyed). Absent means no data was recorded (an old file, or no reviewer ran). `[]` means a reviewer ran and found nothing. `null` is stored for a phase whose `commit_sha` is null. Entries are keyed by document position (`index`) and phase `label`: a resumed run replaces the entry for the same phase rather than appending, and two phases that share a label or a sha keep separate entries. Each row is validated before it is stored: a list with a row that is not an object with string `category` and `severity` is treated as no validated review, and the key stays absent. The findings are raised against the phase; they carry no fixed or open status.
+- `completed_phases[].reviewer_findings`: the mid-phase reviewer's validated findings (`category`, `severity`, `finding`, `suggestion`, unkeyed). Absent means no data was recorded (an old file, or no reviewer ran). `[]` means a reviewer ran and found nothing. `null` is stored for a phase whose `commit_sha` is null. Entries are keyed by document position (`index`) and phase `label`: a resumed run replaces the entry for the same phase rather than appending, and two phases that share a label or a sha keep separate entries. Each row is validated before it is stored: a list with a row that is not an object with string `category`, `severity` and `finding` and a `suggestion` that is a string, null or absent is treated as no validated review, and the key stays absent. So is a list whose JSON encoding exceeds 64 KiB. A save that would make the file larger than the loader's 1 MiB read cap drops `reviewer_findings` from every phase; if the file is still too large the save fails and the previous file stays. The findings are raised against the phase; they carry no fixed or open status.
 
 The two runtimes export different `STATE_FIELDS`. Each list below is that runtime's export, unmodified.
 
@@ -230,7 +230,7 @@ state_author
 status
 ```
 
-Each `completed_phases[]` entry carries `index`, `label`, `title`, `commit_sha`, `tests` and `iterations`, plus `rogue_commit_sha` for a rogue-commit phase. `commit_sha` is null for a rogue-commit phase, and no-op phases can share one sha. `tests` is `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed.
+Each `completed_phases[]` entry carries `index`, `label`, `title`, `commit_sha`, `tests` and `iterations`, plus `rogue_commit_sha` for a rogue-commit phase. `commit_sha` is null for a rogue-commit phase, and no-op phases can share one sha. `tests` is `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed. In both runtimes `phase_index` is the number of `completed_phases` entries after every save that records a phase.
 
 Statuses a state file can carry on disk (`PERSISTED_STATUSES`, identical in both runtimes):
 
@@ -273,7 +273,7 @@ Forward-compat rule: Pi rejects any `schema_version` other than 1 (`PiLedger.rea
 
 ## Pi derived findings
 
-`plugins/skein-pi/lib/pi_findings.py` derives `<ledger-stem>.findings.json` beside the Pi ledger from `rounds[].gates[].findings`, deduplicated by key across gates, plus each round's optional `claimed`. The key is a Python port of `finding-key.sh`; a test pins that the two produce equal keys on shared fixtures. A `zero_runnable_gates` preflight stop on a first run creates no ledger, so it writes no findings file.
+`plugins/skein-pi/lib/pi_findings.py` derives `<ledger-stem>.findings.json` beside the Pi ledger from `rounds[].gates[].findings`, deduplicated by key across gates, plus each round's optional `claimed`. The key is a Python port of `finding-key.sh` in `plugins/skein-pi/lib/pi_finding_key.py`; a test pins that the two produce equal keys on shared fixtures. The `id` follows the gauntlet rule, and a test pins equal ids for the same key set. A `zero_runnable_gates` preflight stop on a first run creates no ledger, so it writes no findings file.
 
 Top-level keys (`schema_version` is 1; `skipped_rows` counts gate rows with no usable key because `file`, `category` or `summary` is not a string or holds a lone high surrogate, or all three are empty, and replaces the gauntlet's `skipped_rounds`):
 
@@ -313,7 +313,7 @@ open
 
 ## What is not promised
 
-- `deferred` derives only from the last round's `quarantine.jsonl` and from `open-guardrail8.jsonl`. A run that ends `success_with_quarantine` after a clean last round prints previously quarantined findings as `open`, as does a run older than the `quarantine.jsonl` file.
+- `deferred` sees only quarantine that a `quarantine.jsonl` file or `open-guardrail8.jsonl` still records. A finding quarantined only in a round without `quarantine.jsonl` (a run older than that file, or a deleted round directory) prints `open`.
 - `root_cause_key` is always null in every file.
 - A ledger without key-tracking cannot tell `claimed` or `fixed` from `open`; the findings file records `tracking: false`.
 - The gauntlet's `fix_oid` assumes the fixer commits its fixes. An uncommitted fix records null.

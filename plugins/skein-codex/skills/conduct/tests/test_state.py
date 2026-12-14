@@ -71,10 +71,10 @@ def test_completion_reports_findings_against_each_phase_commit(
 
     monkeypatch.setattr(conductor, "_git", successful_commit)
     reports = [
-        [{"category": "Bug", "severity": "Important"}],
+        [{"category": "Bug", "severity": "Important", "finding": "f"}],
         [
-            {"category": "Risk", "severity": "Critical"},
-            {"category": "Scope", "severity": "Minor"},
+            {"category": "Risk", "severity": "Critical", "finding": "f"},
+            {"category": "Scope", "severity": "Minor", "finding": "f"},
         ],
     ]
     for position, original_findings in enumerate(reports):
@@ -131,7 +131,7 @@ def test_no_op_phases_keep_distinct_reviews_and_replace_on_resume(
     first = Phase(0, "1", "First")
     second = Phase(1, "2", "Second")
     conductor._commit_phase(opts, state, first, sha, "passed", [])
-    original = [{"category": "Clarity", "severity": "Minor"}]
+    original = [{"category": "Clarity", "severity": "Minor", "finding": "f"}]
     conductor._commit_phase(opts, state, second, sha, "passed", [], original)
 
     assert "reviewer_findings" not in state["completed_phases"][0]
@@ -166,7 +166,7 @@ def test_reviewer_findings_are_null_when_boundary_has_no_commit(boundary_state):
         "b" * 40,
         "passed",
         [],
-        reviewer_findings=[{"category": "Bug", "severity": "Critical"}],
+        reviewer_findings=[{"category": "Bug", "severity": "Critical", "finding": "f"}],
     )
     assert outcome.status == "awaiting_user"
     recorded = state["completed_phases"][0]
@@ -190,6 +190,10 @@ _MALFORMED = {
     "non-string-category": [{"category": 3, "severity": "Minor"}],
     "non-string-severity": [{"category": "Logic", "severity": 3}],
     "mixed": [_VALID[0], None],
+    "missing-finding": [{"category": "Bug", "severity": "Minor"}],
+    "non-string-finding": [{"category": "Bug", "severity": "Minor", "finding": 1}],
+    "non-string-suggestion": [_VALID[0] | {"suggestion": 2}],
+    "oversized": [_VALID[0] | {"finding": "x" * (64 * 1024)}],
 }
 # (findings, commit_sha) -> expected stored value; _ABSENT means no key.
 _ABSENT = object()
@@ -200,6 +204,13 @@ _FINDINGS_CELLS = [
     ("empty-null-sha", [], None, None, "-", "-"),
     ("valid", _VALID, _SHA, _VALID, "1", "Bug (Important)"),
     ("valid-null-sha", _VALID, None, None, "-", "-"),
+    *(
+        (f"valid-suggestion-{name}", rows, _SHA, rows, "1", "Bug (Important)")
+        for name, rows in (
+            ("string", [_VALID[0] | {"suggestion": "fix"}]),
+            ("null", [_VALID[0] | {"suggestion": None}]),
+        )
+    ),
     *(
         (f"malformed-{name}", value, sha, _ABSENT, "-", "-")
         for name, value in _MALFORMED.items()
@@ -332,6 +343,76 @@ def test_boundary_branches_save_the_recorded_phase(boundary_state, monkeypatch, 
     assert recorded["commit_sha"] == (new_head if staged else base)
     assert recorded["reviewer_findings"] == []
     assert recorded.get("no_op", False) is not staged
+
+
+_CAP = conductor._MAX_LEGACY_STATE_BYTES
+_ROW_TEXT = "y" * (60 * 1024)  # one row just under the per-phase budget
+
+
+def _sized_state(phases: int, pad_to: int | None = None) -> dict:
+    state: dict = {"last_summary": "", "status": "running"}
+    for position in range(phases):
+        conductor.record_completed_phase(
+            state,
+            {"index": position, "label": str(position), "commit_sha": _SHA},
+            [_VALID[0] | {"finding": _ROW_TEXT}],
+        )
+    if pad_to is not None:
+        state["schema_version"] = conductor.STATE_SCHEMA_VERSION
+        state["last_updated"] = "2026-01-01T00:00:00Z"
+        size = len(json.dumps(state, indent=2).encode())
+        state["last_summary"] = "z" * (pad_to - size)
+    return state
+
+
+# (phases, pad_to) -> outcome. "kept": findings survive; "dropped": findings
+# removed so the file fits; "refused": no write, prior file unchanged.
+@pytest.mark.parametrize(
+    ("phases", "pad_to", "outcome"),
+    [
+        (0, None, "kept"),
+        (1, None, "kept"),
+        (15, None, "kept"),
+        (17, None, "dropped"),
+        (40, None, "dropped"),
+        (0, _CAP, "kept"),
+        (0, _CAP + 1, "refused"),
+        (2, _CAP + 1, "dropped"),
+    ],
+    ids=[
+        "empty",
+        "one-phase",
+        "under-cap",
+        "just-over-cap",
+        "far-over-cap",
+        "exactly-cap",
+        "cap-plus-one-no-findings",
+        "cap-plus-one-with-findings",
+    ],
+)
+def test_saved_state_always_loads(tmp_path, phases, pad_to, outcome):
+    opts = conductor.ConductOptions(
+        plan_path=tmp_path / "plan.md",
+        repo_root=tmp_path,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+    )
+    conductor._persist_state(opts, {"status": "running"})
+    sp = conductor._state_path(opts)
+    prior = sp.read_bytes()
+    state = _sized_state(phases, pad_to)
+    if outcome == "refused":
+        with pytest.raises(RuntimeError, match="read cap"):
+            conductor._persist_state(opts, state)
+        assert sp.read_bytes() == prior
+        return
+    conductor._persist_state(opts, state)
+    assert sp.stat().st_size <= _CAP
+    loaded = json.loads(conductor._safe_read_state_text(sp))
+    assert loaded == state
+    has_findings = [
+        "reviewer_findings" in entry for entry in loaded.get("completed_phases", [])
+    ]
+    assert has_findings == [outcome == "kept"] * phases
 
 
 def test_repeated_phase_label_completes_every_phase(boundary_state, monkeypatch):

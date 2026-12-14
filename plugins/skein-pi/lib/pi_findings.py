@@ -1,19 +1,18 @@
 """Per-finding table derived from a Pi gauntlet ledger.
 
-Pi has no ``scripts/`` directory to bundle ``finding-key.sh`` into, so the
-key hash is ported here and a test pins byte-equality with the shell version.
+The key comes from ``pi_finding_key``, the port of ``finding-key.sh``.
 The output uses the same record keys as the Claude/Codex ``findings.json``,
 with only the ``claimed`` and ``open`` statuses (Pi keeps no fix evidence).
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sys
 from pathlib import Path
 
+from pi_finding_key import finding_key
 from pi_ledger import PiLedger, _guard, _write
 
 FINDINGS_SCHEMA_VERSION = 1
@@ -35,49 +34,27 @@ FINDING_FIELDS = (
 FINDINGS_TOP_FIELDS = ("schema_version", "tracking", "skipped_rows", "findings")
 FINDINGS_STATUSES = ("claimed", "open")
 
-# jq's Oniguruma ``\s`` is Unicode-aware (matches NBSP, U+2003, U+0085, ...)
-# and Python's ``str`` ``\s`` also covers U+001C-U+001F, which jq does not.
-_JQ_SPACE = re.compile(
-    r"[\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+"
-)
-_HIGH_SURROGATES = re.compile("[\ud800-\udbff]")
-_LOW_SURROGATES = re.compile("[\udc00-\udfff]")
 
+def shared_prefixes(sorted_keys: list[str]) -> dict[str, int]:
+    """Longest prefix each key shares with any other, as ``findings-ledger.sh``.
 
-def _ascii_lower(text: str) -> str:
-    return "".join(c.lower() if "A" <= c <= "Z" else c for c in text)
-
-
-def finding_key(file: object, line: object, category: object, summary: object):
-    """Port of ``scripts/finding-key.sh`` for one finding.
-
-    ``line`` is accepted and ignored, as in the shell version. Returns the
-    40-hex sha1, or ``None`` where the shell emits no key: a present
-    non-string ``file``/``category``/``summary`` (``None`` means absent and
-    defaults to ``""``), a lone high surrogate in any of them, or all three
-    empty after normalisation.
+    In sorted order the longest shared prefix is always with a neighbour.
     """
-    del line
-    fields = (file, category, summary)
-    if any(value is not None and not isinstance(value, str) for value in fields):
-        return None
-    # json.loads keeps a lone surrogate escape. jq 1.8 rejects a line holding
-    # a lone high surrogate, so the shell emits no key, and turns a lone low
-    # one into U+FFFD. A valid pair never survives json.loads as surrogates.
-    if any(value and _HIGH_SURROGATES.search(value) for value in fields):
-        return None
-    file_text = file or ""
-    category_text = _ascii_lower(category or "")
-    summary_text = _JQ_SPACE.sub(" ", _ascii_lower(summary or ""))
-    summary_text = summary_text.removeprefix(" ").removesuffix(" ")
-    if not (file_text or category_text or summary_text):
-        return None
-    parts = [
-        _LOW_SURROGATES.sub("\ufffd", text).encode("utf-8")
-        for text in (file_text, category_text, summary_text)
-    ]
-    pre_image = b"\x1f".join(str(len(part)).encode() + b":" + part for part in parts)
-    return hashlib.sha1(pre_image, usedforsecurity=False).hexdigest()
+
+    def common(a: str, b: str) -> int:
+        n = min(len(a), len(b))
+        return next((i for i in range(n) if a[i] != b[i]), n)
+
+    shared = {}
+    for i, key in enumerate(sorted_keys):
+        before = common(sorted_keys[i - 1], key) if i > 0 else 0
+        after = common(key, sorted_keys[i + 1]) if i + 1 < len(sorted_keys) else 0
+        shared[key] = max(before, after)
+    return shared
+
+
+def display_id(key: str, shared: int) -> str:
+    return "F-" + key[: 6 if shared < 6 else max(8, shared + 1)]
 
 
 def _round_keys(entries: object) -> dict[str, dict[str, object]]:
@@ -133,9 +110,7 @@ def derive_findings(ledger: dict) -> dict:
             claimed_round[key] = index
             display.setdefault(key, entry)
     keys = sorted(set(first_found) | set(claimed_round))
-    prefixes: dict[str, int] = {}
-    for key in keys:
-        prefixes[key[:6]] = prefixes.get(key[:6], 0) + 1
+    shared = shared_prefixes(keys)
     records = []
     for key in keys:
         claim = claimed_round.get(key)
@@ -145,7 +120,7 @@ def derive_findings(ledger: dict) -> dict:
         row = display.get(key, {})
         records.append(
             {
-                "id": "F-" + (key[:8] if prefixes[key[:6]] > 1 else key[:6]),
+                "id": display_id(key, shared[key]),
                 "key": key,
                 "status": FINDINGS_STATUSES[0]
                 if claim is not None and not reappears
@@ -190,11 +165,17 @@ def write_findings(ledger_path: Path) -> Path:
 
 _CNTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _MARKDOWN_SPECIAL = re.compile(r"[|`*_\[\]\\]")
+_SURROGATES = re.compile("[\ud800-\udfff]")
 
 
 def _cell(value: object) -> str:
-    """Same escaping as ``cell`` in the gauntlet's ``findings-ledger.sh``."""
-    text = _CNTRL.sub(" ", str(value if value is not None else "-"))
+    """Same escaping as ``cell`` in the gauntlet's ``findings-ledger.sh``.
+
+    jq has already turned a lone surrogate into U+FFFD when the shell reads
+    it; ``json.loads`` keeps it, and it cannot be encoded as UTF-8.
+    """
+    text = _SURROGATES.sub("\ufffd", str(value if value is not None else "-"))
+    text = _CNTRL.sub(" ", text)
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return _MARKDOWN_SPECIAL.sub(lambda match: f"&#{ord(match[0])};", text)
 
@@ -211,4 +192,5 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: pi_findings.py <ledger.json>")
     written = write_findings(Path(sys.argv[1]))
-    print(render_table(json.loads(written.read_text())))
+    table = render_table(json.loads(written.read_text()))
+    sys.stdout.buffer.write(table.encode("utf-8") + b"\n")

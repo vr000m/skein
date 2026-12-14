@@ -2468,6 +2468,211 @@ else
 	fail "R12-F9i: ledger-promote.jq differs between plugins/skein and plugins/skein-codex"
 fi
 
+# --- gauntlet_path_is_untracked: one trackedness predicate (round 2) --------
+# Invariant: every `.gauntlet/` writer and cleanup asks state-path-guard.sh's
+# gauntlet_path_is_untracked, which classifies the PHYSICAL path, so a relative
+# or symlinked-prefix spelling of a path gets the verdict of its physical twin.
+# The table covers path kind x spelling x (no root | named root); the CLI cells
+# below cover the convergence-ledger and findings-ledger callers.
+UT_ROOT="$(mktemp -d)"
+TMP_DIRS+=("$UT_ROOT")
+UT_ROOT="$(cd "$UT_ROOT" && pwd -P)"
+UT_REPO="$UT_ROOT/real/repo"
+UT_ALIAS="$UT_ROOT/alias"
+mkdir -p "$UT_REPO/sub" "$UT_REPO/trackeddir" "$UT_REPO/cleandir" "$UT_ROOT/outside" "$UT_ROOT/nogit"
+ln -s "$UT_ROOT/real" "$UT_ALIAS"
+ln -s "$UT_ROOT/missing" "$UT_REPO/dangle"
+git init -q "$UT_REPO"
+printf 't\n' >"$UT_REPO/T.txt"
+printf 'u\n' >"$UT_REPO/U.txt"
+printf 't\n' >"$UT_REPO/sub/tracked.json"
+printf 'u\n' >"$UT_REPO/sub/untracked.json"
+printf 'f\n' >"$UT_REPO/sub/file"
+printf 'g\n' >"$UT_REPO/sub/gone.json"
+printf 't\n' >"$UT_REPO/trackeddir/x.jsonl"
+printf 'u\n' >"$UT_REPO/cleandir/x.jsonl"
+git -C "$UT_REPO" add -f -- T.txt sub/tracked.json sub/gone.json trackeddir/x.jsonl
+rm -f "$UT_REPO/sub/gone.json"
+ln -s "$(command -v env)" "$UT_ROOT/nogit/env"
+
+# ut_verdict LIB CWD PATH [ROOT] [ENV-ASSIGNMENT] — exit status of the predicate.
+ut_verdict() {
+	local lib="$1" cwd="$2" path="$3" root="${4:-}" assign="${5:-}" rc=0
+	(
+		# shellcheck source=plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
+		. "$lib/state-path-guard.sh"
+		cd "$cwd" || exit 9
+		[[ -z "$assign" ]] || export "${assign?}"
+		if [[ -n "$root" ]]; then
+			gauntlet_path_is_untracked "$path" "$root"
+		else
+			gauntlet_path_is_untracked "$path"
+		fi
+	) || rc=$?
+	printf '%s' "$rc"
+}
+
+# name|cwd|path|root|env|expected (0 untracked, 1 tracked, 2 indeterminate, 3 outside root)
+UT_CELLS=(
+	"tracked file|/|$UT_REPO/sub/tracked.json|||1"
+	"tracked file, root named|/|$UT_REPO/sub/tracked.json|$UT_REPO||1"
+	"case-variant tracked file|/|$UT_REPO/sub/TRACKED.json|||1"
+	"untracked file|/|$UT_REPO/sub/untracked.json|||0"
+	"untracked file, root named|/|$UT_REPO/sub/untracked.json|$UT_REPO||0"
+	"absent file in an existing dir|/|$UT_REPO/sub/new.json|||0"
+	"absent file under absent dirs|/|$UT_REPO/new1/new2/x.json|||0"
+	"absent file under absent dirs, root named|/|$UT_REPO/new1/new2/x.json|$UT_REPO||0"
+	"tracked file deleted from the worktree|/|$UT_REPO/sub/gone.json|||1"
+	"directory holding a tracked file|/|$UT_REPO/trackeddir|||1"
+	"directory holding only untracked files|/|$UT_REPO/cleandir|||0"
+	"relative tracked file|$UT_REPO|sub/tracked.json|||1"
+	"relative untracked file|$UT_REPO|sub/untracked.json|||0"
+	"relative untracked file with ./ components|$UT_REPO|./sub/./untracked.json|||0"
+	"relative path from a subdirectory|$UT_REPO/sub|tracked.json|||1"
+	"symlinked-prefix tracked file|/|$UT_ALIAS/repo/sub/tracked.json|||1"
+	"symlinked-prefix untracked file|/|$UT_ALIAS/repo/sub/untracked.json|||0"
+	"symlinked-prefix tracked file, physical root named|/|$UT_ALIAS/repo/sub/tracked.json|$UT_REPO||1"
+	"symlinked-prefix untracked file, physical root named|/|$UT_ALIAS/repo/sub/untracked.json|$UT_REPO||0"
+	"physical tracked file, symlinked-prefix root named|/|$UT_REPO/sub/tracked.json|$UT_ALIAS/repo||1"
+	"repo-root tracked file|/|$UT_REPO/T.txt|||1"
+	"repo-root case-variant tracked file|/|$UT_REPO/t.TXT|||1"
+	"repo-root untracked file|/|$UT_REPO/U.txt|||0"
+	"outside any checkout|/|$UT_ROOT/outside/x.json|||2"
+	"outside the named root|/|$UT_ROOT/outside/x.json|$UT_REPO||3"
+	"dot-dot component|/|$UT_REPO/sub/../sub/untracked.json|||2"
+	"ancestor is a regular file|/|$UT_REPO/sub/file/x.json|||2"
+	"ancestor is a dangling symlink|/|$UT_REPO/dangle/x.json|||2"
+	"named root is not a top level|/|$UT_REPO/sub/untracked.json|$UT_REPO/sub||2"
+	"empty path|/||||2"
+	"hostile GIT_INDEX_FILE|/|$UT_REPO/sub/tracked.json||GIT_INDEX_FILE=/nonexistent|1"
+	"hostile GIT_DIR|/|$UT_REPO/sub/tracked.json||GIT_DIR=/nonexistent|1"
+	"hostile GIT_WORK_TREE|/|$UT_REPO/sub/tracked.json||GIT_WORK_TREE=$UT_ROOT|1"
+	"git absent from PATH|/|$UT_REPO/sub/untracked.json||PATH=$UT_ROOT/nogit|2"
+)
+for ut_lib in "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib" "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib"; do
+	ut_label="claude"
+	[[ "$ut_lib" == */skein-codex/* ]] && ut_label="codex"
+	ut_bad=0
+	for ut_cell in "${UT_CELLS[@]}"; do
+		IFS='|' read -r ut_name ut_cwd ut_path ut_root ut_env ut_want <<<"$ut_cell"
+		ut_got="$(ut_verdict "$ut_lib" "$ut_cwd" "$ut_path" "$ut_root" "$ut_env")"
+		if [[ "$ut_got" != "$ut_want" ]]; then
+			ut_bad=$((ut_bad + 1))
+			echo "  $ut_label untracked predicate: $ut_name expected $ut_want got $ut_got" >&2
+		fi
+	done
+	assert_eq "$ut_bad" "0" "R2-UT-$ut_label: gauntlet_path_is_untracked gives every path kind, spelling and root mode its physical verdict (${#UT_CELLS[@]} cells)"
+done
+
+# One copy: no lib script and no Claude SKILL.md fence carries its own query.
+ut_copies="$(grep -l 'ls-files -- ":(icase,literal)' \
+	"$ROOT_DIR"/plugins/skein/skills/review-gauntlet/lib/*.sh \
+	"$ROOT_DIR"/plugins/skein-codex/skills/review-gauntlet/lib/*.sh \
+	"$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md" \
+	"$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md" 2>/dev/null | sed "s#^$ROOT_DIR/##" | sort | tr '\n' ' ')"
+assert_eq "$ut_copies" "plugins/skein-codex/skills/review-gauntlet/lib/state-path-guard.sh plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh " \
+	"R2-UT-one-copy: the scrubbed-Git trackedness query lives only in state-path-guard.sh"
+
+# ut_cli_repo — a fresh physical checkout under UT_ROOT.
+ut_cli_repo() {
+	local d
+	d="$(mktemp -d "$UT_ROOT/cli.XXXXXX")"
+	git init -q "$d"
+	mkdir -p "$d/.gauntlet"
+	printf '%s\n' "$d"
+}
+
+for ut_script in "$LEDGER_SCRIPT" "$CODEX_LEDGER_SCRIPT"; do
+	ut_label="claude"
+	[[ "$ut_script" == */skein-codex/* ]] && ut_label="codex"
+	ut_findings="${ut_script%/*}/findings-ledger.sh"
+
+	# A relative --ledger spelling clears the untracked siblings and keeps a tracked one.
+	ut_repo="$(ut_cli_repo)"
+	printf 'old\n' >"$ut_repo/.gauntlet/ledger-rel.findings.json"
+	printf 'old\n' >"$ut_repo/.gauntlet/ledger-rel.report.html"
+	printf '{"target":"old"}\n' >"$ut_repo/.gauntlet/ledger-rel.json"
+	(cd "$ut_repo" && "$ut_script" --init --force --ledger .gauntlet/ledger-rel.json --target fresh) >"$TMP_SINK" 2>&1 || true
+	if [[ ! -e "$ut_repo/.gauntlet/ledger-rel.findings.json" && ! -e "$ut_repo/.gauntlet/ledger-rel.report.html" ]]; then
+		pass "R2-UT-$ut_label: a relative --ledger fresh run removes the untracked findings and report siblings"
+	else
+		fail "R2-UT-$ut_label: a relative --ledger fresh run left a stale untracked sibling in place"
+	fi
+	printf 'tracked\n' >"$ut_repo/.gauntlet/ledger-rel.findings.json"
+	git -C "$ut_repo" add -f -- .gauntlet/ledger-rel.findings.json
+	(cd "$ut_repo" && "$ut_script" --init --force --ledger .gauntlet/ledger-rel.json --target fresh) >"$TMP_SINK" 2>&1 || true
+	assert_eq "$(cat "$ut_repo/.gauntlet/ledger-rel.findings.json")" "tracked" \
+		"R2-UT-$ut_label: a relative --ledger fresh run keeps a tracked findings sibling"
+
+	# Round directories need the same proof: tracked content survives --init
+	# --force and stops --prepare-round; untracked content is still cleared.
+	for ut_mode in init prepare; do
+		ut_repo="$(ut_cli_repo)"
+		ut_ledger="$ut_repo/.gauntlet/ledger-rd.json"
+		(cd "$ut_repo" && "$ut_script" --init --ledger "$ut_ledger" --target "branch:rd") >/dev/null 2>&1
+		mkdir -p "$ut_repo/.gauntlet/ledger-rd/round-1"
+		printf 'tracked\n' >"$ut_repo/.gauntlet/ledger-rd/round-1/present-findings.jsonl"
+		printf '{}\n' >"$ut_repo/.gauntlet/ledger-rd/round-1/reconciled.json"
+		git -C "$ut_repo" add -f -- .gauntlet/ledger-rd/round-1/present-findings.jsonl
+		ut_rc=0
+		if [[ "$ut_mode" == init ]]; then
+			(cd "$ut_repo" && "$ut_script" --init --force --ledger "$ut_ledger" --target "branch:rd") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		else
+			(cd "$ut_repo" && "$ut_script" --ledger "$ut_ledger" --target "branch:rd" --prepare-round 1) >"$TMP_SINK" 2>&1 || ut_rc=$?
+		fi
+		if [[ "$(cat "$ut_repo/.gauntlet/ledger-rd/round-1/present-findings.jsonl" 2>/dev/null)" == tracked && -f "$ut_repo/.gauntlet/ledger-rd/round-1/reconciled.json" ]]; then
+			pass "R2-UT-$ut_label: --$ut_mode keeps a round directory holding a tracked file"
+		else
+			fail "R2-UT-$ut_label: --$ut_mode deleted a round directory holding a tracked file"
+		fi
+		if [[ "$ut_mode" == init ]]; then
+			assert_eq "$ut_rc" "0" "R2-UT-$ut_label: --init --force still succeeds and warns about the kept round directory"
+		else
+			assert_eq "$ut_rc" "1" "R2-UT-$ut_label: --prepare-round refuses a round directory holding a tracked file"
+		fi
+		git -C "$ut_repo" rm -q --cached -- .gauntlet/ledger-rd/round-1/present-findings.jsonl
+		ut_rc=0
+		if [[ "$ut_mode" == init ]]; then
+			(cd "$ut_repo" && "$ut_script" --init --force --ledger "$ut_ledger" --target "branch:rd") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		else
+			(cd "$ut_repo" && "$ut_script" --ledger "$ut_ledger" --target "branch:rd" --prepare-round 1) >"$TMP_SINK" 2>&1 || ut_rc=$?
+		fi
+		if [[ "$ut_rc" -eq 0 && ! -e "$ut_repo/.gauntlet/ledger-rd/round-1/present-findings.jsonl" ]]; then
+			pass "R2-UT-$ut_label: --$ut_mode clears an untracked round directory"
+		else
+			fail "R2-UT-$ut_label: --$ut_mode did not clear an untracked round directory (rc=$ut_rc)"
+		fi
+	done
+
+	# findings-ledger.sh: a relative and a symlinked-prefix ledger spelling
+	# write the untracked output; a tracked output is refused under both.
+	ut_repo="$(ut_cli_repo)"
+	(cd "$ut_repo" && "$ut_script" --init --ledger "$ut_repo/.gauntlet/ledger.json" --target "branch:fl") >/dev/null 2>&1
+	mkdir -p "$ut_repo/.gauntlet/ledger"
+	ln -s "$ut_repo" "$UT_ROOT/alias-${ut_repo##*/}"
+	for ut_spelling in relative alias; do
+		if [[ "$ut_spelling" == relative ]]; then ut_arg=.gauntlet/ledger.json; else ut_arg="$UT_ROOT/alias-${ut_repo##*/}/.gauntlet/ledger.json"; fi
+		rm -f "$ut_repo/.gauntlet/ledger.findings.json"
+		ut_rc=0
+		(cd "$ut_repo" && "$ut_findings" --ledger "$ut_arg") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		if [[ "$ut_rc" -eq 0 && -f "$ut_repo/.gauntlet/ledger.findings.json" ]]; then
+			pass "R2-UT-$ut_label: findings-ledger writes an untracked output through a $ut_spelling ledger path"
+		else
+			fail "R2-UT-$ut_label: findings-ledger refused an untracked output through a $ut_spelling ledger path (rc=$ut_rc)"
+		fi
+		printf '{"tracked":true}\n' >"$ut_repo/.gauntlet/ledger.findings.json"
+		git -C "$ut_repo" add -f -- .gauntlet/ledger.findings.json
+		ut_rc=0
+		(cd "$ut_repo" && "$ut_findings" --ledger "$ut_arg") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		if [[ "$ut_rc" -ne 0 && "$(cat "$ut_repo/.gauntlet/ledger.findings.json")" == '{"tracked":true}' ]]; then
+			pass "R2-UT-$ut_label: findings-ledger refuses a tracked output through a $ut_spelling ledger path"
+		else
+			fail "R2-UT-$ut_label: findings-ledger replaced a tracked output through a $ut_spelling ledger path"
+		fi
+		git -C "$ut_repo" rm -q --cached -- .gauntlet/ledger.findings.json
+	done
+done
+
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"
 

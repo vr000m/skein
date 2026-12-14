@@ -714,8 +714,10 @@ ledger_in_current_checkout() {
 }
 
 # A round directory is removable only when its direct children are regular
-# files produced by the orchestrator. Unknown names, nested directories,
-# symlinks, and special files are treated as user data and preserved.
+# files produced by the orchestrator and Git proves none of them tracked.
+# Unknown names, nested directories, symlinks, special files and tracked or
+# indeterminate content are treated as user data and preserved: a writer
+# refuses a tracked file, so `rm -rf` must not delete one either.
 round_dir_is_runtime_owned() {
 	local dir="$1" entry name
 	local -a entries=()
@@ -733,7 +735,8 @@ round_dir_is_runtime_owned() {
 		*) return 1 ;;
 		esac
 	done
-	return 0
+	# An empty directory holds nothing Git could track; it needs no Git call.
+	[[ "${#entries[@]}" -eq 0 ]] || runtime_path_is_untracked "$dir"
 }
 
 run_dir_owned_file_name() {
@@ -745,21 +748,7 @@ run_dir_owned_file_name() {
 }
 
 runtime_path_is_untracked() {
-	local path="$1" repo_root rel git_bin env_bin tracked_output
-	git_bin="$(command -v git || true)"
-	env_bin="$(command -v env || true)"
-	[[ -n "$git_bin" && -x "$git_bin" && -n "$env_bin" && -x "$env_bin" ]] || return 1
-	repo_root="$($env_bin -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-		-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-		"$git_bin" -C "$(dirname "$path")" rev-parse --show-toplevel 2>/dev/null)" || return 1
-	case "$path" in
-	"$repo_root"/*) rel="${path#"$repo_root"/}" ;;
-	*) return 1 ;;
-	esac
-	tracked_output="$($env_bin -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-		-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-		"$git_bin" -C "$repo_root" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" || return 1
-	[[ -z "$tracked_output" ]]
+	gauntlet_path_is_untracked "$1"
 }
 
 clear_run_dir_owned_entries() {

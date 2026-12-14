@@ -88,13 +88,10 @@ REPO_ROOT="$(cd "$REPO_ROOT" 2>/dev/null && pwd -P)" || die_env "cannot resolve 
 
 # Return success only when PATH has the expected type (file by default,
 # directory for the state container), is not a symlink, and is outside the
-# reviewed checkout or Git proves that no case-insensitively equal literal path
-# is tracked. The icase false-positive on a case-sensitive filesystem is an
-# intentional fail-closed result. Git's environment is scrubbed so caller-
-# controlled repository/index overrides cannot change the verdict. A Git
-# setup/query error is not evidence of untrackedness and fails closed.
+# reviewed checkout or Git proves it untracked (state-path-guard.sh's
+# gauntlet_path_is_untracked, which fails closed on any Git error).
 write_path_is_untracked() {
-	local path="$1" expected_type="${2:-file}" rel git_bin env_bin git_root tracked_output
+	local path="$1" expected_type="${2:-file}" rc=0
 	gauntlet_assert_no_symlink "$path" write-design-deltas || return 1
 	if [[ -e "$path" || -L "$path" ]]; then
 		case "$expected_type" in
@@ -109,34 +106,13 @@ write_path_is_untracked() {
 		*) return 1 ;;
 		esac
 	fi
-	case "$path" in
-	"$REPO_ROOT"/*) rel="${path#"$REPO_ROOT"/}" ;;
-	*) return 0 ;;
+	gauntlet_path_is_untracked "$path" "$REPO_ROOT" || rc=$?
+	case "$rc" in
+	0 | 3) return 0 ;;
+	1) echo "warning: refusing to write tracked design-delta path: ${path#"$REPO_ROOT"/}" >&2 ;;
+	*) echo "warning: cannot classify design-delta write path: ${path#"$REPO_ROOT"/}" >&2 ;;
 	esac
-	git_bin="$(command -v git || true)"
-	env_bin="$(command -v env || true)"
-	if [[ -z "$git_bin" || ! -x "$git_bin" || -z "$env_bin" || ! -x "$env_bin" ]]; then
-		echo "warning: cannot prove design-delta write path is untracked: $rel" >&2
-		return 1
-	fi
-	if ! git_root="$("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-		-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-		"$git_bin" -C "$REPO_ROOT" rev-parse --show-toplevel 2>/dev/null)" ||
-		[[ "$git_root" != "$REPO_ROOT" ]]; then
-		echo "warning: cannot verify reviewed checkout for design-delta write: $rel" >&2
-		return 1
-	fi
-	if ! tracked_output="$("$env_bin" -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-		-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-		"$git_bin" -C "$REPO_ROOT" ls-files -- ":(icase,literal)$rel" 2>/dev/null)"; then
-		echo "warning: cannot classify design-delta write path: $rel" >&2
-		return 1
-	fi
-	if [[ -n "$tracked_output" ]]; then
-		echo "warning: refusing to write tracked design-delta path: $rel" >&2
-		return 1
-	fi
-	return 0
+	return 1
 }
 
 remove_writer_temp() {

@@ -130,9 +130,10 @@ failures, runnable count, findings, fixer claims, and terminal decision. Use
 full pass has no actionable findings; disclose raw findings and advice separately.
 Otherwise say `partial coverage` or `degraded`.
 On every terminal decision where the target's ledger file exists, run
-`python3 lib/pi_findings.py <ledger path>` (or call
-`pi_findings.write_findings`). It writes `<ledger-stem>.findings.json`
+`python3 lib/pi_findings.py <ledger path>`. It writes `<ledger-stem>.findings.json`
 beside the ledger and prints the per-finding table (ID, status, file, summary).
+Do not call `pi_findings.write_findings` alone: it writes the file but prints
+no table.
 A `zero_runnable_gates` preflight stop on a first run never creates a ledger:
 skip this step, report that no per-finding table exists, and do not create a
 ledger only to produce one.

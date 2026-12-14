@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 import capability_cache
-import pi_findings
+import pi_finding_key
 
 STABLE_UNAVAILABLE_REASONS = frozenset(
     {"gate_not_installed", "executable_missing", "skill_not_registered"}
@@ -403,7 +403,7 @@ def validate_fixer_result(
             finding.get("file"),
             _line_key(finding.get("line")),
             finding.get("category"),
-            pi_findings.finding_key(
+            pi_finding_key.finding_key(
                 finding.get("file"),
                 None,
                 finding.get("category"),
@@ -417,7 +417,7 @@ def validate_fixer_result(
             claim["file"],
             _line_key(claim["line"]),
             claim["category"],
-            pi_findings.finding_key(
+            pi_finding_key.finding_key(
                 claim["file"], None, claim["category"], claim["summary"]
             ),
         )

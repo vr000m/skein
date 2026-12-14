@@ -718,12 +718,20 @@ def _migrate_legacy_state_file(opts: ConductOptions) -> None:
         return
     parsed["state_author"] = _RUNTIME_AUTHOR
     try:
+        text = _state_text_within_read_cap(parsed)
         _ensure_safe_conduct_dir(opts.repo_root)
         _ensure_safe_fs_path(sp, expect_dir=False)
-        _safe_write_text(sp, json.dumps(parsed, indent=2))
-    except (FileNotFoundError, FileExistsError, OSError, UnsafeConductPathError):
+        _safe_write_text(sp, text)
+    except (
+        FileNotFoundError,
+        FileExistsError,
+        OSError,
+        RuntimeError,
+        UnsafeConductPathError,
+    ):
         # Concurrent bootstrap or symlink races: bail. The next load will
-        # observe whichever file landed at sp.
+        # observe whichever file landed at sp. A legacy file that re-indents
+        # past the read cap is skipped like one already over it.
         return
 
 
@@ -874,9 +882,33 @@ def _persist_state(opts: ConductOptions, state: dict) -> None:
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     if session_id:
         state["session_id"] = session_id
+    text = _state_text_within_read_cap(state)
     sp = _state_path(opts)
     _ensure_safe_conduct_dir(opts.repo_root)
-    _safe_write_text(sp, json.dumps(state, indent=2))
+    _safe_write_text(sp, text)
+
+
+def _state_text_within_read_cap(state: dict) -> str:
+    """Serialise ``state`` so the loader's size cap accepts it.
+
+    Reviewer findings are advisory, so when the file would exceed
+    ``_MAX_LEGACY_STATE_BYTES`` they are dropped from every phase (absent:
+    no data recorded) rather than writing a file no resume can read. Raises
+    ``RuntimeError`` without writing if the state is still too large.
+    """
+    text = json.dumps(state, indent=2)
+    if len(text.encode()) <= _MAX_LEGACY_STATE_BYTES:
+        return text
+    for phase in state.get("completed_phases") or []:
+        if isinstance(phase, dict):
+            phase.pop("reviewer_findings", None)
+    text = json.dumps(state, indent=2)
+    if len(text.encode()) > _MAX_LEGACY_STATE_BYTES:
+        raise RuntimeError(
+            f"conduct state exceeds the {_MAX_LEGACY_STATE_BYTES}-byte read cap; "
+            "not saved"
+        )
+    return text
 
 
 def render_reviewer_findings_table(state: dict) -> str:
@@ -1874,18 +1906,29 @@ def _run_phase(
         iteration = state["iteration_count"]
 
 
+# One phase's findings may use at most this much of the state file's
+# _MAX_LEGACY_STATE_BYTES read cap, so one oversized review cannot crowd out
+# the rest of the run's state.
+_MAX_REVIEWER_FINDINGS_BYTES = 64 * 1024
+
+
 def validate_reviewer_findings(findings: object) -> list | None:
     """Return ``findings`` when every row is an object with string
-    ``category`` and ``severity``, else None (no validated review)."""
+    ``category``, ``severity`` and ``finding`` and a ``suggestion`` that is a
+    string, null or absent, and the list encodes within
+    ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review)."""
     if not isinstance(findings, list):
         return None
     for row in findings:
         if not isinstance(row, dict):
             return None
-        if not isinstance(row.get("category"), str):
+        for key in ("category", "severity", "finding"):
+            if not isinstance(row.get(key), str):
+                return None
+        if not isinstance(row.get("suggestion"), (str, type(None))):
             return None
-        if not isinstance(row.get("severity"), str):
-            return None
+    if len(json.dumps(findings).encode()) > _MAX_REVIEWER_FINDINGS_BYTES:
+        return None
     return findings
 
 
@@ -1913,7 +1956,8 @@ def record_completed_phase(
 
     The entry replaces an existing one at the same document ``index`` and
     ``label`` (a resumed phase), otherwise it is appended, so two phases that
-    share a label or a sha stay distinct. The caller saves state afterwards.
+    share a label or a sha stay distinct. ``phase_index`` is set to the
+    number of completed entries. The caller saves state afterwards.
     """
     findings = validate_reviewer_findings(reviewer_findings)
     if findings is not None:
@@ -1931,6 +1975,7 @@ def record_completed_phase(
             break
     else:
         phases.append(completed)
+    state["phase_index"] = len(phases)
 
 
 def _commit_phase(
