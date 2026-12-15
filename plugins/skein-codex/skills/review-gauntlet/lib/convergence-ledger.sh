@@ -156,6 +156,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # exact atomic-write temp name. Keep every writer-owned file in one list so
 # cleanup validation and guarding cannot drift onto different hardcoded sets.
 RUN_DIR_OWNED_FILES=("open-guardrail8.jsonl" "seam-tripwire.json" ".seam-tripwire.tmp")
+# open-guardrail8.jsonl as it stood when round N began, kept in round-N/.
+# findings-ledger.sh reads the same name.
+GUARDRAIL8_BASE="open-guardrail8.base.jsonl"
 LEDGER_SCHEMA_VERSION=2
 
 usage() {
@@ -731,12 +734,49 @@ round_dir_is_runtime_owned() {
 		[[ -f "$entry" && ! -L "$entry" ]] || return 1
 		name="${entry##*/}"
 		case "$name" in
-		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl) ;;
+		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | "$GUARDRAIL8_BASE") ;;
 		*) return 1 ;;
 		esac
 	done
 	# An empty directory holds nothing Git could track; it needs no Git call.
 	[[ "${#entries[@]}" -eq 0 ]] || runtime_path_is_untracked "$dir"
+}
+
+# The conductor replaces and removes open-guardrail8.jsonl rows during a
+# round, before that round's ledger append. An attempt that never reaches the
+# append must not keep those edits, because a replaced or removed row from a
+# completed round cannot be recovered from the file itself. --prepare-round
+# therefore restores the copy an earlier attempt at the same round took, then
+# takes a fresh copy for this attempt.
+restore_guardrail8_base() {
+	local run_dir="$1" round_dir="$2" base live tmp rc=0
+	base="$round_dir/$GUARDRAIL8_BASE"
+	live="$run_dir/open-guardrail8.jsonl"
+	tmp="$round_dir/open-guardrail8.restore.tool-out.json"
+	[[ -e "$base" ]] || return 0
+	gauntlet_state_path_writable "$live" convergence-ledger file || rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		[[ "$rc" -eq 1 ]] || echo "convergence-ledger: refusing to restore unsafe, tracked or indeterminate $live" >&2
+		return 1
+	fi
+	rm -f -- "$tmp" && cp -- "$base" "$tmp" && mv -f -- "$tmp" "$live"
+}
+
+snapshot_guardrail8_base() {
+	local run_dir="$1" round_dir="$2" live tmp
+	live="$run_dir/open-guardrail8.jsonl"
+	tmp="$round_dir/open-guardrail8.base.tool-out.json"
+	ledger_assert_no_symlink "$live" || return 1
+	if [[ -e "$live" ]]; then
+		if [[ ! -f "$live" ]]; then
+			echo "convergence-ledger: open Guardrail 8 state is not a regular file: $live" >&2
+			return 1
+		fi
+		cp -- "$live" "$tmp" || return 1
+	else
+		: >"$tmp" || return 1
+	fi
+	mv -f -- "$tmp" "$round_dir/$GUARDRAIL8_BASE"
 }
 
 run_dir_owned_file_name() {
@@ -1209,16 +1249,27 @@ prepare-round)
 		exit 2
 	fi
 	ledger_assert_no_symlink "$run_dir" || exit 1
-	ledger_assert_no_symlink "$run_dir/round-$PREPARE_ROUND" || exit 1
-	if [[ -e "$run_dir/round-$PREPARE_ROUND" ]]; then
-		if round_dir_is_runtime_owned "$run_dir/round-$PREPARE_ROUND"; then
-			rm -rf -- "$run_dir/round-$PREPARE_ROUND"
+	round_dir="$run_dir/round-$PREPARE_ROUND"
+	# An index entry below round-N whose file is missing passes every type
+	# check, and each later write into the round would recreate it as a
+	# tracked file. Prove the whole directory untracked, present or not.
+	prepare_rc=0
+	gauntlet_state_path_writable "$round_dir" convergence-ledger directory || prepare_rc=$?
+	if [[ "$prepare_rc" -ne 0 ]]; then
+		[[ "$prepare_rc" -eq 1 ]] || echo "convergence-ledger: refusing round directory that is not an untracked directory: $round_dir" >&2
+		exit 1
+	fi
+	if [[ -e "$round_dir" ]]; then
+		if round_dir_is_runtime_owned "$round_dir"; then
+			restore_guardrail8_base "$run_dir" "$round_dir" || exit 1
+			rm -rf -- "$round_dir"
 		else
 			echo "convergence-ledger: refusing to clear round directory containing non-runtime content" >&2
 			exit 1
 		fi
 	fi
-	mkdir -p -- "$run_dir/round-$PREPARE_ROUND"
+	mkdir -p -- "$round_dir"
+	snapshot_guardrail8_base "$run_dir" "$round_dir" || exit 1
 	;;
 last-decision)
 	if [[ "$FORCE" -eq 1 ]]; then

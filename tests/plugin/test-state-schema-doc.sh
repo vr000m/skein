@@ -172,7 +172,9 @@ assert_list "conduct-result-only-statuses vs Claude" "$PAGE" conduct-result-only
 assert_list "conduct-result-only-statuses vs Codex" "$PAGE" conduct-result-only-statuses "$WORK/codex.RESULT_ONLY_STATUSES" ordered
 
 # The exports above can match the page while the writer emits something else,
-# so every key and status literal the writer assigns must be in its exports.
+# so every key and status literal the writer assigns must be in its exports,
+# and every exported status must still be assigned (persisted) or returned
+# (result-only) somewhere.
 cat >"$WORK/scan_writer.py" <<'PY'
 import ast
 import sys
@@ -186,7 +188,8 @@ def read(name):
 
 fields = read("STATE_FIELDS")
 persisted = read("PERSISTED_STATUSES")
-results = persisted | read("RESULT_ONLY_STATUSES")
+result_only = read("RESULT_ONLY_STATUSES")
+results = persisted | result_only
 documented_entry = set(open(entry_list).read().split())
 keys, statuses, returned, entry_keys = set(), set(), set(), set()
 entry_literals = 0
@@ -278,7 +281,9 @@ exported_entry = {
 bad = sorted(
     [f"field {k}" for k in keys - fields]
     + [f"persisted status {s}" for s in statuses - persisted]
+    + [f"exported persisted status never written {s}" for s in persisted - statuses]
     + [f"result status {s}" for s in returned - results]
+    + [f"exported result-only status never returned {s}" for s in result_only - returned]
     + [f"undocumented entry field {k}" for k in entry_keys - documented_entry]
     + [f"documented entry field never written {k}" for k in documented_entry - entry_keys]
     + [f"exported entry field not on the page {k}" for k in exported_entry - documented_entry]
@@ -418,6 +423,30 @@ for rt in claude codex; do
 	else
 		fail "self-check: $rt no-op entry anchor ($entry_anchor) not found exactly once"
 	fi
+done
+
+# An exported status the writer stops emitting must be reported: the sole
+# `paused` assignment and the sole `aborted` return, in each writer.
+for rt in claude codex; do
+	case "$rt" in
+	claude) src="$ROOT_DIR/plugins/skein/skills/conduct/conductor.py" ;;
+	codex) src="$codex_conductor" ;;
+	esac
+	for pair in 'state["status"] = "paused"|state["status"] = "running"' 'ConductResult(status="aborted"|ConductResult(status="blocked"'; do
+		from="${pair%%|*}"
+		to="${pair#*|}"
+		if [[ "$(grep -cF "$from" "$src")" == 1 ]]; then
+			python3 -I -c 'import sys; s = open(sys.argv[1]).read(); open(sys.argv[2], "w").write(s.replace(sys.argv[3], sys.argv[4]))' \
+				"$src" "$WORK/drift_dropped_$rt.py" "$from" "$to"
+			if scan_writer "$WORK/drift_dropped_$rt.py" "$WORK/$rt" 2>/dev/null; then
+				fail "self-check: $rt writer no longer emitting ($from) must be reported"
+			else
+				pass "self-check: $rt writer no longer emitting ($from) is reported"
+			fi
+		else
+			fail "self-check: $rt anchor ($from) not found exactly once"
+		fi
+	done
 done
 
 # A field the writers emit but the page list omits, or the reverse, must be

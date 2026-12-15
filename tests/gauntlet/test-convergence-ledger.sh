@@ -726,7 +726,7 @@ printf 'keep completed\n' >"$RD_STEM/round-1/reconciled.json"
 printf 'stale\n' >"$RD_STEM/round-2/fixer-report.json"
 printf 'keep\n' >"$RD_STEM/notes.txt"
 (cd "$RD_BASE" && "$LEDGER_SCRIPT" --prepare-round 2 --ledger "$RD_L") >"$TMP_SINK"
-if [[ -d "$RD_STEM/round-2" ]] && [[ -z "$(find "$RD_STEM/round-2" -mindepth 1 -print -quit)" ]]; then
+if [[ -d "$RD_STEM/round-2" ]] && [[ -z "$(find "$RD_STEM/round-2" -mindepth 1 ! -name open-guardrail8.base.jsonl -print -quit)" ]]; then
 	pass "--prepare-round clears unfinished round artifacts"
 else
 	fail "--prepare-round left unfinished round artifacts"
@@ -745,11 +745,25 @@ for cmd in env git; do
 	printf '#!/bin/sh\nprintf "%%s\\n" "/fake-victim"\nexit 0\n' >"$RD_BASE/fake-bin/$cmd"
 done
 chmod +x "$RD_BASE/fake-bin/dirname" "$RD_BASE/fake-bin/env" "$RD_BASE/fake-bin/git"
-(cd "$RD_BASE/subdir" && PATH="$RD_BASE/fake-bin:$PATH" "$LEDGER_SCRIPT" --prepare-round 2 --ledger "$RD_L") >"$TMP_SINK"
+mkdir -p "$RD_BASE/fake-dirname-bin"
+cp "$RD_BASE/fake-bin/dirname" "$RD_BASE/fake-dirname-bin/dirname"
+(cd "$RD_BASE/subdir" && PATH="$RD_BASE/fake-dirname-bin:$PATH" "$LEDGER_SCRIPT" --prepare-round 2 --ledger "$RD_L") >"$TMP_SINK"
 if [[ -d "$RD_STEM/round-2" ]]; then
-	pass "--prepare-round ownership works from a checkout subdirectory without dirname/env/git"
+	pass "--prepare-round ownership works from a checkout subdirectory without dirname"
 else
 	fail "--prepare-round failed from a checkout subdirectory without external ownership commands"
+fi
+# The round directory's trackedness proof needs Git, so a spoofed env and git
+# make --prepare-round refuse; ownership still never follows the spoof.
+set +e
+(cd "$RD_BASE/subdir" && PATH="$RD_BASE/fake-bin:$PATH" "$LEDGER_SCRIPT" --prepare-round 2 --ledger "$RD_L") >"$TMP_SINK" 2>&1
+rd_spoof_rc=$?
+set -e
+assert_eq "$rd_spoof_rc" "1" "--prepare-round refuses when spoofed env/git cannot prove the round directory untracked"
+if [[ -d "$RD_STEM/round-2" && ! -e "$RD_BASE/fake-victim" ]]; then
+	pass "--prepare-round under spoofed dirname/env/git keeps the round directory and never touches the spoofed path"
+else
+	fail "--prepare-round under spoofed dirname/env/git removed the round directory or touched the spoofed path"
 fi
 set +e
 (cd "$RD_BASE" && "$LEDGER_SCRIPT" --prepare-round 1 --ledger "$RD_L") >"$TMP_SINK" 2>&1
@@ -2691,6 +2705,74 @@ ut_direct="$(grep -l 'gauntlet_path_is_untracked "' \
 assert_eq "$ut_direct" "plugins/skein-codex/skills/review-gauntlet/lib/convergence-ledger.sh plugins/skein/skills/review-gauntlet/lib/convergence-ledger.sh " \
 	"R3-W-one-composition: no write site assembles the safe-to-write predicate itself"
 
+# Every documented write of state read back after its round names the
+# predicate in the same prose paragraph or fenced block. The grep above only
+# sees a site that calls the trackedness query directly; a site that skips
+# trackedness altogether (the round-4 oids.json write) passes it.
+ut_skill_unit() {
+	awk -v anchor="$2" '
+		function flush() {
+			if (hit) printf "%s", unit
+			unit = ""
+			hit = 0
+		}
+		/^[[:space:]]*```/ {
+			if (!fenced) {
+				flush()
+				fenced = 1
+				unit = $0 "\n"
+				next
+			}
+			unit = unit $0 "\n"
+			fenced = 0
+			flush()
+			next
+		}
+		fenced {
+			unit = unit $0 "\n"
+			if (index($0, anchor)) hit = 1
+			next
+		}
+		/^[[:space:]]*$/ {
+			flush()
+			next
+		}
+		{
+			unit = unit $0 "\n"
+			if (index($0, anchor)) hit = 1
+		}
+		END { flush() }
+	' "$1"
+}
+# shellcheck disable=SC2016  # literal SKILL.md text
+UT_WRITE_ANCHORS=(
+	'**Round OIDs.**'
+	"fixer's JSON report verbatim"
+	'quarantine.tmp.tool-out.json'
+	'Persist each such open finding'
+	'present-findings.tmp.tool-out.json'
+	'seam_tripwire_tmp="$run_dir/.seam-tripwire.tmp"'
+	'> "$present_keys_file"'
+	'> "$claimed_findings_file"'
+	'> "$claimed_keys_file"'
+	'`--prepare-round` also copies `open-guardrail8.jsonl`'
+)
+for ut_skill in "$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md" "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"; do
+	ut_label="claude"
+	[[ "$ut_skill" == */skein-codex/* ]] && ut_label="codex"
+	ut_missing=""
+	for ut_anchor in "${UT_WRITE_ANCHORS[@]}"; do
+		ut_unit="$(ut_skill_unit "$ut_skill" "$ut_anchor")"
+		if [[ -z "$ut_unit" ]]; then
+			ut_missing+=" [no write step: $ut_anchor]"
+		elif [[ "$ut_unit" != *gauntlet_state_path_writable* ]]; then
+			ut_missing+=" [no predicate: $ut_anchor]"
+		fi
+	done
+	assert_eq "$ut_missing" "" \
+		"R4-W-every-write-$ut_label: each documented state write step names gauntlet_state_path_writable (${#UT_WRITE_ANCHORS[@]} steps)"
+done
+
 # ut_cli_repo — a fresh physical checkout under UT_ROOT.
 ut_cli_repo() {
 	local d
@@ -2759,6 +2841,28 @@ for ut_script in "$LEDGER_SCRIPT" "$CODEX_LEDGER_SCRIPT"; do
 			pass "R2-UT-$ut_label: --$ut_mode clears an untracked round directory"
 		else
 			fail "R2-UT-$ut_label: --$ut_mode did not clear an untracked round directory (rc=$ut_rc)"
+		fi
+	done
+
+	# An index entry below round-N whose file is missing: every later write
+	# into the round would recreate a tracked file, so --prepare-round refuses
+	# whether the round directory is absent or empty.
+	for ut_dir_state in absent empty; do
+		ut_repo="$(ut_cli_repo)"
+		ut_ledger="$ut_repo/.gauntlet/ledger-ix.json"
+		(cd "$ut_repo" && "$ut_script" --init --ledger "$ut_ledger" --target "branch:ix") >/dev/null 2>&1
+		mkdir -p "$ut_repo/.gauntlet/ledger-ix/round-1"
+		printf '{"start_oid":"x"}\n' >"$ut_repo/.gauntlet/ledger-ix/round-1/oids.json"
+		git -C "$ut_repo" add -f -- .gauntlet/ledger-ix/round-1/oids.json
+		rm -f "$ut_repo/.gauntlet/ledger-ix/round-1/oids.json"
+		[[ "$ut_dir_state" == empty ]] || rmdir "$ut_repo/.gauntlet/ledger-ix/round-1"
+		ut_rc=0
+		(cd "$ut_repo" && "$ut_script" --prepare-round 1 --ledger "$ut_ledger") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		assert_eq "$ut_rc" "1" "R4-UT-$ut_label: --prepare-round refuses an $ut_dir_state round directory with an index entry whose file is missing"
+		if [[ -z "$(find "$ut_repo/.gauntlet/ledger-ix" -path '*/round-1/*' -print 2>/dev/null)" ]]; then
+			pass "R4-UT-$ut_label: the refused $ut_dir_state round directory gains no file"
+		else
+			fail "R4-UT-$ut_label: the refused $ut_dir_state round directory gained a file"
 		fi
 	done
 

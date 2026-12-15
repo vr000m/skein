@@ -179,16 +179,24 @@ def _cell(value: object) -> str:
     jq has already turned a lone surrogate into U+FFFD when the shell reads
     it; ``json.loads`` keeps it, and it cannot be encoded as UTF-8.
     """
-    text = _SURROGATES.sub("\ufffd", str(value if value is not None else "-"))
+    text = _SURROGATES.sub("\ufffd", str(value if value is not None else "\u2014"))
     text = _CNTRL.sub(" ", text)
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return _MARKDOWN_SPECIAL.sub(lambda match: f"&#{ord(match[0])};", text)
 
 
+def _short(value: object) -> object:
+    """Same truncation as ``short`` in ``findings-ledger.sh``, before escaping."""
+    if isinstance(value, str) and len(value) > 80:
+        return value[:79] + "\u2026"
+    return value
+
+
 def render_table(report: dict) -> str:
     lines = ["| ID | Status | File | Summary |", "| --- | --- | --- | --- |"]
     for row in report["findings"]:
-        cells = [_cell(row[name]) for name in ("id", "status", "file", "summary")]
+        cells = [_cell(row[name]) for name in ("id", "status", "file")]
+        cells.append(_cell(_short(row["summary"])))
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 

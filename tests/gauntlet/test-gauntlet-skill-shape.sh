@@ -1445,7 +1445,7 @@ assert_split_files_ledger_owned_for() {
 	done <<<"$names"
 	if (cd "$base" && "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/convergence-ledger.sh" \
 		--prepare-round 1 --ledger "$stem.json") >/dev/null 2>&1 &&
-		[[ -z "$(find "$stem/round-1" -mindepth 1 -print -quit)" ]]; then
+		[[ -z "$(find "$stem/round-1" -mindepth 1 ! -name open-guardrail8.base.jsonl -print -quit)" ]]; then
 		pass "$label: --prepare-round clears every round file the split and status copy write"
 	else
 		fail "$label: --prepare-round refused a round holding the split's files: $(tr '\n' ' ' <<<"$names")"

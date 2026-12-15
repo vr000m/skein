@@ -163,11 +163,23 @@ collect_round_files() {
 	done
 }
 
+# The Guardrail 8 rows as of the last completed round. Once --prepare-round
+# has started the next round, the run-level file can hold that unfinished
+# round's replacements and removals, so the copy taken at its start wins.
+read_guardrail8_rows() {
+	local base="$run_dir/round-$((round_count + 1))/open-guardrail8.base.jsonl"
+	if [[ -e "$base" || -L "$base" ]]; then
+		read_optional_rows "$base"
+	else
+		read_optional_rows "$run_dir/open-guardrail8.jsonl"
+	fi
+}
+
 derive_findings() {
 	{
 		printf '%s\n' "$ledger"
 		collect_round_files || exit 1
-		read_optional_rows "$run_dir/open-guardrail8.jsonl"
+		read_guardrail8_rows || exit 1
 	} | jq -s --argjson version "$FINDINGS_SCHEMA_VERSION" '
 		def first_seen($rounds; rows):
 			reduce ($rounds | to_entries[]) as {$key, $value} ({};

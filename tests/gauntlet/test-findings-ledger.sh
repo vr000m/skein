@@ -417,7 +417,7 @@ run_suite() {
 	rc=$?
 	set -e
 	assert_eq "$rc" "0" "${p}--prepare-round accepts a round-N holding the three new files"
-	assert_eq "$(find "$S/round-2" -mindepth 1 | wc -l | tr -d ' ')" "0" "${p}--prepare-round clears oids.json, quarantine.jsonl and present-findings.jsonl"
+	assert_eq "$(find "$S/round-2" -mindepth 1 ! -name open-guardrail8.base.jsonl | wc -l | tr -d ' ')" "0" "${p}--prepare-round clears oids.json, quarantine.jsonl and present-findings.jsonl"
 
 	mkdir -p "$S/round-1"
 	for f in oids.json quarantine.jsonl present-findings.jsonl; do printf '{"key":"k"}\n' >"$S/round-1/$f"; done
@@ -473,6 +473,120 @@ run_suite() {
 	display_ids "$lib" "$p"
 	tracked_outputs "$lib" "$p"
 	display_fallback "$lib" "$p"
+	guardrail8_rerun_space "$lib" "$p"
+}
+
+# g8_rows STATE — a {key: round} object as open-guardrail8.jsonl rows.
+g8_rows() {
+	jq -r 'to_entries[] | {key: .key, file: "g.sh", summary: "g", round: .value} | tojson' <<<"$1"
+}
+g8_write() { g8_rows "$1" >"$2"; }
+
+# g8_apply STATE MUTATIONS — apply {key: keep|replace|remove|add} to STATE.
+g8_apply() {
+	jq -c --argjson m "$2" 'reduce ($m | to_entries[]) as $e (.;
+		if $e.value == "replace" or $e.value == "add" then .[$e.key] = 3
+		elif $e.value == "remove" then del(.[$e.key]) else . end)' <<<"$1"
+}
+
+# g8_deferred LIB LEDGER — the sorted deferred keys findings-ledger.sh derives.
+g8_deferred() {
+	run_findings "$1" --ledger "$2"
+	[[ "$RC" -eq 0 ]] || {
+		printf 'rc=%s\n' "$RC"
+		return
+	}
+	jq -c '[.findings[] | select(.status == "deferred") | .key] | sort' "${2%.json}.findings.json"
+}
+
+# guardrail8_rerun_space LIB PREFIX — Guardrail 8 rows are round-scoped
+# state. Rounds 1 and 2 are complete; an attempt at round 3 edits
+# open-guardrail8.jsonl and stops before its ledger append; the rerun prepares
+# round 3 again, edits the file its own way and appends. Keys cross the row
+# held before round 3 {absent, round 1, round 2} with the interrupted edit and
+# the rerun edit {keep, replace, remove} (or {keep, add} for an absent row),
+# and the file itself starts present or absent. Invariant: until round 3 is
+# appended, the derived deferred set is the one round 2 left; --prepare-round
+# restores the file byte for byte; after the append it is the rerun's.
+guardrail8_rerun_space() {
+	local lib="$1" p="$2" file_state p_state e1 e2 T L S pre m1 m2 after1 after2 key i want got bad=0 cells=0
+	local -a pres edits
+	for file_state in present absent; do
+		T="$(new_empty_checkout)"
+		L="$T/.gauntlet/ledger-g8.json"
+		S="${L%.json}"
+		(cd "$T" && "$lib/convergence-ledger.sh" --init --ledger "$L" --target "branch:g8") >/dev/null
+		for i in 1 2; do
+			(cd "$T" && "$lib/convergence-ledger.sh" --prepare-round "$i" --ledger "$L") >/dev/null
+			(cd "$T" && "$lib/convergence-ledger.sh" --ledger "$L" --target "branch:g8" --count 1 --structural 0 \
+				--local 1 --pass-type confirm --quarantine 0) >/dev/null
+		done
+		pre='{}'
+		m1='{}'
+		m2='{}'
+		i=0
+		if [[ "$file_state" == present ]]; then pres=(absent 1 2); else pres=(absent); fi
+		for p_state in "${pres[@]}"; do
+			if [[ "$p_state" == absent ]]; then edits=(keep add); else edits=(keep replace remove); fi
+			for e1 in "${edits[@]}"; do
+				for e2 in "${edits[@]}"; do
+					key="$(hex_key "$((200 + i))")"
+					i=$((i + 1))
+					[[ "$p_state" == absent ]] || pre="$(jq -c --arg k "$key" --argjson r "$p_state" '.[$k] = $r' <<<"$pre")"
+					m1="$(jq -c --arg k "$key" --arg e "$e1" '.[$k] = $e' <<<"$m1")"
+					m2="$(jq -c --arg k "$key" --arg e "$e2" '.[$k] = $e' <<<"$m2")"
+				done
+			done
+		done
+		cells=$((cells + i))
+		[[ "$file_state" == absent ]] || g8_write "$pre" "$S/open-guardrail8.jsonl"
+		want="$(jq -c 'keys' <<<"$pre")"
+
+		# The interrupted attempt edits the file and never appends.
+		(cd "$T" && "$lib/convergence-ledger.sh" --prepare-round 3 --ledger "$L") >/dev/null
+		after1="$(g8_apply "$pre" "$m1")"
+		g8_write "$after1" "$S/open-guardrail8.jsonl"
+		got="$(g8_deferred "$lib" "$L")"
+		[[ "$got" == "$want" ]] || {
+			bad=$((bad + 1))
+			echo "  guardrail8_rerun_space ($file_state): interrupted round leaked: want $want got $got" >&2
+		}
+
+		# The rerun restores the state round 2 left, byte for byte.
+		(cd "$T" && "$lib/convergence-ledger.sh" --prepare-round 3 --ledger "$L") >/dev/null
+		if [[ "$file_state" == present ]]; then
+			[[ "$(cat "$S/open-guardrail8.jsonl")" == "$(g8_rows "$pre")" ]] || {
+				bad=$((bad + 1))
+				echo "  guardrail8_rerun_space ($file_state): --prepare-round did not restore the file" >&2
+			}
+		elif [[ -s "$S/open-guardrail8.jsonl" ]]; then
+			bad=$((bad + 1))
+			echo "  guardrail8_rerun_space ($file_state): --prepare-round kept rows from the interrupted attempt" >&2
+		fi
+		got="$(g8_deferred "$lib" "$L")"
+		[[ "$got" == "$want" ]] || {
+			bad=$((bad + 1))
+			echo "  guardrail8_rerun_space ($file_state): after the rerun's prepare: want $want got $got" >&2
+		}
+
+		# The rerun's own edits count once round 3 is appended.
+		after2="$(g8_apply "$(jq -c 'reduce (inputs | fromjson) as $r ({}; .[$r.key] = $r.round)' -nR <"$S/open-guardrail8.jsonl")" "$m2")"
+		g8_write "$after2" "$S/open-guardrail8.jsonl"
+		got="$(g8_deferred "$lib" "$L")"
+		[[ "$got" == "$want" ]] || {
+			bad=$((bad + 1))
+			echo "  guardrail8_rerun_space ($file_state): the unfinished rerun leaked: want $want got $got" >&2
+		}
+		(cd "$T" && "$lib/convergence-ledger.sh" --ledger "$L" --target "branch:g8" --count 1 --structural 0 \
+			--local 1 --pass-type confirm --quarantine 0) >/dev/null
+		want="$(jq -c 'keys' <<<"$after2")"
+		got="$(g8_deferred "$lib" "$L")"
+		[[ "$got" == "$want" ]] || {
+			bad=$((bad + 1))
+			echo "  guardrail8_rerun_space ($file_state): after the append: want $want got $got" >&2
+		}
+	done
+	assert_eq "$bad" "0" "${p}an interrupted round never changes, and its rerun alone decides, the Guardrail 8 deferrals over $cells key histories"
 }
 
 # display_fallback LIB PREFIX — a key first shown by a pre-upgrade round

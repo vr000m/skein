@@ -357,6 +357,43 @@ def test_reviewer_report_to_stored_entry(text, expected):
     conductor.render_reviewer_findings_table(state)
 
 
+_SURROGATE_ESCAPES = {
+    "lone-high": ("\\ud800", "�"),
+    "lone-low": ("\\udfff", "�"),
+    "reversed-pair": ("\\udc00\\ud800", "��"),
+    "valid-pair": ("\\ud83d\\ude00", "\U0001f600"),
+    "plain": ("ok", "ok"),
+}
+
+
+@pytest.mark.parametrize("field", ["category", "severity", "finding", "suggestion"])
+@pytest.mark.parametrize(
+    ("escape", "rendered"), _SURROGATE_ESCAPES.values(), ids=list(_SURROGATE_ESCAPES)
+)
+def test_accepted_finding_always_renders_as_utf8(field, escape, rendered):
+    row = {"category": "Bug", "severity": "Important", "finding": "x"}
+    row_text = json.dumps(row)[:-1] + f', "{field}": "{escape}"}}'
+    text = (
+        "review\n```json\n"
+        '{"role": "reviewer", "phase_position": 1, "phase_label": "2", '
+        f'"findings": [{row_text}]}}\n```'
+    )
+    findings = conductor.reviewer_findings_from_report(text, 1, "2")
+    assert findings is not None
+    decoded = json.loads('"' + escape + '"')
+    assert findings[0][field] == decoded
+    state: dict = {}
+    entry = {"index": 1, "label": "2" + decoded, "commit_sha": _SHA}
+    conductor.record_completed_phase(state, entry, findings)
+    assert json.loads(conductor._state_text_within_read_cap(state)) == state
+    table = conductor.render_reviewer_findings_table(state)
+    table.encode("utf-8")
+    row_line = table.splitlines()[2]
+    assert row_line.startswith(f"| 2{rendered} |")
+    if field in ("category", "severity"):
+        assert rendered in row_line
+
+
 @pytest.mark.parametrize("staged", [False, True], ids=["no-op", "commit"])
 def test_boundary_branches_save_the_recorded_phase(boundary_state, monkeypatch, staged):
     opts, state = boundary_state

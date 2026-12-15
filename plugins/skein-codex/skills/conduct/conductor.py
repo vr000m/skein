@@ -871,7 +871,10 @@ def _state_text_within_read_cap(state: dict) -> str:
 
 
 def render_reviewer_findings_table(state: dict) -> str:
-    """Render one Markdown row per completed phase, or an empty string."""
+    """Render one Markdown row per completed phase, or an empty string.
+
+    Always encodable as UTF-8: ``json.loads`` keeps a lone surrogate escape
+    from the reviewer's report, so each cell replaces one with U+FFFD."""
 
     def cell(value: object) -> str:
         if not isinstance(value, str):
@@ -880,7 +883,7 @@ def render_reviewer_findings_table(state: dict) -> str:
             re.sub(
                 r"[\\|`*_[\]<>~&]",
                 lambda match: f"&#{ord(match[0])};",
-                " ".join(value.split()),
+                " ".join(re.sub("[\ud800-\udfff]", "�", value).split()),
             )
             or "-"
         )

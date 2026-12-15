@@ -314,6 +314,45 @@ def test_non_string_field_row_is_skipped_and_counted():
     assert [r["key"] for r in report["findings"]] == [py_key(good)]
 
 
+SKIPPED_ROW_CASES = [
+    ("not-an-object-string", "row", True),
+    ("not-an-object-list", ["f", "c", "s"], True),
+    ("not-an-object-null", None, True),
+    ("file-int", {"file": 3, "category": "c", "summary": "s"}, True),
+    ("category-bool", {"file": "f", "category": False, "summary": "s"}, True),
+    ("summary-object", {"file": "f", "category": "c", "summary": {"s": 1}}, True),
+    ("file-high-surrogate", {"file": "a\ud800", "category": "c", "summary": "s"}, True),
+    ("all-missing", {}, True),
+    ("all-null", {"file": None, "category": None, "summary": None}, True),
+    ("all-empty", {"file": "", "category": "", "summary": " \t "}, True),
+    ("file-null", {"file": None, "category": "c", "summary": "s"}, False),
+    ("file-missing", {"category": "c", "summary": "s"}, False),
+    ("category-null", {"file": "f", "category": None, "summary": "s"}, False),
+    ("summary-null", {"file": "f", "category": "c", "summary": None}, False),
+    ("only-summary", {"summary": "s"}, False),
+    ("only-file", {"file": "f"}, False),
+    ("file-low-surrogate", {"file": "a\udc00", "category": "c", "summary": "s"}, False),
+    (
+        "line-non-number",
+        {"file": "f", "category": "c", "summary": "s", "line": []},
+        False,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("bad", "skipped"),
+    [(case[1], case[2]) for case in SKIPPED_ROW_CASES],
+    ids=[case[0] for case in SKIPPED_ROW_CASES],
+)
+def test_skipped_rows_counts_exactly_the_documented_set(bad, skipped):
+    report = pi_findings.derive_findings(
+        ledger_of(outcome(gate([row(), bad]), claimed=[bad, {"file": 1}]))
+    )
+    assert report["skipped_rows"] == (1 if skipped else 0)
+    assert len(report["findings"]) == (1 if skipped else 2)
+
+
 def test_ledger_without_claimed_reads_and_derives_all_open(tmp_path):
     path = tmp_path / "ledger.json"
     legacy = ledger_of(outcome(gate([row(), row(summary="two")])))
@@ -611,7 +650,68 @@ def test_render_table_escapes_untrusted_cells():
     assert body.count("|") == 5
     for raw in ("\x1b", "`", "<", ">", "[", "]"):
         assert raw not in body
-    assert "| - |" in body
+    assert "| — |" in body
+
+
+def shell_table(report):
+    source = FINDINGS_LEDGER_SH.read_text()
+    match = re.search(
+        r"jq -er --argjson legacy_quarantine \"\$legacy_quarantine\" '(.*?)' <<<",
+        source,
+        re.DOTALL,
+    )
+    assert match, "findings-ledger.sh render_table program moved"
+    result = subprocess.run(
+        ["jq", "-er", "--argjson", "legacy_quarantine", "0", match[1]],
+        input=json.dumps(report).encode(),
+        capture_output=True,
+        check=True,
+    )
+    return result.stdout.decode().removesuffix("\n")
+
+
+def _long(n, tail=""):
+    return "x" * (n - len(tail)) + tail
+
+
+SUMMARY_FIXTURES = [
+    None,
+    "",
+    "short",
+    _long(79),
+    _long(80),
+    _long(81),
+    _long(120),
+    _long(80, "|"),
+    _long(81, "|"),
+    _long(79, "&<"),
+    _long(80, "日"),
+    _long(81, "日本"),
+    _long(80, "\U0001f600"),
+    _long(81, "\U0001f600"),
+    _long(79, "\U0001f600\U0001f600"),
+    _long(80, "\udc00"),
+    _long(81, "\udc00"),
+    _long(79, "\udc00\udfff"),
+    "\x1b" * 81,
+]
+
+
+@pytest.mark.parametrize("summary", SUMMARY_FIXTURES)
+@pytest.mark.parametrize("file", [None, "a.py", "dir/b|c.md"])
+def test_render_table_matches_shell_table(summary, file):
+    report = {
+        "schema_version": 1,
+        "tracking": True,
+        "skipped_rows": 0,
+        "findings": [
+            {"id": "F-abcdef", "status": "open", "file": file, "summary": summary},
+            {"id": "F-123456", "status": "claimed", "file": "x", "summary": "y"},
+        ],
+    }
+    # Round-trip through the written form, as the CLI does.
+    report = json.loads(json.dumps(report))
+    assert pi_findings.render_table(report) == shell_table(report)
 
 
 def test_report_contract_skips_findings_when_no_ledger_exists(tmp_path):

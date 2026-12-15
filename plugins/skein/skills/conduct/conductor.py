@@ -29,6 +29,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -611,23 +612,48 @@ def _safe_read_state_text(path: Path) -> str:
 
 
 def _safe_read_legacy_state(path: Path) -> bytes | None:
-    """Open the legacy state file refusing to follow symlinks, capped at
-    `_MAX_LEGACY_STATE_BYTES`. Returns None if the file is missing or a
-    symlink. Raises ``LegacyStateMigrationError`` past the cap: the file may
-    hold this plan's completed phases, so skipping it would restart them."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    """Read the legacy state file without following a symlink, capped at
+    `_MAX_LEGACY_STATE_BYTES`. Returns None only when nothing is at ``path``.
+
+    Raises ``LegacyStateMigrationError`` for anything else that cannot be read
+    in full: a symlink, a non-regular file, an open or read failure, or a file
+    past the cap. Ownership is unknown until the file parses, so the file may
+    hold this plan's completed phases and skipping it would restart them."""
+
+    def unreadable(reason: object) -> LegacyStateMigrationError:
+        return LegacyStateMigrationError(
+            f"legacy conduct state {path} cannot be read: {reason}"
+        )
+
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise unreadable(exc) from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise unreadable("not a regular file")
+    # O_NONBLOCK: a FIFO swapped in after the lstat must not hang the open.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(str(path), flags)
-    except (FileNotFoundError, OSError):
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise unreadable(exc) from exc
     try:
         st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise unreadable("not a regular file")
         if st.st_size > _MAX_LEGACY_STATE_BYTES:
             raise LegacyStateMigrationError(
                 f"legacy conduct state {path} exceeds the "
                 f"{_MAX_LEGACY_STATE_BYTES}-byte read cap"
             )
-        return os.read(fd, _MAX_LEGACY_STATE_BYTES)
+        try:
+            return os.read(fd, _MAX_LEGACY_STATE_BYTES)
+        except OSError as exc:
+            raise unreadable(exc) from exc
     finally:
         os.close(fd)
 
@@ -676,32 +702,39 @@ def _bootstrap_from_legacy_state(opts: ConductOptions) -> tuple[Path, dict] | No
     """Non-destructively load a legacy state file as bootstrap input.
 
     Tries the pre-runtime-partition path first, then the pre-digest path.
-    Returns the legacy path and its parsed state dict if a legacy file
-    exists, parses, has a matching (or absent) `plan_path`, and a
-    `state_author` matching this runtime (or absent). Returns None
-    otherwise; raises ``LegacyStateMigrationError`` for a file past the
-    read cap.
+    A path is skipped only when nothing is there, or when it parses as a JSON
+    object whose `plan_path` names another plan or whose `state_author` names
+    another runtime. The first other entry is returned with its parsed state
+    dict; if it cannot be read or parsed as a JSON object,
+    ``LegacyStateMigrationError`` is raised, because its owner is unknown.
 
     The legacy file is NEVER renamed or deleted: the *other* runtime may
     still bootstrap from the same file. Each runtime persists its own
     runtime-specific state via `_persist_state` after bootstrap.
     """
     for legacy in (_pre_partition_state_path(opts), _legacy_state_path(opts)):
-        if not legacy.exists() or legacy.is_symlink():
-            continue
         raw = _safe_read_legacy_state(legacy)
         if raw is None:
             continue
         try:
             parsed = json.loads(raw.decode("utf-8", errors="strict"))
-        except (UnicodeDecodeError, ValueError):
-            continue
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise LegacyStateMigrationError(
+                f"legacy conduct state {legacy} is not valid JSON: {exc}"
+            ) from exc
         if not isinstance(parsed, dict):
-            continue
+            raise LegacyStateMigrationError(
+                f"legacy conduct state {legacy} is not a JSON object"
+            )
         recorded = parsed.get("plan_path")
+        author = parsed.get("state_author")
+        for key, value in (("plan_path", recorded), ("state_author", author)):
+            if value is not None and not isinstance(value, str):
+                raise LegacyStateMigrationError(
+                    f"legacy conduct state {legacy} has a non-string {key}"
+                )
         if recorded and Path(recorded).resolve() != opts.plan_path.resolve():
             continue
-        author = parsed.get("state_author")
         if author is not None and author != _RUNTIME_AUTHOR:
             # The other runtime owns this legacy snapshot; do not consume.
             continue
@@ -716,14 +749,15 @@ def _migrate_legacy_state_file(opts: ConductOptions) -> None:
     The other runtime may still need to bootstrap from the same file. Each
     runtime stamps `state_author` on its first runtime-specific write.
 
-    No-op if the runtime-specific state file already exists, no eligible
-    legacy file is found, or the legacy `plan_path` / `state_author` do not
-    match this runtime. The copy is a save, so it carries the current
-    ``schema_version`` and a fresh ``last_updated``.
+    No-op if the runtime-specific state file already exists, or every legacy
+    path is empty or parses to another plan's or runtime's state. The copy is
+    a save, so it carries the current ``schema_version`` and a fresh
+    ``last_updated``.
 
-    Raises ``LegacyStateMigrationError`` when an eligible legacy file cannot
-    be carried over (past the read cap, or too large to save), so the
-    loader never falls through to fresh state and restarts completed phases.
+    Raises ``LegacyStateMigrationError`` when a legacy entry not proven to
+    belong elsewhere cannot be carried over (unreadable, not a JSON object,
+    past the read cap, or too large to save), so the loader never falls
+    through to fresh state and restarts completed phases.
     """
     sp = _state_path(opts)
     if sp.exists():
@@ -926,7 +960,10 @@ def _state_text_within_read_cap(state: dict) -> str:
 
 
 def render_reviewer_findings_table(state: dict) -> str:
-    """Render one Markdown row per completed phase, or an empty string."""
+    """Render one Markdown row per completed phase, or an empty string.
+
+    Always encodable as UTF-8: ``json.loads`` keeps a lone surrogate escape
+    from the reviewer's report, so each cell replaces one with U+FFFD."""
 
     def cell(value: object) -> str:
         if not isinstance(value, str):
@@ -935,7 +972,7 @@ def render_reviewer_findings_table(state: dict) -> str:
             re.sub(
                 r"[\\|`*_[\]<>~&]",
                 lambda match: f"&#{ord(match[0])};",
-                " ".join(value.split()),
+                " ".join(re.sub("[\ud800-\udfff]", "�", value).split()),
             )
             or "-"
         )
@@ -2237,9 +2274,10 @@ def conduct(opts: ConductOptions) -> ConductResult:
                 diagnostic=(
                     f"{exc}\n"
                     "It may record completed phases, so conduct will not start "
-                    "over. Move the legacy file aside to start fresh, or shrink "
-                    f"it under {_MAX_LEGACY_STATE_BYTES} bytes as indented JSON "
-                    "and resume."
+                    "over. Move the legacy file aside to start fresh, or make "
+                    "it a readable JSON object under "
+                    f"{_MAX_LEGACY_STATE_BYTES} bytes as indented JSON and "
+                    "resume."
                 ),
             )
         plan_text = opts.plan_path.read_text()

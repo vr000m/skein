@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -407,6 +408,43 @@ def test_reviewer_report_to_stored_entry(text, expected):
     conductor.render_reviewer_findings_table(state)
 
 
+_SURROGATE_ESCAPES = {
+    "lone-high": ("\\ud800", "�"),
+    "lone-low": ("\\udfff", "�"),
+    "reversed-pair": ("\\udc00\\ud800", "��"),
+    "valid-pair": ("\\ud83d\\ude00", "\U0001f600"),
+    "plain": ("ok", "ok"),
+}
+
+
+@pytest.mark.parametrize("field", ["category", "severity", "finding", "suggestion"])
+@pytest.mark.parametrize(
+    ("escape", "rendered"), _SURROGATE_ESCAPES.values(), ids=list(_SURROGATE_ESCAPES)
+)
+def test_accepted_finding_always_renders_as_utf8(field, escape, rendered):
+    row = {"category": "Bug", "severity": "Important", "finding": "x"}
+    row_text = json.dumps(row)[:-1] + f', "{field}": "{escape}"}}'
+    text = (
+        "review\n```json\n"
+        '{"role": "reviewer", "phase_position": 1, "phase_label": "2", '
+        f'"findings": [{row_text}]}}\n```'
+    )
+    findings = conductor.reviewer_findings_from_report(text, 1, "2")
+    assert findings is not None
+    decoded = json.loads('"' + escape + '"')
+    assert findings[0][field] == decoded
+    state: dict = {}
+    entry = {"index": 1, "label": "2" + decoded, "commit_sha": _SHA}
+    conductor.record_completed_phase(state, entry, findings)
+    assert json.loads(conductor._state_text_within_read_cap(state)) == state
+    table = conductor.render_reviewer_findings_table(state)
+    table.encode("utf-8")
+    row_line = table.splitlines()[2]
+    assert row_line.startswith(f"| 2{rendered} |")
+    if field in ("category", "severity"):
+        assert rendered in row_line
+
+
 @pytest.mark.parametrize("staged", [False, True], ids=["no-op", "commit"])
 def test_boundary_branches_save_the_recorded_phase(repo, staged):
     plan = _scratch_plan(repo, _plan_with_phases(1))
@@ -508,7 +546,7 @@ def test_saved_state_always_loads(tmp_path, monkeypatch, phases, pad_to, outcome
     assert has_findings == [outcome == "kept"] * phases
 
 
-def _legacy_payload(plan: Path, kind: str) -> dict:
+def _legacy_payload(plan: Path, kind: str, owner: str = "this-plan") -> dict:
     payload = {
         "plan_path": str(plan),
         "plan_content_hash": "a" * 40,
@@ -529,11 +567,13 @@ def _legacy_payload(plan: Path, kind: str) -> dict:
             "stall_count": 0,
             "plan_id": conductor._compute_cross_runtime_plan_id(plan),
         }
-    elif kind == "other-plan":
+    if owner == "other-plan":
         payload["plan_path"] = str(plan.with_name("other.md"))
-    elif kind == "other-author":
+    elif owner == "other-author":
         payload["state_author"] = "codex"
-    elif kind in ("reindents-past-cap", "past-cap"):
+    elif owner == "no-owner":
+        del payload["plan_path"]
+    if kind in ("reindents-past-cap", "past-cap"):
         # Many short items: compact JSON fits the cap, indented JSON does not.
         payload["stall_signatures"] = ["s"] * 2000
         target = _CAP - 500 if kind == "reindents-past-cap" else _CAP + 1
@@ -541,28 +581,124 @@ def _legacy_payload(plan: Path, kind: str) -> dict:
     return payload
 
 
-# Legacy file kind -> loader outcome. "migrated": completed phases carried
-# over; "fresh": no eligible legacy, new run; "blocked": eligible legacy that
-# cannot be carried over hands back instead of restarting completed phases;
-# "kept": an existing runtime file wins and the legacy file is ignored.
-_LEGACY_CELLS = {
+# The single legacy policy: a legacy path is skipped only when nothing is
+# there or it parses to a JSON object owned by another plan or runtime. Any
+# other entry either migrates or blocks; it never silently restarts.
+# Forms whose bytes carry an owner cross every owner; structural forms have
+# no readable owner. Outcomes: "migrated" carries completed phases over,
+# "fresh" starts a new run, "blocked" hands back, "kept" means an existing
+# runtime file wins and the legacy file is not read.
+_LEGACY_OWNERS = ("this-plan", "no-owner", "other-plan", "other-author")
+_LEGACY_OWNED_FORMS = (
+    "compact-under-cap",
+    "reindents-past-cap",
+    "past-cap",
+    "corrupt",
+    "unreadable",
+    "symlink",
+)
+_LEGACY_STRUCTURAL_FORMS = {
     "absent": "fresh",
-    "compact-under-cap": "migrated",
     "v2-all-keys": "migrated",
-    "reindents-past-cap": "blocked",
-    "past-cap": "blocked",
-    "other-plan": "fresh",
-    "other-author": "fresh",
-    "corrupt": "fresh",
+    "non-object": "blocked",
+    "non-string-plan-path": "blocked",
+    "non-string-state-author": "blocked",
+    "dangling-symlink": "blocked",
+    "directory": "blocked",
+    "fifo": "blocked",
     "runtime-file-exists": "kept",
 }
 
 
+def _legacy_outcome(form: str, owner: str) -> str:
+    foreign = owner in ("other-plan", "other-author")
+    if form == "compact-under-cap":
+        return "fresh" if foreign else "migrated"
+    if form == "reindents-past-cap":
+        # Parses, so ownership is known; only this plan's copy fails to save.
+        return "fresh" if foreign else "blocked"
+    # past-cap, corrupt, unreadable, symlink: the owner cannot be read.
+    return "blocked"
+
+
+_LEGACY_CELLS = [
+    *(
+        (form, owner, _legacy_outcome(form, owner))
+        for form in _LEGACY_OWNED_FORMS
+        for owner in _LEGACY_OWNERS
+    ),
+    *((form, "none", outcome) for form, outcome in _LEGACY_STRUCTURAL_FORMS.items()),
+]
+
+
+def _plant_legacy(legacy: Path, plan: Path, form: str, owner: str) -> None:
+    if form == "absent":
+        return
+    if form == "directory":
+        legacy.mkdir()
+        return
+    if form == "fifo":
+        os.mkfifo(legacy)
+        return
+    if form == "dangling-symlink":
+        legacy.symlink_to(legacy.with_name("missing-target.json"))
+        return
+    if form == "non-object":
+        legacy.write_text("[]")
+        return
+    if form.startswith("non-string-"):
+        key = form.removeprefix("non-string-").replace("-", "_")
+        legacy.write_text(json.dumps(_legacy_payload(plan, "x") | {key: 7}))
+        return
+    derived = ("corrupt", "unreadable", "symlink", "runtime-file-exists")
+    kind = "compact-under-cap" if form in derived else form
+    text = json.dumps(
+        _legacy_payload(plan, kind, owner if owner != "none" else "this-plan")
+    )
+    if form == "corrupt":
+        text = text[: len(text) // 2]
+    if form == "symlink":
+        target = legacy.with_name("symlink-target.json")
+        target.write_text(text)
+        legacy.symlink_to(target)
+        return
+    legacy.write_text(text)
+    if form == "unreadable":
+        legacy.chmod(0)
+    if form == "past-cap":
+        assert legacy.stat().st_size > _CAP
+    if form == "reindents-past-cap":
+        assert legacy.stat().st_size <= _CAP
+
+
+def _legacy_snapshot(legacy: Path) -> tuple:
+    try:
+        st = legacy.lstat()
+    except FileNotFoundError:
+        return ("absent",)
+    if not stat.S_ISREG(st.st_mode):
+        return (
+            stat.S_IFMT(st.st_mode),
+            os.readlink(legacy) if legacy.is_symlink() else None,
+        )
+    mode = stat.S_IMODE(st.st_mode)
+    legacy.chmod(0o600)
+    data = legacy.read_bytes()
+    legacy.chmod(mode)
+    return (mode, data)
+
+
 @pytest.mark.parametrize("location", ["pre-partition", "pre-digest"])
-@pytest.mark.parametrize(("kind", "outcome"), list(_LEGACY_CELLS.items()))
+@pytest.mark.parametrize(
+    ("kind", "owner", "outcome"),
+    _LEGACY_CELLS,
+    ids=[f"{form}-{owner}" for form, owner, _ in _LEGACY_CELLS],
+)
 def test_legacy_state_never_restarts_completed_phases(
-    repo, monkeypatch, location, kind, outcome
+    repo, monkeypatch, location, kind, owner, outcome
 ):
+    if kind == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads a mode-000 file")
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     plan = _scratch_plan(repo, _plan_with_phases(2))
     opts = conductor.ConductOptions(
@@ -576,19 +712,11 @@ def test_legacy_state_never_restarts_completed_phases(
         else conductor._legacy_state_path(opts)
     )
     legacy.parent.mkdir(exist_ok=True)
-    if kind == "corrupt":
-        legacy.write_text("{not json")
-    elif kind != "absent":
-        legacy.write_text(json.dumps(_legacy_payload(plan, kind)))
-    if kind == "past-cap":
-        assert legacy.stat().st_size > _CAP
-    if kind == "reindents-past-cap":
-        assert legacy.stat().st_size <= _CAP
+    _plant_legacy(legacy, plan, kind, owner)
     sp = conductor._state_path(opts)
     if kind == "runtime-file-exists":
-        legacy.write_text(json.dumps(_legacy_payload(plan, "compact-under-cap")))
         conductor._persist_state(opts, {"plan_path": str(plan), "status": "running"})
-    legacy_bytes = legacy.read_bytes() if legacy.exists() else None
+    legacy_before = _legacy_snapshot(legacy)
     runtime_before = sp.read_bytes() if sp.exists() else None
 
     if outcome == "blocked":
@@ -615,8 +743,7 @@ def test_legacy_state_never_restarts_completed_phases(
             assert state["completed_phases"] == on_disk["completed_phases"]
         else:
             assert state["completed_phases"] == []
-    if legacy_bytes is not None:
-        assert legacy.read_bytes() == legacy_bytes
+    assert _legacy_snapshot(legacy) == legacy_before
 
 
 def test_repeated_phase_label_completes_every_phase(repo):

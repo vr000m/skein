@@ -2188,8 +2188,9 @@ def test_abort_run_refuses_symlinked_state_path(repo):
     assert sp.is_symlink()
 
 
-def test_legacy_state_migration_skipped_when_legacy_is_symlink(repo):
-    """A symlinked legacy state file must not be followed during migration."""
+def test_legacy_state_migration_blocks_without_following_symlink(repo):
+    """A symlinked legacy state file must not be followed during migration;
+    its owner is unknown, so it blocks rather than starting over."""
     plan = _scratch_plan(repo, PLAN_ONE_PHASE)
     state_dir = repo / ".conduct"
     state_dir.mkdir()
@@ -2198,11 +2199,12 @@ def test_legacy_state_migration_skipped_when_legacy_is_symlink(repo):
     legacy = state_dir / f"state-{plan.stem}.json"
     legacy.symlink_to(victim)
 
-    from conductor import _migrate_legacy_state_file
+    from conductor import LegacyStateMigrationError, _migrate_legacy_state_file
 
-    _migrate_legacy_state_file(
-        ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
-    )
+    with pytest.raises(LegacyStateMigrationError, match="not a regular file"):
+        _migrate_legacy_state_file(
+            ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
+        )
     assert legacy.is_symlink()
     assert victim.exists()
     assert not _state_file_for(plan, repo).exists()
