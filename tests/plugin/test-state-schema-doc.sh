@@ -171,13 +171,17 @@ assert_list "conduct-persisted-statuses vs Codex" "$PAGE" conduct-persisted-stat
 assert_list "conduct-result-only-statuses vs Claude" "$PAGE" conduct-result-only-statuses "$WORK/claude.RESULT_ONLY_STATUSES" ordered
 assert_list "conduct-result-only-statuses vs Codex" "$PAGE" conduct-result-only-statuses "$WORK/codex.RESULT_ONLY_STATUSES" ordered
 # The exported fields a writer never assigns. The scan below checks the list
-# against the writer in both directions.
+# against the writer in both directions. A runtime whose writer assigns every
+# exported field has no list, which reads as empty: dropping a list that
+# still names a field then fails the scan as an unwritten export.
 for rt in claude codex; do
-	if page_list "$PAGE" "conduct-unwritten-fields-$rt" >"$WORK/$rt.UNWRITTEN" && [[ -s "$WORK/$rt.UNWRITTEN" ]] &&
+	rc=0
+	page_list "$PAGE" "conduct-unwritten-fields-$rt" >"$WORK/$rt.UNWRITTEN" || rc=$?
+	if { [[ "$rc" -eq 0 && -s "$WORK/$rt.UNWRITTEN" ]] || [[ "$rc" -eq 3 ]]; } &&
 		[[ "$(sorted <"$WORK/$rt.UNWRITTEN" | uniq -d | wc -l)" -eq 0 ]]; then
-		pass "conduct-unwritten-fields-$rt is one non-empty list without duplicates"
+		pass "conduct-unwritten-fields-$rt is at most one non-empty list without duplicates"
 	else
-		fail "conduct-unwritten-fields-$rt is one non-empty list without duplicates"
+		fail "conduct-unwritten-fields-$rt is at most one non-empty list without duplicates"
 	fi
 done
 
@@ -594,6 +598,18 @@ for rt in claude codex; do
 			pass "self-check: $rt unwritten list naming $extra is reported"
 		fi
 	done
+	# An exported field no code assigns (Claude's former `_internal`) must be
+	# reported when the unwritten list does not name it.
+	for name in STATE_FIELDS PERSISTED_STATUSES RESULT_ONLY_STATUSES; do
+		cp "$WORK/$rt.$name" "$WORK/$rt-dead.$name"
+	done
+	printf '_internal\n' >>"$WORK/$rt-dead.STATE_FIELDS"
+	cp "$WORK/$rt.UNWRITTEN" "$WORK/$rt-dead.UNWRITTEN"
+	if scan_writer "$src" "$WORK/$rt-dead" "$ENTRY_LIST" "$WORK/$rt-dead.UNWRITTEN" 2>/dev/null; then
+		fail "self-check: $rt export naming a field no code writes must be reported"
+	else
+		pass "self-check: $rt export naming a field no code writes is reported"
+	fi
 done
 
 # A field the writers emit but the page list omits, or the reverse, must be

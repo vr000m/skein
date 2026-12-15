@@ -86,7 +86,8 @@ _KNOWN_RUNTIME_AUTHORS = frozenset({"claude", "codex"})
 _UNKNOWN_SCHEMA_VERSION_WARNED: bool = False
 
 
-# Current state schema version, stamped on every save by ``_persist_state``.
+# Current state schema version, stamped on every save by ``_persist_state``
+# unless the file already carries a newer integer version, which is kept.
 # Versions 1 and 2 (and an absent version) load unchanged; a newer version
 # loads the known subset with a one-shot warning.
 _STATE_SCHEMA_VERSION = 3
@@ -108,13 +109,13 @@ PERSISTED_STATUSES = frozenset(
 # Statuses only a ConductResult can carry; never written to state.
 RESULT_ONLY_STATUSES = frozenset({"aborted", "preflight_fail"})
 
-# Persisted top-level keys, plus the nested completed_phases[].reviewer_findings
-# entry-key. Future versions add only optional fields or fields with documented
-# safe defaults; required-semantics fields need ``incompatible_with_pre_vN:
-# true``, which older loaders hard-fail on.
+# Exactly the top-level keys this conductor assigns, plus the nested
+# completed_phases[].reviewer_findings entry-key. Future versions add only
+# optional fields or fields with documented safe defaults; required-semantics
+# fields need ``incompatible_with_pre_vN: true``, which older loaders
+# hard-fail on.
 STATE_FIELDS = frozenset(
     {
-        "_internal",
         "base_sha",
         "blocker",
         "ci_parity_dispatched",
@@ -786,10 +787,11 @@ def _migrate_legacy_state_file(opts: ConductOptions) -> None:
 
     No-op if the runtime-specific state file already exists, or every legacy
     path is empty or parses to another plan's or runtime's state. The copy is
-    a save, so it carries the current ``schema_version`` and a fresh
-    ``last_updated``. The copy is bound to this plan: an absent, null or
-    empty ``plan_path`` is set to the active plan path, so ``--resume``
-    accepts every copy this function saves.
+    a save, so it carries the current ``schema_version`` (or the newer
+    integer version the legacy file holds) and a fresh ``last_updated``.
+    The copy is bound to this plan: an absent, null or empty ``plan_path``
+    is set to the active plan path, so ``--resume`` accepts every copy this
+    function saves.
 
     Raises ``LegacyStateMigrationError`` when a legacy entry not proven to
     belong elsewhere cannot be carried over (unreadable, not a JSON object,
@@ -964,8 +966,18 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
     return state
 
 
+def _schema_version_to_stamp(stored: object) -> int:
+    """The current version, or a newer integer version ``stored`` already
+    carries: a save never relabels a newer writer's file as older, so its
+    next load still warns. A non-integer is not a version (a bool never
+    exceeds the current version)."""
+    if isinstance(stored, int) and stored > _STATE_SCHEMA_VERSION:
+        return stored
+    return _STATE_SCHEMA_VERSION
+
+
 def _persist_state(opts: ConductOptions, state: dict) -> None:
-    state["schema_version"] = _STATE_SCHEMA_VERSION
+    state["schema_version"] = _schema_version_to_stamp(state.get("schema_version"))
     state["last_updated"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     if session_id:
@@ -1026,23 +1038,38 @@ def _state_text_within_read_cap(state: dict) -> str:
     return text
 
 
+_MAX_FINDING_LABEL_CHARS = 40
+
+
 def render_reviewer_findings_table(state: dict) -> str:
     """Render one Markdown row per completed phase, or an empty string.
 
     Always encodable as UTF-8: ``json.loads`` keeps a lone surrogate escape
-    from the reviewer's report, so each cell replaces one with U+FFFD."""
+    from the reviewer's report, so each cell replaces one with U+FFFD.
 
-    def cell(value: object) -> str:
+    A finding's ``category`` and ``severity`` come from a reviewer that read
+    an untrusted diff, so each renders at most
+    ``_MAX_FINDING_LABEL_CHARS`` characters: longer text is cut and ends in
+    an ellipsis. The cut is made before escaping, so it never splits an
+    entity."""
+
+    def cell(value: object, limit: int | None = None) -> str:
         if not isinstance(value, str):
             return "-"
+        text = " ".join(re.sub("[\ud800-\udfff]", "�", value).split())
+        if limit is not None and len(text) > limit:
+            text = text[: limit - 1] + "…"
         return (
             re.sub(
                 r"[\\|`*_[\]<>~&]",
                 lambda match: f"&#{ord(match[0])};",
-                " ".join(re.sub("[\ud800-\udfff]", "�", value).split()),
+                text,
             )
             or "-"
         )
+
+    def finding_cell(value: object) -> str:
+        return cell(value, _MAX_FINDING_LABEL_CHARS)
 
     rows = []
     for phase in state.get("completed_phases") or []:
@@ -1055,7 +1082,8 @@ def render_reviewer_findings_table(state: dict) -> str:
             count = str(len(findings))
             labels = (
                 ", ".join(
-                    f"{cell(finding.get('category'))} ({cell(finding.get('severity'))})"
+                    f"{finding_cell(finding.get('category'))} "
+                    f"({finding_cell(finding.get('severity'))})"
                     if isinstance(finding, dict)
                     else "-"
                     for finding in findings
@@ -2265,7 +2293,9 @@ def _commit_phase(
             return bound
         # Signal the caller to re-enter the loop. We do this by returning a
         # special marker the caller checks. But simpler: raise a sentinel.
-        raise _CommitHookFailure(output=hook_output)
+        raise _CommitHookFailure(
+            output=hook_output, reviewer_findings=reviewer_findings
+        )
 
     completed = {
         "index": phase.position,
@@ -2293,8 +2323,10 @@ class _CommitHookFailure(Exception):
     tests_status: TestsStatus
     probe_notes: list[str]
 
-    def __init__(self, output: str) -> None:
+    def __init__(self, output: str, reviewer_findings: list | None = None) -> None:
         self.output = output
+        # SKILL.md Step 7: the phase's review survives boundary hook retries.
+        self.reviewer_findings = reviewer_findings
 
 
 def _handback(
@@ -2488,6 +2520,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
                     test_cmd=hook_fail.test_cmd,
                     tests_status=hook_fail.tests_status,
                     probe_notes=hook_fail.probe_notes,
+                    reviewer_findings=hook_fail.reviewer_findings,
                     autonomous=opts.autonomous,
                 )
             # Hard-stop or handback: return immediately.
@@ -2534,6 +2567,7 @@ def _retry_after_hook_failure(
     test_cmd: str | None,
     tests_status: TestsStatus,
     probe_notes: list[str],
+    reviewer_findings: list | None = None,
     autonomous: bool = False,
 ) -> ConductResult:
     """Respawn implementer with hook output as test_failures, then re-enter.
@@ -2542,6 +2576,8 @@ def _retry_after_hook_failure(
     fix-loop iteration. iteration_count was already incremented before raising.
     ``test_cmd`` and ``tests_status`` are the phase-start resolution carried
     on ``_CommitHookFailure``; this path never resolves again.
+    ``reviewer_findings`` is the review the failed commit carried, recorded
+    with whichever retry commits the phase.
     """
     base_sha = _phase_baseline(state)
     iteration = state["iteration_count"]
@@ -2602,7 +2638,13 @@ def _retry_after_hook_failure(
             return validation_result
         try:
             commit_outcome = _commit_phase(
-                opts, state, phase, base_sha, tests_status, warnings
+                opts,
+                state,
+                phase,
+                base_sha,
+                tests_status,
+                warnings,
+                reviewer_findings,
             )
         except _CommitHookFailure as exc:
             prior_diff = _staged_diff(opts.repo_root)

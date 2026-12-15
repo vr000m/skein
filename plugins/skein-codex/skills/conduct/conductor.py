@@ -209,7 +209,6 @@ STATE_FIELDS = frozenset(
         "completed_phases",
         "completed_phases[].reviewer_findings",
         "current_phase_title",
-        "incompatible_with_pre_vN",
         "iteration_count",
         "last_summary",
         "last_updated",
@@ -220,7 +219,6 @@ STATE_FIELDS = frozenset(
         "plan_path",
         "resume_base_sha",
         "schema_version",
-        "session_id",
         "stall_count",
         "stall_signatures",
         "state_author",
@@ -852,10 +850,17 @@ def _state_mismatch_result(
     )
 
 
+def _schema_version_to_stamp(stored: object) -> int:
+    """Keep a newer integer version so the next load still warns."""
+    if type(stored) is int and stored > STATE_SCHEMA_VERSION:
+        return stored
+    return STATE_SCHEMA_VERSION
+
+
 def _persist_state(opts: ConductOptions, state: dict) -> None:
     sp = _state_path(opts)
     _ensure_safe_conduct_dir(opts.repo_root)
-    state["schema_version"] = STATE_SCHEMA_VERSION
+    state["schema_version"] = _schema_version_to_stamp(state.get("schema_version"))
     state["last_updated"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     text = _state_text_within_read_cap(state)
     _safe_write_text(sp, text)
@@ -911,23 +916,38 @@ def _state_text_within_read_cap(state: dict) -> str:
     return text
 
 
+_MAX_FINDING_LABEL_CHARS = 40
+
+
 def render_reviewer_findings_table(state: dict) -> str:
     """Render one Markdown row per completed phase, or an empty string.
 
     Always encodable as UTF-8: ``json.loads`` keeps a lone surrogate escape
-    from the reviewer's report, so each cell replaces one with U+FFFD."""
+    from the reviewer's report, so each cell replaces one with U+FFFD.
 
-    def cell(value: object) -> str:
+    A finding's ``category`` and ``severity`` come from a reviewer that read
+    an untrusted diff, so each renders at most
+    ``_MAX_FINDING_LABEL_CHARS`` characters: longer text is cut and ends in
+    an ellipsis. The cut is made before escaping, so it never splits an
+    entity."""
+
+    def cell(value: object, limit: int | None = None) -> str:
         if not isinstance(value, str):
             return "-"
+        text = " ".join(re.sub("[\ud800-\udfff]", "�", value).split())
+        if limit is not None and len(text) > limit:
+            text = text[: limit - 1] + "…"
         return (
             re.sub(
                 r"[\\|`*_[\]<>~&]",
                 lambda match: f"&#{ord(match[0])};",
-                " ".join(re.sub("[\ud800-\udfff]", "�", value).split()),
+                text,
             )
             or "-"
         )
+
+    def finding_cell(value: object) -> str:
+        return cell(value, _MAX_FINDING_LABEL_CHARS)
 
     rows = []
     for phase in state.get("completed_phases") or []:
@@ -940,7 +960,8 @@ def render_reviewer_findings_table(state: dict) -> str:
             count = str(len(findings))
             labels = (
                 ", ".join(
-                    f"{cell(finding.get('category'))} ({cell(finding.get('severity'))})"
+                    f"{finding_cell(finding.get('category'))} "
+                    f"({finding_cell(finding.get('severity'))})"
                     if isinstance(finding, dict)
                     else "-"
                     for finding in findings
@@ -2079,9 +2100,9 @@ def _commit_phase(
         if bound is not None:
             bound.diagnostic = _diagnostic_tail(hook_output)
             return bound
-        # Signal the caller to re-enter the loop. We do this by returning a
-        # special marker the caller checks. But simpler: raise a sentinel.
-        raise _CommitHookFailure(output=hook_output)
+        raise _CommitHookFailure(
+            output=hook_output, reviewer_findings=reviewer_findings
+        )
 
     new_head = _head_sha(opts.repo_root)
     completed = {
@@ -2104,8 +2125,9 @@ class _CommitHookFailure(Exception):
     tests_status: TestsStatus
     probe_notes: list[str]
 
-    def __init__(self, output: str) -> None:
+    def __init__(self, output: str, reviewer_findings: list | None = None) -> None:
         self.output = output
+        self.reviewer_findings = reviewer_findings
 
 
 def _handback(
@@ -2299,6 +2321,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
                     test_cmd=hook_fail.test_cmd,
                     tests_status=hook_fail.tests_status,
                     probe_notes=hook_fail.probe_notes,
+                    reviewer_findings=hook_fail.reviewer_findings,
                     autonomous=opts.autonomous,
                 )
             if result.status != "running":
@@ -2332,12 +2355,15 @@ def _retry_after_hook_failure(
     test_cmd: str | None,
     tests_status: TestsStatus,
     probe_notes: list[str],
+    reviewer_findings: list | None = None,
     autonomous: bool = False,
 ) -> ConductResult:
     """Respawn implementer with hook output as test_failures, then re-enter.
 
     SKILL.md Step 8: pre-commit hook failure routes back into Step 6 as a
     fix-loop iteration. iteration_count was already incremented before raising.
+    ``reviewer_findings`` is the review the failed commit carried, recorded
+    with whichever retry commits the phase.
     """
     base_sha = _phase_baseline(state)
     iteration = state["iteration_count"]
@@ -2410,7 +2436,13 @@ def _retry_after_hook_failure(
 
         try:
             commit_outcome = _commit_phase(
-                opts, state, phase, base_sha, tests_status, warnings
+                opts,
+                state,
+                phase,
+                base_sha,
+                tests_status,
+                warnings,
+                reviewer_findings,
             )
         except _CommitHookFailure as exc:
             prior_diff = _staged_diff(opts.repo_root)

@@ -218,5 +218,60 @@ def test_unknown_schema_version_99_resumes_with_one_shot_stderr_warning(
 
     conductor._persist_state(opts, state)
     saved = json.loads(_state_path(opts).read_text())
-    assert saved["schema_version"] == 3
+    assert saved["schema_version"] == 99
     assert saved["future_field"] == {"data": 1}
+
+
+_ABSENT = object()
+
+
+@pytest.mark.parametrize(
+    ("stored", "saved"),
+    [
+        (_ABSENT, 3),
+        (1, 3),
+        (2, 3),
+        (3, 3),
+        (4, 4),
+        (99, 99),
+        (True, None),
+        ("4", None),
+        (4.0, None),
+        (None, None),
+    ],
+    ids=["absent", "1", "2", "3", "4", "99", "true", "string-4", "float-4", "null"],
+)
+def test_save_never_downgrades_a_newer_schema_version(
+    repo, monkeypatch, capsys, stored, saved
+):
+    plan = _plan(repo)
+    opts = _opts(repo, plan, resume=True)
+    plan_hash = compute_plan_hash(plan)
+    seeded = _base_state(repo, plan)
+    if stored is not _ABSENT:
+        seeded["schema_version"] = stored
+    sp = _seed_state(opts, seeded)
+
+    if saved is None:
+        original = sp.read_bytes()
+        with pytest.raises(
+            conductor.UnsafeConductPathError, match="schema_version must be an int"
+        ):
+            conductor._load_or_init_state(opts, plan_hash)
+        assert sp.read_bytes() == original
+        return
+
+    expected_warning = (
+        f"state file written by newer schema_version={saved}; reading known fields only\n"
+        if saved > 3
+        else ""
+    )
+    for _ in range(2):
+        monkeypatch.setattr(conductor, "_UNKNOWN_SCHEMA_VERSION_WARNED", False)
+        original = sp.read_bytes()
+        state, existed = conductor._load_or_init_state(opts, plan_hash)
+        assert existed is True
+        assert capsys.readouterr().err == expected_warning
+        assert sp.read_bytes() == original
+        conductor._persist_state(opts, state)
+        assert json.loads(sp.read_text())["schema_version"] == saved

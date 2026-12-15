@@ -266,7 +266,7 @@ Trigger conditions: staged diff > 200 lines, OR > 3 files touched, OR phase tagg
 
 ### Step 8 — Phase-boundary commit
 
-Proceed once tests have passed or been skipped under `--no-tests` and any declared validation has passed. Run items 1-5 below yourself. Each branch that records a phase builds the entry, then records it with `conductor.record_completed_phase(state, entry, reviewer_findings)` and saves state before moving on. Pass the Step 7 list as `reviewer_findings`, or `None` when there is no validated result. The helper is a pure state mutation, so it is called the same way as the other state read/write helpers. It never runs git.
+Proceed once tests have passed or been skipped under `--no-tests` and any declared validation has passed. Run items 1-5 below yourself. Each branch that records a phase builds the entry, then records it with `conductor.record_completed_phase(state, entry, reviewer_findings)` and saves state before moving on. Pass the Step 7 list as `reviewer_findings`, or `None` when there is no validated result. A boundary commit that a pre-commit hook fails carries that list on `_CommitHookFailure.reviewer_findings`, and `_retry_after_hook_failure` records it with the retry that commits the phase. The scripted `conduct()` harness runs no Step 7 reviewer, so its `_run_phase` passes no list and the phases it records leave `reviewer_findings` absent. The helper is a pure state mutation, so it is called the same way as the other state read/write helpers. It never runs git.
 
 1. **Rogue-commit check.** Compare `git rev-parse HEAD` to the phase-start baseline: `state.resume_base_sha` if this run started from `--resume`, otherwise `state.base_sha` (for phase 1) or the last completed phase's `commit_sha`. If HEAD advanced beyond the baseline _during this phase's subagent work_, a subagent committed despite the prompt directive. Do NOT stack another commit. Record `rogue_commit_sha`, set `commit_sha: null`, and set the phase's `tests` to `passed-but-rogue` or `skipped-but-rogue`. Set `state.status = "awaiting_user"` with a warning and hand back. (User commits made during a previous handback are absorbed into `resume_base_sha` at preflight, so they do not trip this check.)
 2. If nothing is staged, record the current `HEAD` with `no_op: true` and the phase's `tests` status. Continue to Step 9 without creating a commit.
@@ -461,18 +461,21 @@ Version history
 
 - v1 stored phase progress and resume metadata. Unversioned state is treated as v1.
 - v2 added CI-parity state.
-- v3 adds `last_updated`, optional `session_id`, and optional `completed_phases[].reviewer_findings`. `_persist_state` stamps `schema_version = 3` and a fresh UTC `last_updated` in `YYYY-MM-DDTHH:MM:SSZ` format on every save. Codex has no verified session ID source and leaves `session_id` absent in state it creates.
+- v3 adds `last_updated`, optional `session_id`, and optional `completed_phases[].reviewer_findings`. On every save, `_persist_state` stamps a fresh UTC `last_updated` in `YYYY-MM-DDTHH:MM:SSZ` format and stamps `schema_version = 3` unless the file already carries a newer integer version. Codex keeps that version so the next load still warns. Codex has no verified session ID source and leaves `session_id` absent in state it creates.
 - **`completed_phases[].reviewer_findings`** — the Step 7 reviewer's validated findings, written by `record_completed_phase` (Step 8). Absent when no reviewer result was validated, `[]` for a clean review, `null` when the phase's `commit_sha` is null.
 
 Missing v3 fields stay absent on load.
 
 `aborted` and `preflight_fail` are result-only statuses. All persisted statuses appear in the `status` field above.
 
+`STATE_FIELDS` lists the top-level keys the Codex conductor assigns and `completed_phases[].reviewer_findings`. Loaded state retains its other keys on save.
+
 Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed. The resolved test command and `--no-tests` are per invocation.
 
 Loader compatibility:
 
 - Known versions `1`, `2`, and `3` load without a schema warning. Loading leaves the file on disk unchanged.
+- The loader refuses a `schema_version` that is a bool or any other non-integer.
 - Unknown integer versions above `3` load the known fields, preserve unknown fields for round-trip, and emit one warning per process: `state file written by newer schema_version=<n>; reading known fields only`.
 - `incompatible_with_pre_vN` hard-fails when set to `true` or any positive integer. The loader reports `state file requires a newer conduct loader (incompatible_with_pre_vN=<value>); upgrade the conduct skill or remove the state file to start fresh`. `false` and `0` pass.
 - Mid-run downgrades are unsupported. On save, Codex 0.16.1 leaves the version untouched and Claude 0.16.1 stamps `2` only when a `ci_parity_*` field exists, so `schema_version: 3` can coexist with stale `last_updated`, `session_id`, and `completed_phases[].reviewer_findings` because both writers preserve unknown keys (see [docs/state-schema.md](../../../../docs/state-schema.md)).

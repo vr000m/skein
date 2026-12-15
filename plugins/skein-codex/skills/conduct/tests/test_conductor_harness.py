@@ -1348,6 +1348,82 @@ def test_hook_retry_reuses_skipped_status_after_worker_adds_test_defaults(
     _assert_skipped_trailers(repo, plan)
 
 
+_REVIEW = [{"category": "Bug", "severity": "Important", "finding": "f"}]
+
+
+@pytest.mark.parametrize("hook_failures", [1, 2])
+@pytest.mark.parametrize("autonomous", [False, True], ids=["legacy", "autonomous"])
+def test_hook_retry_records_the_failed_commits_review(
+    repo, monkeypatch, hook_failures, autonomous
+):
+    """A boundary commit a pre-commit hook refuses keeps its Step 7 review:
+    the retry that commits the phase records the same findings."""
+    counter = repo / ".git" / "hook-failures-left"
+    counter.write_text(f"{hook_failures}\n")
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'n=$(cat "{counter}")\n'
+        'if [ "$n" -gt 0 ]; then\n'
+        f'  echo $((n - 1)) > "{counter}"\n'
+        '  echo "hook says no" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+    )
+    hook.chmod(0o755)
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    spawner = _phase_spawner(repo)
+
+    def fix(req, r):
+        assert "hook says no" in req.test_failures
+        _stage(r, "src/a.py", f"v={req.iteration}\n")
+        return _impl_report(req.iteration, ["src/a.py"])
+
+    for iteration in range(1, hook_failures + 1):
+        spawner.script("implementer", iteration, fix)
+
+    # The orchestrator holds a validated review when it first commits.
+    commit_phase = conductor._commit_phase
+    given = []
+
+    def commit_with_review(
+        opts, state, phase, base_sha, tests_status, warnings, reviewer_findings=None
+    ):
+        given.append(reviewer_findings)
+        return commit_phase(
+            opts,
+            state,
+            phase,
+            base_sha,
+            tests_status,
+            warnings,
+            _REVIEW if len(given) == 1 else reviewer_findings,
+        )
+
+    monkeypatch.setattr(conductor, "_commit_phase", commit_with_review)
+    opts = conductor.ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=spawner,
+        test_runner=StubTestRunner(queue=[_passing()] * (1 + hook_failures)),
+        autonomous=autonomous,
+        skip_ci_parity=True,
+    )
+    result = conductor.conduct(opts)
+
+    assert result.status == ("complete" if autonomous else "awaiting_user")
+    assert given == [None] + [_REVIEW] * hook_failures
+    (recorded,) = result.state["completed_phases"]
+    assert counter.read_text() == "0\n"
+    assert recorded["commit_sha"] == _git(["rev-parse", "HEAD"], repo).stdout.strip()
+    assert recorded["reviewer_findings"] == _REVIEW
+    on_disk = json.loads(conductor._state_path(opts).read_text())
+    assert on_disk["completed_phases"] == [recorded]
+    assert conductor.render_reviewer_findings_table(on_disk).splitlines()[2:] == [
+        f"| 1 | {recorded['commit_sha']} | 1 | Bug (Important) |"
+    ]
+
+
 def test_hook_retry_does_not_resolve_test_command():
     tree = ast.parse(Path(conductor.__file__).read_text())
     retry = next(

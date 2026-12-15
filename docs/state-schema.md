@@ -96,7 +96,7 @@ skipped_rounds
 findings
 ```
 
-`schema_version` is 1. `tracking` is `false` when the ledger has no key-tracking, in which case only `open` and `deferred` can appear. `skipped_rounds` counts rounds without `present-findings.jsonl` or `reconciled.json` (legacy or errored rounds), whose display fields are null.
+`schema_version` is 1. `tracking` is `false` when the ledger has no key-tracking, in which case only `open` and `deferred` can appear and `--table` says so in a footnote, printed only when the ledger has rounds and the file has findings. `skipped_rounds` counts rounds without `present-findings.jsonl` or `reconciled.json` (legacy or errored rounds), whose display fields are null.
 
 Record keys (one record per distinct finding key):
 
@@ -144,7 +144,7 @@ open
 | `claimed` | Key is in `pending_claims`: claimed, not yet confirmed. |
 | `open` | Everything else, including a claimed finding that reappeared. |
 
-`key`, `round_found`, `round_claimed` and every status except `deferred` come from the ledger alone. Round files supply display fields, oids and the `deferred` inputs. A deleted round directory nulls the display fields and oids it held and drops its quarantine rows, so a finding deferred only by that round prints `open`; no other status changes. A key-tracking file also lists a deferred key the ledger never recorded, with null `round_found`. When a completed round has no `quarantine.jsonl` (an older run or a deleted round directory) and the last round's `quarantine_size` is above 0, `--table` adds a footnote with that count.
+`key`, `round_found`, `round_claimed` and every status except `deferred` come from the ledger alone. Round files supply display fields, oids and the `deferred` inputs. `fixer-report.json` supplies nothing: one that is a symlink, is not a regular file, cannot be read or is not one JSON object prints a warning on stderr naming its round and changes no output. A deleted round directory nulls the display fields and oids it held and drops its quarantine rows, so a finding deferred only by that round prints `open`; no other status changes. A key-tracking file also lists a deferred key the ledger never recorded, with null `round_found`. When a completed round has no `quarantine.jsonl` (an older run or a deleted round directory) and the last round's `quarantine_size` is above 0, `--table` adds a footnote with that count.
 
 ## Conduct state
 
@@ -158,7 +158,7 @@ Version history:
 | 2 | The CI-parity gate fields: `ci_parity_request`, `ci_parity_request_written_at`, `ci_parity_result`, `ci_parity_dispatched`, `ci_parity_missing_resume_count`. |
 | 3 | `last_updated`, `session_id`, `completed_phases[].reviewer_findings`. All optional, none defaulted on load. |
 
-Both runtimes stamp the current version (3) on every save. A Claude save writes a temporary file in the same directory and renames it over the state file, so a short or failed write raises and leaves the previous file whole. Loading differs by runtime. The Claude loader saves during a non-resume load, and so stamps 3, whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). On `--resume` the Claude conductor writes nothing until it has confirmed that the stored `plan_path` matches, so a file that belongs to another plan stays as it was. When the plan matches but the completed phases no longer match it, the conductor saves the file once as `blocked` with its `blocker`, which stamps 3 and also writes any v1 backfill and `resume_base_sha`. Before loading, the Claude conductor copies a matching pre-partition legacy file (`state-<stem>-<digest>.json` or `state-<stem>.json`) to its own path as a save, so the copy carries version 3 and a fresh `last_updated`; the legacy file is never changed. The copy is bound to this plan: an absent, null or empty `plan_path` is set to the active plan path, so `--resume` accepts it. A legacy path is skipped only when nothing is there, or when it parses as a JSON object proven to belong elsewhere: its `state_author` names the other known runtime (`codex`; the known runtimes are `claude` and `codex`), or its `plan_path` resolves to another plan or names a path that does not exist. An absent, null or empty `plan_path` or `state_author` carries no owner, as in files written before the field existed. Any other entry at a legacy path is either copied or makes the conductor return `blocked` (`legacy conduct state cannot be migrated`) instead of starting over, because it may record completed phases: a file that cannot be opened or read, a symlink or other non-regular file, a file that is not a JSON object, has a non-string `plan_path` or `state_author`, an unknown `state_author` string or a `plan_path` whose strict resolution fails for any reason other than a missing component (one holding a NUL, an over-long name or a symlink loop, for example), a file over the 1 MiB read cap (its owner is unknown without reading it, so it blocks even if it belongs to another plan), or a matching file that cannot be saved as strict JSON within the cap. The Codex conductor takes only `base_sha` from a legacy file and starts its phase progress over by design. The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
+Both runtimes stamp the current version (3) on save unless the state already carries a newer integer version. A Claude save writes a temporary file in the same directory and renames it over the state file, so a short or failed write raises and leaves the previous file whole. Both runtimes create a new file with requested mode 0600 (owner read and write only) on every save, replacing the previous file's mode. Loading differs by runtime. The Claude loader saves during a non-resume load, and so stamps 3, whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). On `--resume` the Claude conductor writes nothing until it has confirmed that the stored `plan_path` matches, so a file that belongs to another plan stays as it was. When the plan matches but the completed phases no longer match it, the conductor saves the file once as `blocked` with its `blocker`, which stamps 3 and also writes any v1 backfill and `resume_base_sha`. Before loading, the Claude conductor copies a matching pre-partition legacy file (`state-<stem>-<digest>.json` or `state-<stem>.json`) to its own path as a save, so the copy carries version 3 and a fresh `last_updated`; the legacy file is never changed. The copy is bound to this plan: an absent, null or empty `plan_path` is set to the active plan path, so `--resume` accepts it. A legacy path is skipped only when nothing is there, or when it parses as a JSON object proven to belong elsewhere: its `state_author` names the other known runtime (`codex`; the known runtimes are `claude` and `codex`), or its `plan_path` resolves to another plan or names a path that does not exist. An absent, null or empty `plan_path` or `state_author` carries no owner, as in files written before the field existed. Any other entry at a legacy path is either copied or makes the conductor return `blocked` (`legacy conduct state cannot be migrated`) instead of starting over, because it may record completed phases: a file that cannot be opened or read, a symlink or other non-regular file, a file that is not a JSON object, has a non-string `plan_path` or `state_author`, an unknown `state_author` string or a `plan_path` whose strict resolution fails for any reason other than a missing component (one holding a NUL, an over-long name or a symlink loop, for example), a file over the 1 MiB read cap (its owner is unknown without reading it, so it blocks even if it belongs to another plan), or a matching file that cannot be saved as strict JSON within the cap. The Codex conductor takes only `base_sha` from a legacy file and starts its phase progress over by design. The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp on every save.
 
 The new v3 fields:
 
@@ -168,10 +168,9 @@ The new v3 fields:
 
 The two runtimes export different `STATE_FIELDS`. Each list below is that runtime's export, unmodified.
 
-Claude `STATE_FIELDS` includes `_internal`, which no code writes, and does not include `autonomous`, which the documentation names but the Claude conductor does not persist:
+Claude `STATE_FIELDS` is exactly the set of fields the Claude conductor writes. It does not include `autonomous`, which only the Codex conductor persists:
 
 ```list conduct-state-fields-claude
-_internal
 base_sha
 blocker
 ci_parity_dispatched
@@ -198,13 +197,9 @@ state_author
 status
 ```
 
-Every Claude field except these is written by the Claude conductor; the test fails when a write disappears or when a field below gains one:
+The Claude conductor writes every field in its list, so the page has no `conduct-unwritten-fields-claude` list; the test fails when a write disappears.
 
-```list conduct-unwritten-fields-claude
-_internal
-```
-
-Codex `STATE_FIELDS` adds `autonomous` and `paused_stash_rev`, which the Codex conductor writes, and `incompatible_with_pre_vN`, a read-only marker a loader checks and the conductor does not write:
+Codex `STATE_FIELDS` lists the fields the Codex conductor writes, including `autonomous` and `paused_stash_rev`.
 
 ```list conduct-state-fields-codex
 autonomous
@@ -218,7 +213,6 @@ ci_parity_result
 completed_phases
 completed_phases[].reviewer_findings
 current_phase_title
-incompatible_with_pre_vN
 iteration_count
 last_summary
 last_updated
@@ -229,18 +223,10 @@ plan_id
 plan_path
 resume_base_sha
 schema_version
-session_id
 stall_count
 stall_signatures
 state_author
 status
-```
-
-Every Codex field except these is written by the Codex conductor (`session_id` is exported but never written, as above):
-
-```list conduct-unwritten-fields-codex
-incompatible_with_pre_vN
-session_id
 ```
 
 Each `completed_phases[]` entry carries `index`, `label`, `title`, `commit_sha`, `tests` and `iterations`, plus `rogue_commit_sha` for a rogue-commit phase, `no_op: true` for a phase that staged nothing and so made no commit, and `reviewer_findings` as described above. Neither runtime exports these entry fields, so this list is the contract, and the test checks every phase-entry write in both conductors against it in both directions:
@@ -279,7 +265,7 @@ aborted
 preflight_fail
 ```
 
-Forward-compat rule: an absent version reads as 1. A non-integer `schema_version` differs by runtime: Codex refuses the file (`schema_version must be an int`) and treats an integer below 1 as 1; the Claude loader ignores a non-integer value and reads on, and its next save stamps 3. A version of 1 or more outside the known set `{1, 2, 3}` warns once per process (`state file written by newer schema_version=<n>; reading known fields only`) and reads the known fields; a fresh `--resume` is a new process and warns again. A file carrying `incompatible_with_pre_vN` set truthy is refused by loaders that know the marker. Future versions add only optional fields or fields with documented safe defaults for older readers.
+Forward-compat rule: an absent version reads as 1. A non-integer `schema_version` differs by runtime: Codex refuses the file (`schema_version must be an int`) and treats an integer below 1 as 1; the Claude loader ignores a non-integer value and reads on, and its next save stamps 3. A version of 1 or more outside the known set `{1, 2, 3}` warns once per process (`state file written by newer schema_version=<n>; reading known fields only`) and reads the known fields; a fresh `--resume` is a new process and warns again. Both runtimes preserve versions above 3 on save, so a later process warns again. A file carrying `incompatible_with_pre_vN` set truthy is refused by loaders that know the marker. Future versions add only optional fields or fields with documented safe defaults for older readers.
 
 Downgrade: switching to an older conductor in the middle of a run is unsupported. A 0.16.1 writer that saves a v3 file does not reliably re-stamp the version: Claude 0.16.1 stamps only when a `ci_parity_*` field exists, and neither 0.16.1 runtime drops unknown keys. A `schema_version` of 3 therefore does not guarantee `last_updated` is fresh.
 

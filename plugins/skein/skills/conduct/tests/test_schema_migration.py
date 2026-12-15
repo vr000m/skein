@@ -383,3 +383,49 @@ def test_known_versions_do_not_warn(repo, monkeypatch, version):
         warnings.simplefilter("always")
         _load_or_init_state(opts)
     assert not caught
+
+
+_ABSENT = object()
+
+
+# stored schema_version -> version every later save writes. Only a genuine
+# integer above the current version survives: a save never relabels a newer
+# writer's file as older.
+@pytest.mark.parametrize(
+    ("stored", "saved"),
+    [
+        (_ABSENT, 3),
+        (1, 3),
+        (2, 3),
+        (3, 3),
+        (4, 4),
+        (99, 99),
+        (True, 3),
+        ("4", 3),
+        (4.0, 3),
+        (None, 3),
+    ],
+    ids=["absent", "1", "2", "3", "4", "99", "true", "string-4", "float-4", "null"],
+)
+def test_save_never_downgrades_a_newer_schema_version(repo, monkeypatch, stored, saved):
+    plan = _plan(repo)
+    opts = _opts(repo, plan)
+    seeded = _complete_old_state(plan, 1)
+    del seeded["last_summary"]  # backfill makes the load save the file
+    if stored is _ABSENT:
+        del seeded["schema_version"]
+    else:
+        seeded["schema_version"] = stored
+    sp = _seed_state(opts, seeded)
+
+    warning = f"newer schema_version={saved}; reading known fields only"
+    for _ in range(2):
+        monkeypatch.setattr("conductor._UNKNOWN_SCHEMA_VERSION_WARNED", False)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            state = _load_or_init_state(opts)
+        warned = [str(w.message) for w in caught if "newer schema_version" in str(w)]
+        assert warned == [f"state file written by {warning}"] * (saved > 3)
+        assert json.loads(sp.read_text())["schema_version"] == saved
+        _persist_state(opts, state)
+        assert json.loads(sp.read_text())["schema_version"] == saved
