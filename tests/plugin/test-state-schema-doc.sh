@@ -170,16 +170,27 @@ assert_list "conduct-persisted-statuses vs Claude" "$PAGE" conduct-persisted-sta
 assert_list "conduct-persisted-statuses vs Codex" "$PAGE" conduct-persisted-statuses "$WORK/codex.PERSISTED_STATUSES" ordered
 assert_list "conduct-result-only-statuses vs Claude" "$PAGE" conduct-result-only-statuses "$WORK/claude.RESULT_ONLY_STATUSES" ordered
 assert_list "conduct-result-only-statuses vs Codex" "$PAGE" conduct-result-only-statuses "$WORK/codex.RESULT_ONLY_STATUSES" ordered
+# The exported fields a writer never assigns. The scan below checks the list
+# against the writer in both directions.
+for rt in claude codex; do
+	if page_list "$PAGE" "conduct-unwritten-fields-$rt" >"$WORK/$rt.UNWRITTEN" && [[ -s "$WORK/$rt.UNWRITTEN" ]] &&
+		[[ "$(sorted <"$WORK/$rt.UNWRITTEN" | uniq -d | wc -l)" -eq 0 ]]; then
+		pass "conduct-unwritten-fields-$rt is one non-empty list without duplicates"
+	else
+		fail "conduct-unwritten-fields-$rt is one non-empty list without duplicates"
+	fi
+done
 
 # The exports above can match the page while the writer emits something else,
 # so every key and status literal the writer assigns must be in its exports,
-# and every exported status must still be assigned (persisted) or returned
-# (result-only) somewhere.
+# every exported field must still be assigned unless the page lists it as
+# unwritten, and every exported status must still be assigned (persisted) or
+# returned (result-only) somewhere.
 cat >"$WORK/scan_writer.py" <<'PY'
 import ast
 import sys
 
-src, prefix, entry_list = sys.argv[1], sys.argv[2], sys.argv[3]
+src, prefix, entry_list, unwritten_list = sys.argv[1:5]
 
 
 def read(name):
@@ -191,6 +202,8 @@ persisted = read("PERSISTED_STATUSES")
 result_only = read("RESULT_ONLY_STATUSES")
 results = persisted | result_only
 documented_entry = set(open(entry_list).read().split())
+unwritten = set(open(unwritten_list).read().split())
+top_fields = {f for f in fields if "[]." not in f}
 keys, statuses, returned, entry_keys = set(), set(), set(), set()
 entry_literals = 0
 
@@ -280,6 +293,9 @@ exported_entry = {
 }
 bad = sorted(
     [f"field {k}" for k in keys - fields]
+    + [f"exported field never written {k}" for k in top_fields - keys - unwritten]
+    + [f"field listed as unwritten is written {k}" for k in unwritten & keys]
+    + [f"field listed as unwritten is not exported {k}" for k in unwritten - top_fields]
     + [f"persisted status {s}" for s in statuses - persisted]
     + [f"exported persisted status never written {s}" for s in persisted - statuses]
     + [f"result status {s}" for s in returned - results]
@@ -303,7 +319,7 @@ if page_list "$PAGE" conduct-phase-entry-fields >"$ENTRY_LIST" && [[ -s "$ENTRY_
 else
 	fail "conduct-phase-entry-fields is one non-empty list without duplicates"
 fi
-scan_writer() { python3 -I "$WORK/scan_writer.py" "$1" "$2" "${3:-$ENTRY_LIST}"; }
+scan_writer() { python3 -I "$WORK/scan_writer.py" "$1" "$2" "${3:-$ENTRY_LIST}" "${4:-$2.UNWRITTEN}"; }
 for rt in claude codex; do
 	case "$rt" in
 	claude) src="$ROOT_DIR/plugins/skein/skills/conduct/conductor.py" ;;
@@ -445,6 +461,35 @@ for rt in claude codex; do
 			fi
 		else
 			fail "self-check: $rt anchor ($from) not found exactly once"
+		fi
+	done
+done
+
+# An exported field whose only write is removed must be reported, in each
+# writer; so must an unwritten list that names a written or unexported field.
+for rt in claude codex; do
+	case "$rt" in
+	claude) src="$ROOT_DIR/plugins/skein/skills/conduct/conductor.py" ;;
+	codex) src="$codex_conductor" ;;
+	esac
+	from='state["last_updated"] = '
+	if [[ "$(grep -cF "$from" "$src")" == 1 ]]; then
+		python3 -I -c 'import sys; s = open(sys.argv[1]).read(); open(sys.argv[2], "w").write(s.replace(sys.argv[3], "_dropped = "))' \
+			"$src" "$WORK/drift_unwritten_$rt.py" "$from"
+		if scan_writer "$WORK/drift_unwritten_$rt.py" "$WORK/$rt" 2>/dev/null; then
+			fail "self-check: $rt writer no longer writing last_updated must be reported"
+		else
+			pass "self-check: $rt writer no longer writing last_updated is reported"
+		fi
+	else
+		fail "self-check: $rt last_updated write ($from) not found exactly once"
+	fi
+	for extra in status bogus_unexported_field; do
+		printf '%s\n' "$extra" | cat "$WORK/$rt.UNWRITTEN" - >"$WORK/$rt.unwritten-$extra"
+		if scan_writer "$src" "$WORK/$rt" "$ENTRY_LIST" "$WORK/$rt.unwritten-$extra" 2>/dev/null; then
+			fail "self-check: $rt unwritten list naming $extra must be reported"
+		else
+			pass "self-check: $rt unwritten list naming $extra is reported"
 		fi
 	done
 done

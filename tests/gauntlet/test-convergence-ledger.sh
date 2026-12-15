@@ -1861,11 +1861,13 @@ fi
 # on this host even though it is the real Linux-CI regression. Assert the
 # mechanism structurally as well: every `mktemp` in the ledger must be given
 # an IN-DIRECTORY template derived from the ledger's own path, so the
-# subsequent `mv` is always a same-filesystem rename(2).
+# subsequent `mv` is always a same-filesystem rename(2). The Guardrail 8 copy
+# temps use the round directory (the ledger path without .json, plus
+# round-N) so a crash leaves a name round_dir_is_runtime_owned accepts.
 g8_bare="$(awk '
 	{ line = $0; sub(/^[[:space:]]+/, "", line) }
 	line ~ /^#/ { next }
-	/mktemp/ && !/dirname/ { printf "%d:%s\n", NR, line }
+	/mktemp/ && !/dirname/ && !/mktemp "\$round_dir\// { printf "%d:%s\n", NR, line }
 ' "$LEDGER_SCRIPT")"
 if [[ -n "$g8_bare" ]]; then
 	fail "G8(c): convergence-ledger.sh has a mktemp with no in-directory template (mv would be cross-filesystem): $g8_bare"

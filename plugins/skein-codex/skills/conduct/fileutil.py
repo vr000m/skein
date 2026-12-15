@@ -67,7 +67,7 @@ def atomic_write_result_file(path: Path, text: str) -> None:
 def read_result_file(
     path: Path, max_bytes: int = MAX_RESULT_FILE_BYTES
 ) -> tuple[str, float]:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(path), flags)
     try:
         info = os.fstat(fd)

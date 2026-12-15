@@ -110,7 +110,7 @@ def read_result_file(
     the separate ``is_symlink`` / ``read_text`` / ``stat`` race. The size cap
     prevents a repo-local process from forcing unbounded memory use on resume.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(path), flags)
     try:
         info = os.fstat(fd)

@@ -159,6 +159,7 @@ RUN_DIR_OWNED_FILES=("open-guardrail8.jsonl" "seam-tripwire.json" ".seam-tripwir
 # open-guardrail8.jsonl as it stood when round N began, kept in round-N/.
 # findings-ledger.sh reads the same name.
 GUARDRAIL8_BASE="open-guardrail8.base.jsonl"
+GUARDRAIL8_TMP_PREFIX=".open-guardrail8.tmp"
 LEDGER_SCHEMA_VERSION=2
 
 usage() {
@@ -734,7 +735,7 @@ round_dir_is_runtime_owned() {
 		[[ -f "$entry" && ! -L "$entry" ]] || return 1
 		name="${entry##*/}"
 		case "$name" in
-		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | "$GUARDRAIL8_BASE") ;;
+		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | "$GUARDRAIL8_BASE" | "$GUARDRAIL8_TMP_PREFIX".??????) ;;
 		*) return 1 ;;
 		esac
 	done
@@ -749,34 +750,43 @@ round_dir_is_runtime_owned() {
 # therefore restores the copy an earlier attempt at the same round took, then
 # takes a fresh copy for this attempt.
 restore_guardrail8_base() {
-	local run_dir="$1" round_dir="$2" base live tmp rc=0
+	local run_dir="$1" round_dir="$2" base live rc=0
 	base="$round_dir/$GUARDRAIL8_BASE"
 	live="$run_dir/open-guardrail8.jsonl"
-	tmp="$round_dir/open-guardrail8.restore.tool-out.json"
 	[[ -e "$base" ]] || return 0
 	gauntlet_state_path_writable "$live" convergence-ledger file || rc=$?
 	if [[ "$rc" -ne 0 ]]; then
 		[[ "$rc" -eq 1 ]] || echo "convergence-ledger: refusing to restore unsafe, tracked or indeterminate $live" >&2
 		return 1
 	fi
-	rm -f -- "$tmp" && cp -- "$base" "$tmp" && mv -f -- "$tmp" "$live"
+	guardrail8_copy "$round_dir" "$base" "$live"
 }
 
 snapshot_guardrail8_base() {
-	local run_dir="$1" round_dir="$2" live tmp
+	local run_dir="$1" round_dir="$2" live
 	live="$run_dir/open-guardrail8.jsonl"
-	tmp="$round_dir/open-guardrail8.base.tool-out.json"
 	ledger_assert_no_symlink "$live" || return 1
-	if [[ -e "$live" ]]; then
-		if [[ ! -f "$live" ]]; then
-			echo "convergence-ledger: open Guardrail 8 state is not a regular file: $live" >&2
-			return 1
-		fi
-		cp -- "$live" "$tmp" || return 1
-	else
-		: >"$tmp" || return 1
+	if [[ -e "$live" && ! -f "$live" ]]; then
+		echo "convergence-ledger: open Guardrail 8 state is not a regular file: $live" >&2
+		return 1
 	fi
-	mv -f -- "$tmp" "$round_dir/$GUARDRAIL8_BASE"
+	guardrail8_copy "$round_dir" "$live" "$round_dir/$GUARDRAIL8_BASE"
+}
+
+# guardrail8_copy <round-dir> <source> <destination> — replace <destination>
+# with <source>, or with an empty file when <source> is absent, through an
+# exclusively created temp in <round-dir> that round_dir_is_runtime_owned
+# accepts, so a crash leaves nothing that blocks the next --prepare-round.
+guardrail8_copy() {
+	local round_dir="$1" source="$2" destination="$3" tmp
+	tmp="$(mktemp "$round_dir/$GUARDRAIL8_TMP_PREFIX.XXXXXX")" || return 1
+	if { [[ ! -e "$source" ]] || cat -- "$source" >"$tmp"; } &&
+		ledger_assert_no_symlink "$tmp" && [[ -f "$tmp" ]] &&
+		mv -f -- "$tmp" "$destination"; then
+		return 0
+	fi
+	rm -f -- "$tmp"
+	return 1
 }
 
 run_dir_owned_file_name() {

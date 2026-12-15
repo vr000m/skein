@@ -199,6 +199,9 @@ has "$GAUNTLET" 'On a non-terminal `--resume`, rebuild the findings file from co
 has "$GAUNTLET" 'including the exit-5 path that returns an existing terminal result' 'a terminal resume (exit 5) rebuilds the table'
 has "$GAUNTLET" 'schema_version: 2' 'the SKILL.md documents the ledger schema_version'
 has "$GAUNTLET" 'An absent version reads as 1 and stays absent on append' 'the reader rule for an absent schema_version is documented'
+has "$GAUNTLET" 'carry `schema_version: 2`, whether `--init` or an append that finds no ledger file creates them' 'schema_version 2 is documented on both ledger-creating writes'
+lacks_re "$GAUNTLET" 'schema_version: 2` on `--init` and first append' 'the ledger-creation sentence does not say a later append stamps'
+has "$GAUNTLET" 'adds that copy'"'"'s rows to the file'"'"'s, so the copy can restore a row but never hide one' 'findings-ledger.sh unions the Guardrail 8 copy with the live file'
 lacks_re "$GAUNTLET" 'render-report\.py[^.]*findings-ledger' 'findings-ledger is not wired into the --report hook'
 
 echo

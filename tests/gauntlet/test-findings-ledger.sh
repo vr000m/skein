@@ -474,6 +474,236 @@ run_suite() {
 	tracked_outputs "$lib" "$p"
 	display_fallback "$lib" "$p"
 	guardrail8_rerun_space "$lib" "$p"
+	guardrail8_snapshot_space "$lib" "$p"
+	legacy_stamp_space "$lib" "$p"
+	guardrail8_temp_race "$lib" "$p"
+}
+
+# guardrail8_temp_race LIB PREFIX — --prepare-round's Guardrail 8 restore and
+# snapshot write through exclusively created temps with unpredictable names.
+# PATH shims plant a symlink to a file outside .gauntlet at the fixed temp
+# names earlier code wrote through, inside the windows a racer could use:
+# after the round directory is created and after the restore removes its
+# temp. The target must stay unchanged. A temp a crash leaves behind is
+# runtime-owned, so the next --prepare-round still clears the round.
+guardrail8_temp_race() {
+	local lib="$1" p="$2" T L S shim victim real_mkdir real_rm rows rc
+	T="$(new_empty_checkout)"
+	L="$T/.gauntlet/ledger-race.json"
+	S="${L%.json}"
+	victim="$T/victim-race.txt"
+	printf 'victim\n' >"$victim"
+	shim="$(mktemp -d "$CHECKOUT_ROOT/shim.XXXXXX")"
+	real_mkdir="$(command -v mkdir)"
+	real_rm="$(command -v rm)"
+	cat >"$shim/mkdir" <<EOF
+#!/usr/bin/env bash
+"$real_mkdir" "\$@" || exit
+for a in "\$@"; do
+	case "\$a" in */round-[0-9]*) ln -s "$victim" "\$a/open-guardrail8.base.tool-out.json" 2>/dev/null ;; esac
+done
+exit 0
+EOF
+	cat >"$shim/rm" <<EOF
+#!/usr/bin/env bash
+"$real_rm" "\$@" || exit
+for a in "\$@"; do
+	case "\$a" in */open-guardrail8.restore.tool-out.json) ln -s "$victim" "\$a" ;; esac
+done
+exit 0
+EOF
+	chmod +x "$shim/mkdir" "$shim/rm"
+	(cd "$T" && "$lib/convergence-ledger.sh" --init --ledger "$L" --target "branch:race") >/dev/null
+	(cd "$T" && "$lib/convergence-ledger.sh" --prepare-round 1 --ledger "$L") >/dev/null
+	(cd "$T" && "$lib/convergence-ledger.sh" --ledger "$L" --target "branch:race" --count 1 --structural 0 \
+		--local 1 --pass-type confirm --quarantine 0) >/dev/null
+	rows="$(g8_rows "$(jq -cn --arg k "$(hex_key 240)" '{($k): 1}')")"
+	printf '%s\n' "$rows" >"$S/open-guardrail8.jsonl"
+	(cd "$T" && "$lib/convergence-ledger.sh" --prepare-round 2 --ledger "$L") >/dev/null
+	g8_write "$(jq -cn --arg k "$(hex_key 241)" '{($k): 2}')" "$S/open-guardrail8.jsonl"
+	set +e
+	(cd "$T" && PATH="$shim:$PATH" "$lib/convergence-ledger.sh" --prepare-round 2 --ledger "$L") >"$SINK" 2>&1
+	rc=$?
+	set -e
+	assert_eq "$(cat "$victim")" "victim" "${p}a symlink planted at a fixed Guardrail 8 temp name never redirects a --prepare-round write"
+	assert_eq "$rc $(cat "$S/open-guardrail8.jsonl") $(cat "$S/round-2/open-guardrail8.base.jsonl")" "0 $rows $rows" "${p}--prepare-round still restores and snapshots the Guardrail 8 rows"
+	assert_eq "$(find "$S/round-2" -name '.open-guardrail8.tmp.*' | wc -l | tr -d ' ')" "0" "${p}--prepare-round leaves no Guardrail 8 temp behind"
+
+	"$real_rm" -f "$S/round-2/open-guardrail8.base.tool-out.json"
+	: >"$S/round-2/.open-guardrail8.tmp.AbC123"
+	set +e
+	(cd "$T" && "$lib/convergence-ledger.sh" --prepare-round 2 --ledger "$L") >"$SINK" 2>&1
+	rc=$?
+	set -e
+	assert_eq "$rc $([[ -e "$S/round-2/.open-guardrail8.tmp.AbC123" ]] && echo kept || echo cleared)" "0 cleared" "${p}a Guardrail 8 temp left by a crash is runtime-owned and cleared by the next --prepare-round"
+}
+
+# guardrail8_snapshot_space LIB PREFIX — while round 3 is unfinished the
+# round-3 snapshot may only add completed-round deferrals, never hide one, and
+# a snapshot --prepare-round would refuse adds nothing. Rounds 1 and 2 are
+# complete. Keys: a (round 1 row, kept), b (round 2 row, removed by round 3),
+# c (round 1 row, replaced by round 3), d (added by round 3), e (round 1 row
+# only a planted superset holds), q (round 1 quarantine.jsonl). The snapshot is
+# absent, empty, the real --prepare-round copy, a subset, a superset, the
+# superset in round-4 (a round that is not next), tracked empty, tracked
+# superset, garbage or a symlink to the superset; or round 3 was never
+# prepared and round-3 is missing, a symlink to a directory holding the
+# superset, or a regular file; or the copy is the superset and Git cannot
+# classify round-3 (a git shim fails on it). The live file holds round 3's
+# edits or is absent. Every gauntlet_state_path_writable class is covered: 0
+# reads the copy, 1 fails closed, 2 ignores it, 3 and 4 ignore it and warn.
+guardrail8_snapshot_space() {
+	local lib="$1" p="$2" snap live T L S B ka kb kc kd ke kq pre super want got victim i gitshim real_git bad=0 cells=0
+	real_git="$(command -v git)"
+	gitshim="$(mktemp -d "$CHECKOUT_ROOT/gitshim.XXXXXX")"
+	cat >"$gitshim/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+	case "\$a" in *round-3*) exit 128 ;; esac
+done
+exec "$real_git" "\$@"
+EOF
+	chmod +x "$gitshim/git"
+	ka="$(hex_key 230)"
+	kb="$(hex_key 231)"
+	kc="$(hex_key 232)"
+	kd="$(hex_key 233)"
+	ke="$(hex_key 234)"
+	kq="$(hex_key 235)"
+	pre="$(jq -cn --arg a "$ka" --arg b "$kb" --arg c "$kc" '{($a): 1, ($b): 2, ($c): 1}')"
+	super="$(jq -c --arg e "$ke" '.[$e] = 1' <<<"$pre")"
+	for snap in absent empty real subset superset next-round tracked-empty tracked-superset garbage symlink \
+		missing-dir symlink-dir file-not-dir indeterminate; do
+		for live in present absent; do
+			cells=$((cells + 1))
+			T="$(new_empty_checkout)"
+			L="$T/.gauntlet/ledger-snap.json"
+			S="${L%.json}"
+			B="$S/round-3/open-guardrail8.base.jsonl"
+			(cd "$T" && "$lib/convergence-ledger.sh" --init --ledger "$L" --target "branch:snap") >/dev/null
+			for i in 1 2; do
+				(cd "$T" && "$lib/convergence-ledger.sh" --prepare-round "$i" --ledger "$L") >/dev/null
+				(cd "$T" && "$lib/convergence-ledger.sh" --ledger "$L" --target "branch:snap" --count 1 --structural 0 \
+					--local 1 --pass-type confirm --quarantine 0) >/dev/null
+			done
+			printf '{"key":"%s","file":"q.sh","summary":"q","round":1}\n' "$kq" >"$S/round-1/quarantine.jsonl"
+			g8_write "$pre" "$S/open-guardrail8.jsonl"
+			case "$snap" in
+			missing-dir | symlink-dir | file-not-dir) ;;
+			*) (cd "$T" && "$lib/convergence-ledger.sh" --prepare-round 3 --ledger "$L") >/dev/null ;;
+			esac
+			case "$snap" in
+			missing-dir) ;;
+			symlink-dir)
+				mkdir -p "$T/outside-round"
+				g8_write "$super" "$T/outside-round/open-guardrail8.base.jsonl"
+				ln -s "$T/outside-round" "$S/round-3"
+				;;
+			file-not-dir) g8_write "$super" "$S/round-3" ;;
+			indeterminate) g8_write "$super" "$B" ;;
+			absent) rm -f "$B" ;;
+			empty | tracked-empty) : >"$B" ;;
+			real) ;;
+			subset) g8_write "$(jq -cn --arg a "$ka" '{($a): 1}')" "$B" ;;
+			superset | tracked-superset) g8_write "$(jq -c --arg e "$ke" '.[$e] = 1' <<<"$pre")" "$B" ;;
+			next-round)
+				rm -f "$B"
+				mkdir -p "$S/round-4"
+				g8_write "$(jq -c --arg e "$ke" '.[$e] = 1' <<<"$pre")" "$S/round-4/open-guardrail8.base.jsonl"
+				;;
+			garbage) printf '{broken\n' >"$B" ;;
+			symlink)
+				victim="$T/victim-snapshot.jsonl"
+				g8_write "$(jq -c --arg e "$ke" '.[$e] = 1' <<<"$pre")" "$victim"
+				rm -f "$B"
+				ln -s "$victim" "$B"
+				;;
+			esac
+			[[ "$snap" != tracked-* ]] || git -C "$T" add -f -- "${B#"$T"/}"
+			if [[ "$live" == present ]]; then
+				g8_write "$(jq -cn --arg a "$ka" --arg c "$kc" --arg d "$kd" '{($a): 1, ($c): 3, ($d): 3}')" "$S/open-guardrail8.jsonl"
+			else
+				rm -f "$S/open-guardrail8.jsonl"
+			fi
+			want="$(jq -cn --arg q "$kq" '[$q]')"
+			[[ "$live" == absent ]] || want="$(jq -c --arg a "$ka" '. + [$a]' <<<"$want")"
+			case "$snap" in
+			real) want="$(jq -c --arg a "$ka" --arg b "$kb" --arg c "$kc" '. + [$a, $b, $c]' <<<"$want")" ;;
+			subset) want="$(jq -c --arg a "$ka" '. + [$a]' <<<"$want")" ;;
+			superset) want="$(jq -c --arg a "$ka" --arg b "$kb" --arg c "$kc" --arg e "$ke" '. + [$a, $b, $c, $e]' <<<"$want")" ;;
+			garbage | symlink | symlink-dir) want="rc=1" ;;
+			esac
+			[[ "$want" == rc=* ]] || want="$(jq -c 'unique' <<<"$want")"
+			if [[ "$snap" == indeterminate ]]; then
+				PATH="$gitshim:$PATH" run_findings "$lib" --ledger "$L"
+			else
+				run_findings "$lib" --ledger "$L"
+			fi
+			if [[ "$RC" -ne 0 ]]; then
+				got="rc=$RC"
+			else
+				got="$(jq -c '[.findings[] | select(.status == "deferred") | .key] | sort' "${L%.json}.findings.json")"
+			fi
+			if [[ "$got" != "$want" ]]; then
+				bad=$((bad + 1))
+				echo "  guardrail8_snapshot_space (snapshot=$snap live=$live): want $want got $got" >&2
+			fi
+			case "$snap" in
+			tracked-* | indeterminate)
+				if [[ "$ERR" != *"warning: ignoring the Guardrail 8 copy"* ]]; then
+					bad=$((bad + 1))
+					echo "  guardrail8_snapshot_space (snapshot=$snap live=$live): the ignored copy was not reported" >&2
+				fi
+				;;
+			esac
+			if [[ "$snap" == symlink && "$(cat "$victim")" != "$(g8_rows "$(jq -c --arg e "$ke" '.[$e] = 1' <<<"$pre")")" ]]; then
+				bad=$((bad + 1))
+				echo "  guardrail8_snapshot_space: the symlinked snapshot's target changed" >&2
+			fi
+		done
+	done
+	assert_eq "$bad" "0" "${p}a round-3 snapshot never hides a completed round's deferral and is used only when --prepare-round could have written it, over $cells cells"
+}
+
+# legacy_stamp_space LIB PREFIX — the promotion replay depends on the
+# effective schema_version, not on whether the field is present: an absent
+# stamp and an explicit 1 replay the same way, as do 2 and a future version,
+# on the same rounds with and without the present_supplied marker.
+legacy_stamp_space() {
+	local lib="$1" p="$2" T L S key base marker stamp got want bad=0
+	T="$(new_empty_checkout)"
+	base="$T/.gauntlet/stamp-base.json"
+	S="${base%.json}"
+	mkdir -p "$S"
+	key="$(hex_key 171)"
+	printf '%s\n' "$key" >"$S/k.txt"
+	: >"$S/empty.txt"
+	"$lib/convergence-ledger.sh" --ledger "$base" --target "branch:stamp" --count 1 --structural 0 --local 1 --pass-type full --quarantine 0 --present-keys "$S/k.txt" --claimed-keys "$S/k.txt" >/dev/null
+	"$lib/convergence-ledger.sh" --ledger "$base" --target "branch:stamp" --count 1 --structural 0 --local 1 --pass-type full --quarantine 0 >/dev/null
+	"$lib/convergence-ledger.sh" --ledger "$base" --target "branch:stamp" --count 1 --structural 0 --local 1 --pass-type full --quarantine 0 --present-keys "$S/k.txt" --claimed-keys "$S/k.txt" >/dev/null
+	"$lib/convergence-ledger.sh" --ledger "$base" --target "branch:stamp" --count 0 --structural 0 --local 0 --pass-type full --quarantine 0 --present-keys "$S/empty.txt" >/dev/null || true
+	for marker in kept stripped; do
+		for stamp in absent 1 2 99; do
+			L="$T/.gauntlet/stamp-$marker-$stamp.json"
+			mkdir -p "${L%.json}"
+			jq --arg marker "$marker" --arg stamp "$stamp" '
+				(if $marker == "stripped" then .rounds |= map(del(.present_supplied)) else . end)
+				| if $stamp == "absent" then del(.schema_version) else .schema_version = ($stamp | tonumber) end
+			' "$base" >"$L"
+			run_findings "$lib" --ledger "$L"
+			got="$RC $(field_of "${L%.json}.findings.json" "$key" round_fixed) $(status_of "${L%.json}.findings.json" "$key")"
+			case "$marker-$stamp" in
+			kept-*) want="0 4 fixed" ;;
+			stripped-absent | stripped-1) want="0 null fixed" ;;
+			*) want="0 2 fixed" ;;
+			esac
+			if [[ "$got" != "$want" ]]; then
+				bad=$((bad + 1))
+				echo "  legacy_stamp_space (marker=$marker stamp=$stamp): want '$want' got '$got'" >&2
+			fi
+		done
+	done
+	assert_eq "$bad" "0" "${p}an explicit schema_version 1 replays promotion like an unstamped ledger, and 2 like a future version"
 }
 
 # g8_rows STATE — a {key: round} object as open-guardrail8.jsonl rows.

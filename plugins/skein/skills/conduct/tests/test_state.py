@@ -13,6 +13,7 @@ import json
 import os
 import stat
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -347,8 +348,19 @@ def _nested(depth: int) -> str:
     return "[" * depth + "]" * depth
 
 
+def _strict_loads(text: str):
+    """``json.loads`` that refuses the NaN and Infinity extensions."""
+
+    def reject(name: str):
+        raise ValueError(f"non-standard JSON constant {name}")
+
+    return json.loads(text, parse_constant=reject)
+
+
 _DEPTH = conductor._MAX_REVIEWER_FINDINGS_DEPTH
 _AT_DEPTH_LIMIT = [_VALID[0] | {"x": json.loads(_nested(_DEPTH - 2))}]
+# Tokens Python's parser accepts but strict JSON does not carry.
+_NON_FINITE_TOKENS = ("1e309", "-1e309", "NaN", "Infinity", "-Infinity")
 
 
 @pytest.mark.parametrize(
@@ -372,6 +384,18 @@ _AT_DEPTH_LIMIT = [_VALID[0] | {"x": json.loads(_nested(_DEPTH - 2))}]
             _raw_reviewer_report(row_extra=', "x": ' + _nested(_DEPTH - 2)),
             _AT_DEPTH_LIMIT,
         ),
+        *(
+            (_raw_reviewer_report(row_extra=f', "x": {token}'), None)
+            for token in _NON_FINITE_TOKENS
+        ),
+        *(
+            (_raw_reviewer_report(row_extra=f', "x": [{{"y": {token}}}]'), None)
+            for token in _NON_FINITE_TOKENS
+        ),
+        (
+            _raw_reviewer_report(row_extra=', "x": 1e308'),
+            [_VALID[0] | {"x": 1e308}],
+        ),
     ],
     ids=[
         "valid",
@@ -389,6 +413,9 @@ _AT_DEPTH_LIMIT = [_VALID[0] | {"x": json.loads(_nested(_DEPTH - 2))}]
         "nesting-past-encoder-limit",
         "nesting-one-past-depth-cap",
         "nesting-at-depth-cap",
+        *(f"non-finite-{token}" for token in _NON_FINITE_TOKENS),
+        *(f"nested-non-finite-{token}" for token in _NON_FINITE_TOKENS),
+        "largest-finite-float",
     ],
 )
 def test_reviewer_report_to_stored_entry(text, expected):
@@ -404,7 +431,7 @@ def test_reviewer_report_to_stored_entry(text, expected):
     else:
         assert recorded["reviewer_findings"] == expected
     # Whatever the report held, the phase entry must still save and reload.
-    assert json.loads(conductor._state_text_within_read_cap(state)) == state
+    assert _strict_loads(conductor._state_text_within_read_cap(state)) == state
     conductor.render_reviewer_findings_table(state)
 
 
@@ -443,6 +470,180 @@ def test_accepted_finding_always_renders_as_utf8(field, escape, rendered):
     assert row_line.startswith(f"| 2{rendered} |")
     if field in ("category", "severity"):
         assert rendered in row_line
+
+
+_HOSTILE_VALUES = {
+    "lone-high-surrogate": "\ud800",
+    "lone-low-surrogate": "\udc00",
+    "nul": "\x00",
+    "huge-int": 10**5000,
+    "largest-finite-float": 1e308,
+    "infinity": float("inf"),
+    "negative-infinity": float("-inf"),
+    "nan": float("nan"),
+    "deep-nesting": json.loads(_nested(_DEPTH + 8)),
+    "big-string": "y" * (65 * 1024),
+}
+# Values strict JSON cannot carry; no save may write one.
+_NON_STRICT = {"huge-int", "infinity", "negative-infinity", "nan"}
+# Values no accepted finding may hold, whatever field carries them.
+_UNSTORABLE = _NON_STRICT | {"deep-nesting", "big-string"}
+
+
+def _hostile_row(field: str, name: str, nested: bool) -> dict:
+    value = _HOSTILE_VALUES[name]
+    return _VALID[0] | {field: [{"y": value}] if nested else value}
+
+
+@pytest.mark.parametrize("route", ["recorded", "preloaded"])
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested"])
+@pytest.mark.parametrize(
+    "field", ["category", "severity", "finding", "suggestion", "extra"]
+)
+@pytest.mark.parametrize("name", list(_HOSTILE_VALUES))
+def test_accepted_findings_always_save_as_strict_json(
+    tmp_path, monkeypatch, route, nested, field, name
+):
+    """Every finding shape either round-trips through a save or is dropped
+    before it; the file on disk always parses as strict JSON. ``preloaded``
+    stands for findings already in a loaded state file, which no validator
+    saw on the way in: the save keeps them unless strict JSON cannot carry
+    them."""
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    opts = conductor.ConductOptions(
+        plan_path=tmp_path / "plan.md",
+        repo_root=tmp_path,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+    )
+    rows = [_hostile_row(field, name, nested)]
+    accepted = (field == "extra" or (isinstance(rows[0][field], str))) and (
+        name not in _UNSTORABLE
+    )
+    assert (conductor.validate_reviewer_findings(rows) is not None) is accepted
+    entry = {"index": 0, "label": "1", "commit_sha": _SHA}
+    state: dict = {"status": "running"}
+    if route == "recorded":
+        conductor.record_completed_phase(state, entry, rows)
+    else:
+        state["completed_phases"] = [entry | {"reviewer_findings": rows}]
+    conductor._persist_state(opts, state)
+    loaded = _strict_loads(conductor._safe_read_state_text(conductor._state_path(opts)))
+    stored = loaded["completed_phases"][0]
+    if accepted if route == "recorded" else name not in _NON_STRICT:
+        assert stored["reviewer_findings"] == rows
+    else:
+        assert "reviewer_findings" not in stored
+    assert loaded == state
+
+
+@pytest.mark.parametrize("name", sorted(_NON_STRICT))
+def test_state_value_strict_json_cannot_carry_is_not_saved(tmp_path, monkeypatch, name):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    opts = conductor.ConductOptions(
+        plan_path=tmp_path / "plan.md",
+        repo_root=tmp_path,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+    )
+    conductor._persist_state(opts, {"status": "running"})
+    sp = conductor._state_path(opts)
+    prior = sp.read_bytes()
+    with pytest.raises(RuntimeError, match="not saved"):
+        conductor._persist_state(
+            opts, {"status": "running", "last_summary": [_HOSTILE_VALUES[name]]}
+        )
+    assert sp.read_bytes() == prior
+
+
+def _returns_promptly(path: Path, fn, seconds: float = 5.0) -> dict:
+    """Run ``fn`` in a thread; a FIFO open that blocks is released by opening
+    its other end, so a hang fails the test instead of the suite."""
+    outcome: dict = {}
+
+    def run():
+        try:
+            outcome["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - reported to the test
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        for end in (os.O_RDONLY, os.O_WRONLY):
+            try:
+                os.close(os.open(str(path), end | os.O_NONBLOCK))
+            except OSError:
+                pass
+        worker.join(seconds)
+        pytest.fail(f"opening the FIFO at {path} blocked")
+    return outcome
+
+
+@pytest.mark.parametrize(
+    ("reader", "error"),
+    [
+        ("_safe_read_state_text", RuntimeError),
+        ("_safe_read_legacy_state", conductor.LegacyStateMigrationError),
+        ("_open_regular_file", OSError),
+    ],
+)
+def test_state_readers_refuse_a_fifo_without_blocking(tmp_path, reader, error):
+    fifo = tmp_path / "state.json"
+    os.mkfifo(fifo)
+    outcome = _returns_promptly(fifo, lambda: getattr(conductor, reader)(fifo))
+    assert isinstance(outcome.get("error"), error), outcome
+    assert "not a regular file" in str(outcome["error"])
+
+
+def test_state_writer_refuses_a_fifo_without_blocking(tmp_path):
+    fifo = tmp_path / "state.json"
+    os.mkfifo(fifo)
+    outcome = _returns_promptly(
+        fifo, lambda: conductor._safe_write_text(fifo, '{"status": "running"}')
+    )
+    assert isinstance(outcome.get("error"), OSError), outcome
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+
+
+def test_legacy_reader_refuses_a_fifo_swapped_in_after_the_check(tmp_path, monkeypatch):
+    """The swap lands between the type check and the open."""
+    legacy = tmp_path / "state-plan.json"
+    legacy.write_text("{}")
+    real_open = os.open
+
+    def swap_then_open(path, flags, *args):
+        if path == str(legacy) and not legacy.is_fifo():
+            legacy.unlink()
+            os.mkfifo(legacy)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(conductor.os, "open", swap_then_open)
+    outcome = _returns_promptly(
+        legacy, lambda: conductor._safe_read_legacy_state(legacy)
+    )
+    assert isinstance(outcome.get("error"), conductor.LegacyStateMigrationError)
+
+
+@pytest.mark.parametrize("entry", ["pause_phase", "abort_run", "conduct"])
+def test_fifo_state_path_hands_back_without_blocking(repo, entry):
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    opts = conductor.ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+        resume=entry == "conduct",
+    )
+    sp = conductor._state_path(opts)
+    sp.parent.mkdir(exist_ok=True)
+    os.mkfifo(sp)
+    outcome = _returns_promptly(sp, lambda: getattr(conductor, entry)(opts))
+    if entry == "abort_run":
+        assert outcome["value"].status == "aborted", outcome
+        assert not os.path.lexists(sp)
+        return
+    assert isinstance(outcome.get("error"), RuntimeError), outcome
+    assert "not a regular file" in str(outcome["error"])
+    assert stat.S_ISFIFO(sp.lstat().st_mode)
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["no-op", "commit"])
@@ -546,7 +747,22 @@ def test_saved_state_always_loads(tmp_path, monkeypatch, phases, pad_to, outcome
     assert has_findings == [outcome == "kept"] * phases
 
 
-def _legacy_payload(plan: Path, kind: str, owner: str = "this-plan") -> dict:
+_LEGACY_PLAN_VALUES = {
+    "other": lambda plan: str(plan.with_name("other.md")),
+    "null": lambda plan: None,
+    "empty": lambda plan: "",
+    "over-long": lambda plan: "/" + "a" * 5000,
+    "nul": lambda plan: str(plan) + "\x00",
+}
+_LEGACY_AUTHOR_VALUES = {
+    "null": None,
+    "claude": "claude",
+    "codex": "codex",
+    "unknown": "codxe",
+}
+
+
+def _legacy_payload(plan: Path, kind: str, owner: str = "this/absent") -> dict:
     payload = {
         "plan_path": str(plan),
         "plan_content_hash": "a" * 40,
@@ -567,12 +783,15 @@ def _legacy_payload(plan: Path, kind: str, owner: str = "this-plan") -> dict:
             "stall_count": 0,
             "plan_id": conductor._compute_cross_runtime_plan_id(plan),
         }
-    if owner == "other-plan":
-        payload["plan_path"] = str(plan.with_name("other.md"))
-    elif owner == "other-author":
-        payload["state_author"] = "codex"
-    elif owner == "no-owner":
+    plan_kind, author_kind = owner.split("/")
+    if plan_kind == "absent":
         del payload["plan_path"]
+    elif plan_kind != "this":
+        payload["plan_path"] = _LEGACY_PLAN_VALUES[plan_kind](plan)
+    if author_kind != "absent":
+        payload["state_author"] = _LEGACY_AUTHOR_VALUES[author_kind]
+    if kind == "non-finite":
+        payload["iteration_count"] = float("inf")
     if kind in ("reindents-past-cap", "past-cap"):
         # Many short items: compact JSON fits the cap, indented JSON does not.
         payload["stall_signatures"] = ["s"] * 2000
@@ -582,21 +801,39 @@ def _legacy_payload(plan: Path, kind: str, owner: str = "this-plan") -> dict:
 
 
 # The single legacy policy: a legacy path is skipped only when nothing is
-# there or it parses to a JSON object owned by another plan or runtime. Any
-# other entry either migrates or blocks; it never silently restarts.
-# Forms whose bytes carry an owner cross every owner; structural forms have
-# no readable owner. Outcomes: "migrated" carries completed phases over,
-# "fresh" starts a new run, "blocked" hands back, "kept" means an existing
-# runtime file wins and the legacy file is not read.
-_LEGACY_OWNERS = ("this-plan", "no-owner", "other-plan", "other-author")
-_LEGACY_OWNED_FORMS = (
-    "compact-under-cap",
-    "reindents-past-cap",
-    "past-cap",
-    "corrupt",
-    "unreadable",
-    "symlink",
+# there or it parses to a JSON object proven to belong to another plan or
+# runtime. Any other entry either migrates or blocks; it never silently
+# restarts. An owner is "<plan_path>/<state_author>": the plan is this plan,
+# absent, null, empty, another plan, an over-long path or one with a NUL; the
+# author is absent, null, claude (this runtime), codex or an unknown string.
+# Non-string values of either are structural forms. Outcomes: "migrated"
+# carries completed phases over, "fresh" starts a new run, "blocked" hands
+# back, "kept" means an existing runtime file wins and the legacy file is not
+# read.
+_LEGACY_OWNERS = tuple(
+    f"{plan_kind}/{author_kind}"
+    for plan_kind in ("this", "absent", *_LEGACY_PLAN_VALUES)
+    for author_kind in ("absent", *_LEGACY_AUTHOR_VALUES)
 )
+# One owner per ownership class, for forms whose outcome varies less.
+_LEGACY_OWNER_SAMPLE = (
+    "this/absent",
+    "absent/absent",
+    "this/claude",
+    "other/absent",
+    "this/codex",
+    "this/unknown",
+    "nul/absent",
+)
+_LEGACY_OWNED_FORMS = {
+    "compact-under-cap": _LEGACY_OWNERS,
+    "reindents-past-cap": _LEGACY_OWNER_SAMPLE,
+    "non-finite": _LEGACY_OWNER_SAMPLE,
+    "past-cap": _LEGACY_OWNER_SAMPLE,
+    "corrupt": _LEGACY_OWNER_SAMPLE,
+    "unreadable": _LEGACY_OWNER_SAMPLE,
+    "symlink": _LEGACY_OWNER_SAMPLE,
+}
 _LEGACY_STRUCTURAL_FORMS = {
     "absent": "fresh",
     "v2-all-keys": "migrated",
@@ -610,13 +847,28 @@ _LEGACY_STRUCTURAL_FORMS = {
 }
 
 
+def _legacy_ownership(owner: str) -> str:
+    """ "foreign" only when proven: another resolvable plan, or the other
+    known runtime. An unknown author or an unresolvable plan_path is
+    "unattributed"; absent, null and empty values default to this one."""
+    plan_kind, author_kind = owner.split("/")
+    if plan_kind in ("other", "over-long") or author_kind == "codex":
+        return "foreign"
+    if plan_kind == "nul" or author_kind == "unknown":
+        return "unattributed"
+    return "this"
+
+
 def _legacy_outcome(form: str, owner: str) -> str:
-    foreign = owner in ("other-plan", "other-author")
-    if form == "compact-under-cap":
-        return "fresh" if foreign else "migrated"
-    if form == "reindents-past-cap":
-        # Parses, so ownership is known; only this plan's copy fails to save.
-        return "fresh" if foreign else "blocked"
+    ownership = _legacy_ownership(owner)
+    if form in ("compact-under-cap", "reindents-past-cap", "non-finite"):
+        # Parses, so ownership is read; only this plan's copy can be saved,
+        # and the two other forms cannot be saved as strict JSON in the cap.
+        if ownership == "foreign":
+            return "fresh"
+        if ownership == "this" and form == "compact-under-cap":
+            return "migrated"
+        return "blocked"
     # past-cap, corrupt, unreadable, symlink: the owner cannot be read.
     return "blocked"
 
@@ -624,8 +876,8 @@ def _legacy_outcome(form: str, owner: str) -> str:
 _LEGACY_CELLS = [
     *(
         (form, owner, _legacy_outcome(form, owner))
-        for form in _LEGACY_OWNED_FORMS
-        for owner in _LEGACY_OWNERS
+        for form, owners in _LEGACY_OWNED_FORMS.items()
+        for owner in owners
     ),
     *((form, "none", outcome) for form, outcome in _LEGACY_STRUCTURAL_FORMS.items()),
 ]
@@ -653,7 +905,7 @@ def _plant_legacy(legacy: Path, plan: Path, form: str, owner: str) -> None:
     derived = ("corrupt", "unreadable", "symlink", "runtime-file-exists")
     kind = "compact-under-cap" if form in derived else form
     text = json.dumps(
-        _legacy_payload(plan, kind, owner if owner != "none" else "this-plan")
+        _legacy_payload(plan, kind, owner if owner != "none" else "this/absent")
     )
     if form == "corrupt":
         text = text[: len(text) // 2]
@@ -692,7 +944,7 @@ def _legacy_snapshot(legacy: Path) -> tuple:
 @pytest.mark.parametrize(
     ("kind", "owner", "outcome"),
     _LEGACY_CELLS,
-    ids=[f"{form}-{owner}" for form, owner, _ in _LEGACY_CELLS],
+    ids=[f"{form}-{owner.replace('/', ':')}" for form, owner, _ in _LEGACY_CELLS],
 )
 def test_legacy_state_never_restarts_completed_phases(
     repo, monkeypatch, location, kind, owner, outcome
@@ -730,7 +982,7 @@ def test_legacy_state_never_restarts_completed_phases(
         assert not sp.exists()
     else:
         state = conductor._load_or_init_state(opts)
-        on_disk = json.loads(sp.read_text())
+        on_disk = _strict_loads(sp.read_text())
         assert on_disk["schema_version"] == conductor._STATE_SCHEMA_VERSION
         assert on_disk["state_author"] == "claude"
         if outcome == "kept":

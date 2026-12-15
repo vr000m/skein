@@ -47,7 +47,7 @@ pending_claims
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version` | 2 on every ledger created by `--init` or by the first append. Absent reads as 1. A read or an append never stamps an unstamped ledger. |
+| `schema_version` | 2 on every ledger a write creates: `--init`, or an append that finds no ledger file. Absent reads as 1. A read, or an append to an existing ledger, never stamps an unstamped one. |
 | `target` | The review target the ledger belongs to. |
 | `run_id` | 20 hex characters, fixed at creation. |
 | `cap`, `k` | Round cap and convergence window. |
@@ -121,7 +121,7 @@ root_cause_key
 | `id` | `F-` plus the first 6 hex characters of `key`. When the key shares its first 6 or more characters with another key in the run, the id takes 8 characters, or one more than the longest shared prefix when that is longer, so ids stay unique. |
 | `key` | The full hash from `scripts/finding-key.sh`; the identity. |
 | `file`, `line`, `category`, `summary` | Display fields from the first round whose `present-findings.jsonl` has the key. Null when no round file has it. |
-| `round_found`, `round_claimed`, `round_fixed` | Round numbers. `round_claimed` is the latest claiming round; `round_fixed` is the round whose full pass promoted the key, replayed from the ledger promotion rule. Null when not applicable. Also null when the replay cannot name one round: an unstamped ledger can hold 0.16.1 rounds that stored an omitted `--present-keys` as an empty `present_keys` without `present_supplied`, so such a round is replayed both ways and a key keeps a round only when every replay consistent with `fixed_keys` and `pending_claims` agrees. |
+| `round_found`, `round_claimed`, `round_fixed` | Round numbers. `round_claimed` is the latest claiming round; `round_fixed` is the round whose full pass promoted the key, replayed from the ledger promotion rule. Null when not applicable. Also null when the replay cannot name one round: a version 1 ledger (unstamped, or stamped 1) can hold 0.16.1 rounds that stored an omitted `--present-keys` as an empty `present_keys` without `present_supplied`, so such a round is replayed both ways and a key keeps a round only when every replay consistent with `fixed_keys` and `pending_claims` agrees. |
 | `found_at_oid` | HEAD at the start of the round that first found the finding, from `oids.json`. |
 | `fix_oid` | HEAD after the fixer and applier commits of the latest claiming round. Set only for `claimed`, `fixed` and `regressed`, and null when that round committed nothing. |
 | `root_cause_key` | Always null. Reserved so the record shape stays stable. |
@@ -140,7 +140,7 @@ open
 | --- | --- |
 | `regressed` | Key is in `fixed_keys` and present in the last round. |
 | `fixed` | Key is in `fixed_keys`, confirmed absent on a later full pass. |
-| `deferred` | Key is in any completed round's `quarantine.jsonl`, or in an `open-guardrail8.jsonl` row whose integer `round` is a completed round (1 to the ledger's round count). The quarantine queue is cumulative and each round's file lists only that round's quarantined findings, so the reader takes their union. A round directory or Guardrail 8 row from a round the ledger never appended (an interrupted run) defers nothing. `--prepare-round N` copies `open-guardrail8.jsonl` to `round-N/open-guardrail8.base.jsonl`, and restores that copy before a rerun of round N clears the directory. While round N is unfinished the reader uses the copy, so an interrupted round's replaced or removed rows never erase a completed round's deferral. |
+| `deferred` | Key is in any completed round's `quarantine.jsonl`, or in an `open-guardrail8.jsonl` row whose integer `round` is a completed round (1 to the ledger's round count). The quarantine queue is cumulative and each round's file lists only that round's quarantined findings, so the reader takes their union. A round directory or Guardrail 8 row from a round the ledger never appended (an interrupted run) defers nothing. `--prepare-round N` copies `open-guardrail8.jsonl` to `round-N/open-guardrail8.base.jsonl`, and restores that copy before a rerun of round N clears the directory. While round N is unfinished the reader takes the union of the copy's rows and the file's, so an interrupted round's replaced or removed rows never erase a completed round's deferral and a stale copy never hides a row. It reads the copy only when `round-N` is a directory Git tracks nothing in, the check `--prepare-round` applies, and otherwise warns and ignores it. |
 | `claimed` | Key is in `pending_claims`: claimed, not yet confirmed. |
 | `open` | Everything else, including a claimed finding that reappeared. |
 
@@ -158,13 +158,13 @@ Version history:
 | 2 | The CI-parity gate fields: `ci_parity_request`, `ci_parity_request_written_at`, `ci_parity_result`, `ci_parity_dispatched`, `ci_parity_missing_resume_count`. |
 | 3 | `last_updated`, `session_id`, `completed_phases[].reviewer_findings`. All optional, none defaulted on load. |
 
-Both runtimes stamp the current version (3) on every save. Loading differs by runtime. The Claude loader saves during a non-resume load, and so stamps 3, whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). On `--resume` the Claude conductor writes nothing until it has confirmed that the stored `plan_path` matches, so a file that belongs to another plan stays as it was. When the plan matches but the completed phases no longer match it, the conductor saves the file once as `blocked` with its `blocker`, which stamps 3 and also writes any v1 backfill and `resume_base_sha`. Before loading, the Claude conductor copies a matching pre-partition legacy file (`state-<stem>-<digest>.json` or `state-<stem>.json`) to its own path as a save, so the copy carries version 3 and a fresh `last_updated`; the legacy file is never changed. A legacy path is skipped only when nothing is there, or when it parses as a JSON object whose `plan_path` names another plan or whose `state_author` names another runtime. Any other entry at a legacy path is either copied or makes the conductor return `blocked` (`legacy conduct state cannot be migrated`) instead of starting over, because it may record completed phases: a file that cannot be opened or read, a symlink or other non-regular file, a file that is not a JSON object or has a non-string `plan_path` or `state_author`, a file over the 1 MiB read cap (its owner is unknown without reading it, so it blocks even if it belongs to another plan), or a matching file too large to save. The Codex conductor takes only `base_sha` from a legacy file and starts its phase progress over by design. The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
+Both runtimes stamp the current version (3) on every save. Loading differs by runtime. The Claude loader saves during a non-resume load, and so stamps 3, whenever v1 backfill fires (a missing `plan_content_hash`, `last_summary`, `plan_id`, `state_author` or `schema_version`). On `--resume` the Claude conductor writes nothing until it has confirmed that the stored `plan_path` matches, so a file that belongs to another plan stays as it was. When the plan matches but the completed phases no longer match it, the conductor saves the file once as `blocked` with its `blocker`, which stamps 3 and also writes any v1 backfill and `resume_base_sha`. Before loading, the Claude conductor copies a matching pre-partition legacy file (`state-<stem>-<digest>.json` or `state-<stem>.json`) to its own path as a save, so the copy carries version 3 and a fresh `last_updated`; the legacy file is never changed. A legacy path is skipped only when nothing is there, or when it parses as a JSON object proven to belong elsewhere: its `state_author` names the other known runtime (`codex`; the known runtimes are `claude` and `codex`), or its `plan_path` resolves to another plan. An absent, null or empty `plan_path` or `state_author` carries no owner, as in files written before the field existed. Any other entry at a legacy path is either copied or makes the conductor return `blocked` (`legacy conduct state cannot be migrated`) instead of starting over, because it may record completed phases: a file that cannot be opened or read, a symlink or other non-regular file, a file that is not a JSON object, has a non-string `plan_path` or `state_author`, an unknown `state_author` string or a `plan_path` that cannot be resolved (one holding a NUL, for example), a file over the 1 MiB read cap (its owner is unknown without reading it, so it blocks even if it belongs to another plan), or a matching file that cannot be saved as strict JSON within the cap. The Codex conductor takes only `base_sha` from a legacy file and starts its phase progress over by design. The Codex loader never writes on load. Otherwise a loaded file keeps its version until its next save. Claude 0.16.1 stamped 2 only when a `ci_parity_*` field existed; from the version that ships v3, both stamp 3 always.
 
 The new v3 fields:
 
 - `last_updated`: UTC `YYYY-MM-DDTHH:MM:SSZ`, refreshed on every save.
 - `session_id`: best-effort and optional. The Claude conductor copies the `CLAUDE_CODE_SESSION_ID` environment variable on a save when it is set and non-empty, and does not touch the field otherwise. It never removes the field, so it is the last session that saved with the variable set and may be stale. The variable name was observed in a Claude Code process; it is not a documented contract. The Codex conductor never writes the field.
-- `completed_phases[].reviewer_findings`: the mid-phase reviewer's validated findings (`category`, `severity`, `finding`, `suggestion`, unkeyed). Absent means no data was recorded (an old file, or no reviewer ran). `[]` means a reviewer ran and found nothing. `null` is stored for a phase whose `commit_sha` is null. Entries are keyed by document position (`index`) and phase `label`: a resumed run replaces the entry for the same phase rather than appending, and two phases that share a label or a sha keep separate entries. Each row is validated before it is stored: a list with a row that is not an object with string `category`, `severity` and `finding` and a `suggestion` that is a string, null or absent is treated as no validated review, and the key stays absent. So is a list that nests more than 32 levels deep or whose JSON encoding exceeds 64 KiB, and so is a report the JSON parser rejects, such as one with an over-long integer or nesting past the parser's recursion limit; the phase still completes. A save that would make the file larger than the loader's 1 MiB read cap drops `reviewer_findings` from every phase; if the file is still too large the save fails and the previous file stays. The findings are raised against the phase; they carry no fixed or open status.
+- `completed_phases[].reviewer_findings`: the mid-phase reviewer's validated findings (`category`, `severity`, `finding`, `suggestion`, unkeyed). Absent means no data was recorded (an old file, or no reviewer ran). `[]` means a reviewer ran and found nothing. `null` is stored for a phase whose `commit_sha` is null. Entries are keyed by document position (`index`) and phase `label`: a resumed run replaces the entry for the same phase rather than appending, and two phases that share a label or a sha keep separate entries. Each row is validated before it is stored: a list with a row that is not an object with string `category`, `severity` and `finding` and a `suggestion` that is a string, null or absent is treated as no validated review, and the key stays absent. So is a list that nests more than 32 levels deep, holds a value strict JSON cannot carry (NaN or an infinite number, such as `1e309`, which Python's parser accepts), or whose JSON encoding exceeds 64 KiB, and so is a report the JSON parser rejects, such as one with an over-long integer or nesting past the parser's recursion limit; the phase still completes. Every save writes strict JSON. A loaded file's `reviewer_findings` that strict JSON cannot carry are dropped on the next save; any other such value makes the save fail and the previous file stays. A save that would make the file larger than the loader's 1 MiB read cap drops `reviewer_findings` from every phase; if the file is still too large the save fails and the previous file stays. The findings are raised against the phase; they carry no fixed or open status.
 
 The two runtimes export different `STATE_FIELDS`. Each list below is that runtime's export, unmodified.
 
@@ -198,6 +198,12 @@ state_author
 status
 ```
 
+Every Claude field except these is written by the Claude conductor; the test fails when a write disappears or when a field below gains one:
+
+```list conduct-unwritten-fields-claude
+_internal
+```
+
 Codex `STATE_FIELDS` adds `autonomous` and `paused_stash_rev`, which the Codex conductor writes, and `incompatible_with_pre_vN`, a read-only marker a loader checks and the conductor does not write:
 
 ```list conduct-state-fields-codex
@@ -228,6 +234,13 @@ stall_count
 stall_signatures
 state_author
 status
+```
+
+Every Codex field except these is written by the Codex conductor (`session_id` is exported but never written, as above):
+
+```list conduct-unwritten-fields-codex
+incompatible_with_pre_vN
+session_id
 ```
 
 Each `completed_phases[]` entry carries `index`, `label`, `title`, `commit_sha`, `tests` and `iterations`, plus `rogue_commit_sha` for a rogue-commit phase, `no_op: true` for a phase that staged nothing and so made no commit, and `reviewer_findings` as described above. Neither runtime exports these entry fields, so this list is the contract, and the test checks every phase-entry write in both conductors against it in both directions:

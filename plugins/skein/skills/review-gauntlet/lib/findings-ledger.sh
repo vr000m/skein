@@ -163,16 +163,24 @@ collect_round_files() {
 	done
 }
 
-# The Guardrail 8 rows as of the last completed round. Once --prepare-round
-# has started the next round, the run-level file can hold that unfinished
-# round's replacements and removals, so the copy taken at its start wins.
+# The Guardrail 8 rows of completed rounds. Once --prepare-round has started
+# the next round, the run-level file can lack rows that unfinished round
+# replaced or removed; the copy taken at its start still holds them. The two
+# are unioned, so a stray or stale copy can add rows but never hide a live
+# one, and a copy is read only from a round directory --prepare-round would
+# accept, so a tracked one adds nothing.
 read_guardrail8_rows() {
-	local base="$run_dir/round-$((round_count + 1))/open-guardrail8.base.jsonl"
-	if [[ -e "$base" || -L "$base" ]]; then
-		read_optional_rows "$base"
-	else
-		read_optional_rows "$run_dir/open-guardrail8.jsonl"
-	fi
+	local round_dir="$run_dir/round-$((round_count + 1))" base live rc=0
+	base=null
+	gauntlet_state_path_writable "$round_dir" findings-ledger directory || rc=$?
+	case "$rc" in
+	0) base="$(read_optional_rows "$round_dir/open-guardrail8.base.jsonl")" || return 1 ;;
+	1) return 1 ;;
+	2) ;;
+	*) printf 'findings-ledger: warning: ignoring the Guardrail 8 copy in tracked or indeterminate %s\n' "$round_dir" >&2 ;;
+	esac
+	live="$(read_optional_rows "$run_dir/open-guardrail8.jsonl")" || return 1
+	printf '%s\n%s\n' "$base" "$live" | jq -cs 'map(. // []) | add'
 }
 
 derive_findings() {
@@ -187,17 +195,17 @@ derive_findings() {
 					.[$finding] //= ($key + 1)));
 
 		# Replay ledger-promote.jq in order: evaluate existing claims before
-		# adding current claims. An unstamped ledger may hold 0.16.1 rounds
-		# that stored an omitted --present-keys as [] without marking it, so
-		# such a round is replayed both ways. Only replays that end on the
-		# ledger fixed_keys and pending_claims survive, and a key gets
-		# a round only when every surviving replay agrees on it.
-		def promotions($rounds; $fixed; $pending; $unstamped):
+		# adding current claims. A version 1 ledger, stamped or not, may hold
+		# 0.16.1 rounds that stored an omitted --present-keys as [] without
+		# marking it, so such a round is replayed both ways. Only replays that
+		# end on the ledger fixed_keys and pending_claims survive, and a key
+		# gets a round only when every surviving replay agrees on it.
+		def promotions($rounds; $fixed; $pending; $legacy):
 			reduce ($rounds | to_entries[]) as {$key, $value} ([{pending: [], rounds: {}}];
 				(if $value.pass_type != "full" or ($value.unresolved_gates // 0) != 0
 					or ($value | has("present_keys") | not) or $value.present_supplied == false
 				 then [false]
-				 elif $unstamped and ($value | has("present_supplied") | not) and $value.present_keys == []
+				 elif $legacy and ($value | has("present_supplied") | not) and $value.present_keys == []
 				 then [true, false]
 				 else [true] end) as $evaluations
 				| [.[] as $replay | $evaluations[] as $evaluates | $replay
@@ -250,7 +258,8 @@ derive_findings() {
 		| first_seen($files; [.rows[]?.key]) as $display_seen
 		| (reduce ($rounds | to_entries[]) as {$key, $value} ({};
 			reduce ($value.claimed_keys // [])[] as $claim (.; .[$claim] = ($key + 1)))) as $claimed
-		| promotions($rounds; $fixed; $pending; $ledger | has("schema_version") | not) as $confirmed
+		| promotions($rounds; $fixed; $pending;
+			($ledger | if has("schema_version") then .schema_version else 1 end) < 2) as $confirmed
 		| (if $tracking then (($seen + $claimed + $fixed + $pending + $deferred) | keys)
 		   else (($display_seen + $deferred) | keys) end) as $keys
 		| ($keys | shared_prefixes) as $shared

@@ -76,6 +76,7 @@ from schema import SchemaError, parse_report
 # author field on every state write is the diagnostics counterpart to this
 # filename prefix.
 _RUNTIME_AUTHOR = "claude"
+_KNOWN_RUNTIME_AUTHORS = frozenset({"claude", "codex"})
 
 
 # Module-level flag: emit the unknown-schema_version warning exactly once per
@@ -575,10 +576,37 @@ def _ensure_safe_fs_path(path: Path, *, expect_dir: bool | None = None) -> None:
         raise UnsafeConductPathError(f"expected file at conduct path: {path}")
 
 
+def _open_regular_file(path: Path, flags: int = os.O_RDONLY) -> int:
+    """Open ``path`` only as a regular file, never through a symlink, and
+    return the descriptor. Every conduct state read and write opens here.
+
+    The lstat refuses a FIFO or device before any open; O_NONBLOCK keeps an
+    open of a FIFO swapped in after it from waiting for the other end, and
+    the fstat refuses that. Raises ``FileNotFoundError`` when nothing is at
+    ``path`` and ``flags`` does not create, else ``OSError`` for any failure,
+    including a file that is not regular."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        if not flags & os.O_CREAT:
+            raise
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"not a regular file: {path}")
+    guard = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(path), flags | guard, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _safe_write_text(path: Path, text: str) -> None:
     _ensure_safe_fs_path(path, expect_dir=False)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(path), flags, 0o644)
+    fd = _open_regular_file(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
     try:
         os.write(fd, text.encode())
         os.fsync(fd)
@@ -587,17 +615,17 @@ def _safe_write_text(path: Path, text: str) -> None:
 
 
 def _safe_read_state_text(path: Path) -> str:
-    """Open the main state file refusing to follow symlinks, capped at
+    """Read the main state file through ``_open_regular_file``, capped at
     ``_MAX_LEGACY_STATE_BYTES``. Defence-in-depth against a symlink swapped in
     between the pre-lock ``_ensure_safe_fs_path`` check and the read: even
     though the state-lock window narrows the race, a TOCTOU swap inside it
     would otherwise let an attacker redirect the read to an arbitrary file.
-    Raises ``RuntimeError`` on symlink/OS failure or size cap; the caller is
-    expected to surface the error rather than fall through to ``json.loads``
-    on bytes from an unrelated file."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    The pre-lock check passes a FIFO, which must not hang the read either.
+    Raises ``RuntimeError`` on a non-regular file, OS failure or size cap; the
+    caller is expected to surface the error rather than fall through to
+    ``json.loads`` on bytes from an unrelated file."""
     try:
-        fd = os.open(str(path), flags)
+        fd = _open_regular_file(path)
     except OSError as exc:
         raise RuntimeError(f"refusing to read state file at {path}: {exc}") from exc
     try:
@@ -626,26 +654,13 @@ def _safe_read_legacy_state(path: Path) -> bytes | None:
         )
 
     try:
-        st = path.lstat()
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise unreadable(exc) from exc
-    if not stat.S_ISREG(st.st_mode):
-        raise unreadable("not a regular file")
-    # O_NONBLOCK: a FIFO swapped in after the lstat must not hang the open.
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(str(path), flags)
+        fd = _open_regular_file(path)
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise unreadable(exc) from exc
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise unreadable("not a regular file")
-        if st.st_size > _MAX_LEGACY_STATE_BYTES:
+        if os.fstat(fd).st_size > _MAX_LEGACY_STATE_BYTES:
             raise LegacyStateMigrationError(
                 f"legacy conduct state {path} exceeds the "
                 f"{_MAX_LEGACY_STATE_BYTES}-byte read cap"
@@ -703,10 +718,11 @@ def _bootstrap_from_legacy_state(opts: ConductOptions) -> tuple[Path, dict] | No
 
     Tries the pre-runtime-partition path first, then the pre-digest path.
     A path is skipped only when nothing is there, or when it parses as a JSON
-    object whose `plan_path` names another plan or whose `state_author` names
-    another runtime. The first other entry is returned with its parsed state
-    dict; if it cannot be read or parsed as a JSON object,
-    ``LegacyStateMigrationError`` is raised, because its owner is unknown.
+    object ``_legacy_state_owner`` proves belongs to another plan or runtime.
+    The first other entry is returned with its parsed state dict; if it
+    cannot be read, parsed as a JSON object or attributed to this plan and
+    runtime, ``LegacyStateMigrationError`` is raised, because its owner is
+    unknown.
 
     The legacy file is NEVER renamed or deleted: the *other* runtime may
     still bootstrap from the same file. Each runtime persists its own
@@ -726,20 +742,43 @@ def _bootstrap_from_legacy_state(opts: ConductOptions) -> tuple[Path, dict] | No
             raise LegacyStateMigrationError(
                 f"legacy conduct state {legacy} is not a JSON object"
             )
-        recorded = parsed.get("plan_path")
-        author = parsed.get("state_author")
-        for key, value in (("plan_path", recorded), ("state_author", author)):
-            if value is not None and not isinstance(value, str):
-                raise LegacyStateMigrationError(
-                    f"legacy conduct state {legacy} has a non-string {key}"
-                )
-        if recorded and Path(recorded).resolve() != opts.plan_path.resolve():
+        owner = _legacy_state_owner(parsed, opts)
+        if owner == "foreign":
             continue
-        if author is not None and author != _RUNTIME_AUTHOR:
-            # The other runtime owns this legacy snapshot; do not consume.
-            continue
+        if owner != "this":
+            raise LegacyStateMigrationError(
+                f"legacy conduct state {legacy} cannot be attributed: {owner}"
+            )
         return legacy, parsed
     return None
+
+
+def _legacy_state_owner(parsed: dict, opts: ConductOptions) -> str:
+    """Return "foreign", "this" or why the legacy snapshot cannot be
+    attributed.
+
+    "foreign" needs proof: a ``state_author`` naming the other known runtime,
+    or a ``plan_path`` that resolves to another plan. An absent, null or
+    empty value carries no owner, as in files written before the field
+    existed. Anything else (a non-string value, an unknown author, a
+    ``plan_path`` that cannot be resolved) is unattributable, because the
+    file may still hold this plan's completed phases."""
+    recorded = parsed.get("plan_path")
+    author = parsed.get("state_author")
+    for key, value in (("plan_path", recorded), ("state_author", author)):
+        if value is not None and not isinstance(value, str):
+            return f"non-string {key}"
+    if author in _KNOWN_RUNTIME_AUTHORS and author != _RUNTIME_AUTHOR:
+        return "foreign"
+    if recorded:
+        try:
+            if Path(recorded).resolve() != opts.plan_path.resolve():
+                return "foreign"
+        except (ValueError, OSError, RuntimeError) as exc:
+            return f"plan_path cannot be resolved ({exc})"
+    if author and author != _RUNTIME_AUTHOR:
+        return f"unknown state_author {author!r}"
+    return "this"
 
 
 def _migrate_legacy_state_file(opts: ConductOptions) -> None:
@@ -756,8 +795,9 @@ def _migrate_legacy_state_file(opts: ConductOptions) -> None:
 
     Raises ``LegacyStateMigrationError`` when a legacy entry not proven to
     belong elsewhere cannot be carried over (unreadable, not a JSON object,
-    past the read cap, or too large to save), so the loader never falls
-    through to fresh state and restarts completed phases.
+    not attributable, past the read cap, or not savable as strict JSON
+    within it), so the loader never falls through to fresh state and
+    restarts completed phases.
     """
     sp = _state_path(opts)
     if sp.exists():
@@ -936,21 +976,48 @@ def _persist_state(opts: ConductOptions, state: dict) -> None:
     _safe_write_text(sp, text)
 
 
-def _state_text_within_read_cap(state: dict) -> str:
-    """Serialise ``state`` so the loader's size cap accepts it.
+def _strict_json(value: object, indent: int | None = None) -> str:
+    """``value`` as strict JSON: no NaN or Infinity, which other JSON readers
+    reject. Raises ``ValueError`` for any value it cannot encode."""
+    try:
+        return json.dumps(value, indent=indent, allow_nan=False)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError(f"not encodable as strict JSON: {exc}") from exc
 
-    Reviewer findings are advisory, so when the file would exceed
-    ``_MAX_LEGACY_STATE_BYTES`` they are dropped from every phase (absent:
-    no data recorded) rather than writing a file no resume can read. Raises
-    ``RuntimeError`` without writing if the state is still too large.
+
+def _encoded_state(state: dict) -> str:
+    try:
+        return _strict_json(state, indent=2)
+    except ValueError as exc:
+        raise RuntimeError(f"conduct state {exc}; not saved") from exc
+
+
+def _state_text_within_read_cap(state: dict) -> str:
+    """Serialise ``state`` as strict JSON so the loader's size cap accepts it.
+
+    Reviewer findings are advisory. A phase's findings that strict JSON
+    cannot carry (only possible in a file loaded from disk, since the
+    validator refuses them) are dropped (absent: no data recorded), and when
+    the file would exceed ``_MAX_LEGACY_STATE_BYTES`` they are dropped from
+    every phase, rather than writing a file no resume can read. Raises
+    ``RuntimeError`` without writing if the state still cannot be encoded or
+    is still too large.
     """
-    text = json.dumps(state, indent=2)
+    phases = state.get("completed_phases")
+    phases = (
+        [p for p in phases if isinstance(p, dict)] if isinstance(phases, list) else []
+    )
+    for phase in phases:
+        try:
+            _strict_json(phase.get("reviewer_findings"))
+        except ValueError:
+            del phase["reviewer_findings"]
+    text = _encoded_state(state)
     if len(text.encode()) <= _MAX_LEGACY_STATE_BYTES:
         return text
-    for phase in state.get("completed_phases") or []:
-        if isinstance(phase, dict):
-            phase.pop("reviewer_findings", None)
-    text = json.dumps(state, indent=2)
+    for phase in phases:
+        phase.pop("reviewer_findings", None)
+    text = _encoded_state(state)
     if len(text.encode()) > _MAX_LEGACY_STATE_BYTES:
         raise RuntimeError(
             f"conduct state exceeds the {_MAX_LEGACY_STATE_BYTES}-byte read cap; "
@@ -1982,8 +2049,10 @@ def validate_reviewer_findings(findings: object) -> list | None:
     """Return ``findings`` when every row is an object with string
     ``category``, ``severity`` and ``finding`` and a ``suggestion`` that is a
     string, null or absent, the list nests at most
-    ``_MAX_REVIEWER_FINDINGS_DEPTH`` levels and encodes within
-    ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review)."""
+    ``_MAX_REVIEWER_FINDINGS_DEPTH`` levels and encodes as strict JSON (no
+    NaN or Infinity, the state writer's encoding) within
+    ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review).
+    Never raises."""
     if not isinstance(findings, list):
         return None
     if _json_depth_exceeds(findings, _MAX_REVIEWER_FINDINGS_DEPTH):
@@ -1996,7 +2065,11 @@ def validate_reviewer_findings(findings: object) -> list | None:
                 return None
         if not isinstance(row.get("suggestion"), (str, type(None))):
             return None
-    if len(json.dumps(findings).encode()) > _MAX_REVIEWER_FINDINGS_BYTES:
+    try:
+        encoded = _strict_json(findings)
+    except ValueError:
+        return None
+    if len(encoded.encode()) > _MAX_REVIEWER_FINDINGS_BYTES:
         return None
     return findings
 

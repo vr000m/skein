@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -471,18 +472,17 @@ def _legacy_state_paths(opts: ConductOptions) -> list[Path]:
 
 
 def _safe_read_legacy_state(path: Path) -> bytes | None:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(str(path), flags)
-    except (FileNotFoundError, OSError):
+        fd = _open_regular_file(path)
+        try:
+            st = os.fstat(fd)
+            if st.st_size > _MAX_LEGACY_STATE_BYTES:
+                return None
+            return os.read(fd, _MAX_LEGACY_STATE_BYTES)
+        finally:
+            os.close(fd)
+    except OSError:
         return None
-    try:
-        stat = os.fstat(fd)
-        if stat.st_size > _MAX_LEGACY_STATE_BYTES:
-            return None
-        return os.read(fd, _MAX_LEGACY_STATE_BYTES)
-    finally:
-        os.close(fd)
 
 
 def _compute_cross_runtime_plan_id(plan_path: Path) -> str:
@@ -525,10 +525,37 @@ def _ensure_safe_fs_path(path: Path, *, expect_dir: bool | None = None) -> None:
         raise UnsafeConductPathError(f"expected file at conduct path: {path}")
 
 
+def _open_regular_file(path: Path, flags: int = os.O_RDONLY) -> int:
+    """Open ``path`` only as a regular file, never through a symlink, and
+    return the descriptor. Every conduct state read and write opens here.
+
+    The lstat refuses a FIFO or device before any open; O_NONBLOCK keeps an
+    open of a FIFO swapped in after it from waiting for the other end, and
+    the fstat refuses that. Raises ``FileNotFoundError`` when nothing is at
+    ``path`` and ``flags`` does not create, else ``OSError`` for any failure,
+    including a file that is not regular."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        if not flags & os.O_CREAT:
+            raise
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"not a regular file: {path}")
+    guard = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(path), flags | guard, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _safe_write_text(path: Path, text: str) -> None:
     _ensure_safe_fs_path(path, expect_dir=False)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(path), flags, 0o644)
+    fd = _open_regular_file(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
     try:
         os.write(fd, text.encode())
         os.fsync(fd)
@@ -537,15 +564,22 @@ def _safe_write_text(path: Path, text: str) -> None:
 
 
 def _safe_read_state_text(path: Path) -> str:
-    """Read the main state file without following symlinks, capped at 1 MiB."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    """Read the main state file through ``_open_regular_file``, capped at
+    ``_MAX_LEGACY_STATE_BYTES``. Defence-in-depth against a symlink swapped in
+    between the pre-lock ``_ensure_safe_fs_path`` check and the read: even
+    though the state-lock window narrows the race, a TOCTOU swap inside it
+    would otherwise let an attacker redirect the read to an arbitrary file.
+    The pre-lock check passes a FIFO, which must not hang the read either.
+    Raises ``RuntimeError`` on a non-regular file, OS failure or size cap; the
+    caller is expected to surface the error rather than fall through to
+    ``json.loads`` on bytes from an unrelated file."""
     try:
-        fd = os.open(str(path), flags)
+        fd = _open_regular_file(path)
     except OSError as exc:
         raise RuntimeError(f"refusing to read state file at {path}: {exc}") from exc
     try:
-        stat = os.fstat(fd)
-        if stat.st_size > _MAX_LEGACY_STATE_BYTES:
+        st = os.fstat(fd)
+        if st.st_size > _MAX_LEGACY_STATE_BYTES:
             raise RuntimeError(
                 f"state file at {path} exceeds {_MAX_LEGACY_STATE_BYTES}-byte cap"
             )
@@ -673,13 +707,17 @@ def _bootstrap_from_legacy_state(opts: ConductOptions, plan_hash: str) -> dict |
         except (UnicodeDecodeError, ValueError, RuntimeError, UnsafeConductPathError):
             continue
         plan_path = legacy.get("plan_path")
-        if (
-            isinstance(plan_path, str)
-            and Path(plan_path).resolve() != opts.plan_path.resolve()
-        ):
-            continue
+        if isinstance(plan_path, str):
+            try:
+                if Path(plan_path).resolve() != opts.plan_path.resolve():
+                    continue
+            except (ValueError, OSError, RuntimeError):
+                continue
         state = _init_state(opts, plan_hash)
-        state["base_sha"] = legacy.get("base_sha") or state["base_sha"]
+        base = legacy.get("base_sha")
+        state["base_sha"] = (
+            base if isinstance(base, str) and base else state["base_sha"]
+        )
         state["last_summary"] = (
             f"Bootstrapped Codex runtime state from legacy shared state {legacy_path.name}; "
             "phase progress intentionally reset for Codex mirror ownership."
@@ -847,21 +885,48 @@ def _persist_state(opts: ConductOptions, state: dict) -> None:
     _safe_write_text(sp, text)
 
 
-def _state_text_within_read_cap(state: dict) -> str:
-    """Serialise ``state`` so the loader's size cap accepts it.
+def _strict_json(value: object, indent: int | None = None) -> str:
+    """``value`` as strict JSON: no NaN or Infinity, which other JSON readers
+    reject. Raises ``ValueError`` for any value it cannot encode."""
+    try:
+        return json.dumps(value, indent=indent, allow_nan=False)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError(f"not encodable as strict JSON: {exc}") from exc
 
-    Reviewer findings are advisory, so when the file would exceed
-    ``_MAX_LEGACY_STATE_BYTES`` they are dropped from every phase (absent:
-    no data recorded) rather than writing a file no resume can read. Raises
-    ``RuntimeError`` without writing if the state is still too large.
+
+def _encoded_state(state: dict) -> str:
+    try:
+        return _strict_json(state, indent=2)
+    except ValueError as exc:
+        raise RuntimeError(f"conduct state {exc}; not saved") from exc
+
+
+def _state_text_within_read_cap(state: dict) -> str:
+    """Serialise ``state`` as strict JSON so the loader's size cap accepts it.
+
+    Reviewer findings are advisory. A phase's findings that strict JSON
+    cannot carry (only possible in a file loaded from disk, since the
+    validator refuses them) are dropped (absent: no data recorded), and when
+    the file would exceed ``_MAX_LEGACY_STATE_BYTES`` they are dropped from
+    every phase, rather than writing a file no resume can read. Raises
+    ``RuntimeError`` without writing if the state still cannot be encoded or
+    is still too large.
     """
-    text = json.dumps(state, indent=2)
+    phases = state.get("completed_phases")
+    phases = (
+        [p for p in phases if isinstance(p, dict)] if isinstance(phases, list) else []
+    )
+    for phase in phases:
+        try:
+            _strict_json(phase.get("reviewer_findings"))
+        except ValueError:
+            del phase["reviewer_findings"]
+    text = _encoded_state(state)
     if len(text.encode()) <= _MAX_LEGACY_STATE_BYTES:
         return text
-    for phase in state.get("completed_phases") or []:
-        if isinstance(phase, dict):
-            phase.pop("reviewer_findings", None)
-    text = json.dumps(state, indent=2)
+    for phase in phases:
+        phase.pop("reviewer_findings", None)
+    text = _encoded_state(state)
     if len(text.encode()) > _MAX_LEGACY_STATE_BYTES:
         raise RuntimeError(
             f"conduct state exceeds the {_MAX_LEGACY_STATE_BYTES}-byte read cap; "
@@ -1845,8 +1910,10 @@ def validate_reviewer_findings(findings: object) -> list | None:
     """Return ``findings`` when every row is an object with string
     ``category``, ``severity`` and ``finding`` and a ``suggestion`` that is a
     string, null or absent, the list nests at most
-    ``_MAX_REVIEWER_FINDINGS_DEPTH`` levels and encodes within
-    ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review)."""
+    ``_MAX_REVIEWER_FINDINGS_DEPTH`` levels and encodes as strict JSON (no
+    NaN or Infinity, the state writer's encoding) within
+    ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review).
+    Never raises."""
     if not isinstance(findings, list):
         return None
     if _json_depth_exceeds(findings, _MAX_REVIEWER_FINDINGS_DEPTH):
@@ -1859,7 +1926,11 @@ def validate_reviewer_findings(findings: object) -> list | None:
                 return None
         if not isinstance(row.get("suggestion"), (str, type(None))):
             return None
-    if len(json.dumps(findings).encode()) > _MAX_REVIEWER_FINDINGS_BYTES:
+    try:
+        encoded = _strict_json(findings)
+    except ValueError:
+        return None
+    if len(encoded.encode()) > _MAX_REVIEWER_FINDINGS_BYTES:
         return None
     return findings
 

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -296,8 +298,19 @@ def _nested(depth: int) -> str:
     return "[" * depth + "]" * depth
 
 
+def _strict_loads(text: str):
+    """``json.loads`` that refuses the NaN and Infinity extensions."""
+
+    def reject(name: str):
+        raise ValueError(f"non-standard JSON constant {name}")
+
+    return json.loads(text, parse_constant=reject)
+
+
 _DEPTH = conductor._MAX_REVIEWER_FINDINGS_DEPTH
 _AT_DEPTH_LIMIT = [_VALID[0] | {"x": json.loads(_nested(_DEPTH - 2))}]
+# Tokens Python's parser accepts but strict JSON does not carry.
+_NON_FINITE_TOKENS = ("1e309", "-1e309", "NaN", "Infinity", "-Infinity")
 
 
 @pytest.mark.parametrize(
@@ -321,6 +334,18 @@ _AT_DEPTH_LIMIT = [_VALID[0] | {"x": json.loads(_nested(_DEPTH - 2))}]
             _raw_reviewer_report(row_extra=', "x": ' + _nested(_DEPTH - 2)),
             _AT_DEPTH_LIMIT,
         ),
+        *(
+            (_raw_reviewer_report(row_extra=f', "x": {token}'), None)
+            for token in _NON_FINITE_TOKENS
+        ),
+        *(
+            (_raw_reviewer_report(row_extra=f', "x": [{{"y": {token}}}]'), None)
+            for token in _NON_FINITE_TOKENS
+        ),
+        (
+            _raw_reviewer_report(row_extra=', "x": 1e308'),
+            [_VALID[0] | {"x": 1e308}],
+        ),
     ],
     ids=[
         "valid",
@@ -338,6 +363,9 @@ _AT_DEPTH_LIMIT = [_VALID[0] | {"x": json.loads(_nested(_DEPTH - 2))}]
         "nesting-past-encoder-limit",
         "nesting-one-past-depth-cap",
         "nesting-at-depth-cap",
+        *(f"non-finite-{token}" for token in _NON_FINITE_TOKENS),
+        *(f"nested-non-finite-{token}" for token in _NON_FINITE_TOKENS),
+        "largest-finite-float",
     ],
 )
 def test_reviewer_report_to_stored_entry(text, expected):
@@ -353,7 +381,7 @@ def test_reviewer_report_to_stored_entry(text, expected):
     else:
         assert recorded["reviewer_findings"] == expected
     # Whatever the report held, the phase entry must still save and reload.
-    assert json.loads(conductor._state_text_within_read_cap(state)) == state
+    assert _strict_loads(conductor._state_text_within_read_cap(state)) == state
     conductor.render_reviewer_findings_table(state)
 
 
@@ -385,13 +413,232 @@ def test_accepted_finding_always_renders_as_utf8(field, escape, rendered):
     state: dict = {}
     entry = {"index": 1, "label": "2" + decoded, "commit_sha": _SHA}
     conductor.record_completed_phase(state, entry, findings)
-    assert json.loads(conductor._state_text_within_read_cap(state)) == state
+    assert _strict_loads(conductor._state_text_within_read_cap(state)) == state
     table = conductor.render_reviewer_findings_table(state)
     table.encode("utf-8")
     row_line = table.splitlines()[2]
     assert row_line.startswith(f"| 2{rendered} |")
     if field in ("category", "severity"):
         assert rendered in row_line
+
+
+_HOSTILE_VALUES = {
+    "lone-high-surrogate": "\ud800",
+    "lone-low-surrogate": "\udc00",
+    "nul": "\x00",
+    "huge-int": 10**5000,
+    "largest-finite-float": 1e308,
+    "infinity": float("inf"),
+    "negative-infinity": float("-inf"),
+    "nan": float("nan"),
+    "deep-nesting": json.loads(_nested(_DEPTH + 8)),
+    "big-string": "y" * (65 * 1024),
+}
+# Values strict JSON cannot carry; no save may write one.
+_NON_STRICT = {"huge-int", "infinity", "negative-infinity", "nan"}
+# Values no accepted finding may hold, whatever field carries them.
+_UNSTORABLE = _NON_STRICT | {"deep-nesting", "big-string"}
+
+
+def _hostile_row(field: str, name: str, nested: bool) -> dict:
+    value = _HOSTILE_VALUES[name]
+    return _VALID[0] | {field: [{"y": value}] if nested else value}
+
+
+@pytest.mark.parametrize("route", ["recorded", "preloaded"])
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested"])
+@pytest.mark.parametrize(
+    "field", ["category", "severity", "finding", "suggestion", "extra"]
+)
+@pytest.mark.parametrize("name", list(_HOSTILE_VALUES))
+def test_accepted_findings_always_save_as_strict_json(
+    tmp_path, route, nested, field, name
+):
+    """Every finding shape either round-trips through a save or is dropped
+    before it; the file on disk always parses as strict JSON. ``preloaded``
+    stands for findings already in a loaded state file, which no validator
+    saw on the way in: the save keeps them unless strict JSON cannot carry
+    them."""
+    opts = conductor.ConductOptions(
+        plan_path=tmp_path / "plan.md",
+        repo_root=tmp_path,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+    )
+    rows = [_hostile_row(field, name, nested)]
+    accepted = (field == "extra" or (isinstance(rows[0][field], str))) and (
+        name not in _UNSTORABLE
+    )
+    assert (conductor.validate_reviewer_findings(rows) is not None) is accepted
+    entry = {"index": 0, "label": "1", "commit_sha": _SHA}
+    state: dict = {"status": "running"}
+    if route == "recorded":
+        conductor.record_completed_phase(state, entry, rows)
+    else:
+        state["completed_phases"] = [entry | {"reviewer_findings": rows}]
+    conductor._persist_state(opts, state)
+    loaded = _strict_loads(conductor._safe_read_state_text(conductor._state_path(opts)))
+    stored = loaded["completed_phases"][0]
+    kept = accepted if route == "recorded" else name not in _NON_STRICT
+    if kept:
+        assert stored["reviewer_findings"] == rows
+    else:
+        assert "reviewer_findings" not in stored
+    assert loaded == state
+
+
+@pytest.mark.parametrize("name", sorted(_NON_STRICT))
+def test_state_value_strict_json_cannot_carry_is_not_saved(tmp_path, name):
+    opts = conductor.ConductOptions(
+        plan_path=tmp_path / "plan.md",
+        repo_root=tmp_path,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+    )
+    conductor._persist_state(opts, {"status": "running"})
+    sp = conductor._state_path(opts)
+    prior = sp.read_bytes()
+    with pytest.raises(RuntimeError, match="not saved"):
+        conductor._persist_state(
+            opts, {"status": "running", "last_summary": [_HOSTILE_VALUES[name]]}
+        )
+    assert sp.read_bytes() == prior
+
+
+def _returns_promptly(path: Path, fn, seconds: float = 5.0) -> dict:
+    """Run ``fn`` in a thread; a FIFO open that blocks is released by opening
+    its other end, so a hang fails the test instead of the suite."""
+    outcome: dict = {}
+
+    def run():
+        try:
+            outcome["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - reported to the test
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        for end in (os.O_RDONLY, os.O_WRONLY):
+            try:
+                os.close(os.open(str(path), end | os.O_NONBLOCK))
+            except OSError:
+                pass
+        worker.join(seconds)
+        pytest.fail(f"opening the FIFO at {path} blocked")
+    return outcome
+
+
+@pytest.mark.parametrize(
+    ("reader", "error"),
+    [
+        ("_safe_read_state_text", RuntimeError),
+        ("_open_regular_file", OSError),
+    ],
+)
+def test_state_readers_refuse_a_fifo_without_blocking(tmp_path, reader, error):
+    fifo = tmp_path / "state.json"
+    os.mkfifo(fifo)
+    outcome = _returns_promptly(fifo, lambda: getattr(conductor, reader)(fifo))
+    assert isinstance(outcome.get("error"), error), outcome
+    assert "not a regular file" in str(outcome["error"])
+
+
+def test_legacy_reader_skips_a_fifo_without_blocking(tmp_path):
+    fifo = tmp_path / "state.json"
+    os.mkfifo(fifo)
+    outcome = _returns_promptly(fifo, lambda: conductor._safe_read_legacy_state(fifo))
+    assert outcome == {"value": None}
+
+
+def test_state_writer_refuses_a_fifo_without_blocking(tmp_path):
+    fifo = tmp_path / "state.json"
+    os.mkfifo(fifo)
+    outcome = _returns_promptly(
+        fifo, lambda: conductor._safe_write_text(fifo, '{"status": "running"}')
+    )
+    assert isinstance(outcome.get("error"), OSError), outcome
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+
+
+def test_legacy_reader_refuses_a_fifo_swapped_in_after_the_check(tmp_path, monkeypatch):
+    """The swap lands between the type check and the open."""
+    legacy = tmp_path / "state-plan.json"
+    legacy.write_text("{}")
+    real_open = os.open
+
+    def swap_then_open(path, flags, *args):
+        if path == str(legacy) and not legacy.is_fifo():
+            legacy.unlink()
+            os.mkfifo(legacy)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(conductor.os, "open", swap_then_open)
+    outcome = _returns_promptly(
+        legacy, lambda: conductor._safe_read_legacy_state(legacy)
+    )
+    assert outcome == {"value": None}
+
+
+@pytest.mark.parametrize("entry", ["pause_phase", "abort_run", "conduct"])
+def test_fifo_state_path_hands_back_without_blocking(boundary_state, entry):
+    opts, _ = boundary_state
+    opts.resume = entry == "conduct"
+    sp = conductor._state_path(opts)
+    sp.parent.mkdir(exist_ok=True)
+    os.mkfifo(sp)
+    outcome = _returns_promptly(sp, lambda: getattr(conductor, entry)(opts))
+    if entry == "abort_run":
+        assert outcome["value"].status == "aborted", outcome
+        assert not os.path.lexists(sp)
+        return
+    if entry == "conduct":
+        result = outcome["value"]
+        assert result.status == "preflight_fail"
+        assert "not a regular file" in result.diagnostic
+    else:
+        assert isinstance(outcome.get("error"), RuntimeError), outcome
+        assert "not a regular file" in str(outcome["error"])
+    assert stat.S_ISFIFO(sp.lstat().st_mode)
+
+
+@pytest.mark.parametrize(
+    ("suffix", "base", "bootstrapped"),
+    [
+        pytest.param("\x00", "b" * 40, False, id="nul-plan-path"),
+        pytest.param("", "b" * 40, True, id="valid-base-sha"),
+        pytest.param("", "", True, id="empty-base-sha"),
+        pytest.param("", 7, True, id="non-string-base-sha"),
+        pytest.param("", float("inf"), True, id="non-finite-base-sha"),
+    ],
+)
+def test_legacy_bootstrap_handles_invalid_metadata(
+    boundary_state, suffix, base, bootstrapped
+):
+    opts, initial = boundary_state
+    legacy = conductor._legacy_state_paths(opts)[0]
+    legacy.parent.mkdir()
+    payload = json.dumps(
+        {
+            "plan_path": str(opts.plan_path) + suffix,
+            "state_author": "claude",
+            "base_sha": base,
+            "phase_index": 1,
+            "completed_phases": [{"index": 0, "label": "1"}],
+        }
+    )
+    legacy.write_text(payload)
+    state, exists = conductor._load_or_init_state(opts, initial["plan_content_hash"])
+
+    assert not exists
+    assert state["phase_index"] == 0
+    assert state["completed_phases"] == []
+    assert state["state_author"] == "codex"
+    assert state["last_summary"].startswith("Bootstrapped Codex") is bootstrapped
+    expected_base = base if bootstrapped and isinstance(base, str) and base else _SHA
+    assert state["base_sha"] == expected_base
+    conductor._persist_state(opts, state)
+    assert _strict_loads(conductor._state_path(opts).read_text()) == state
+    assert legacy.read_text() == payload
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["no-op", "commit"])
@@ -484,7 +731,7 @@ def test_saved_state_always_loads(tmp_path, phases, pad_to, outcome):
         return
     conductor._persist_state(opts, state)
     assert sp.stat().st_size <= _CAP
-    loaded = json.loads(conductor._safe_read_state_text(sp))
+    loaded = _strict_loads(conductor._safe_read_state_text(sp))
     assert loaded == state
     has_findings = [
         "reviewer_findings" in entry for entry in loaded.get("completed_phases", [])
