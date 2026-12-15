@@ -41,7 +41,7 @@ def validate_plan_id(plan_id: str) -> str:
     (preflight) and write-path (orchestrator-owned result persistence) so
     that any path derived from ``plan_id`` is byte-bounded.
     """
-    if not isinstance(plan_id, str) or not _PLAN_ID_RE.match(plan_id):
+    if not isinstance(plan_id, str) or not _PLAN_ID_RE.fullmatch(plan_id):
         raise InvalidPlanIdError(
             f"plan_id must match {_PLAN_ID_RE.pattern}; got {plan_id!r}"
         )
