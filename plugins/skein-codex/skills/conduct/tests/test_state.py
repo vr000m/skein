@@ -10,6 +10,7 @@ import json
 import os
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -532,7 +533,7 @@ def _returns_promptly(path: Path, fn, seconds: float = 5.0) -> dict:
     ("reader", "error"),
     [
         ("_safe_read_state_text", RuntimeError),
-        ("_open_regular_file", OSError),
+        ("open_regular_file", OSError),
     ],
 )
 def test_state_readers_refuse_a_fifo_without_blocking(tmp_path, reader, error):
@@ -601,25 +602,131 @@ def test_fifo_state_path_hands_back_without_blocking(boundary_state, entry):
     assert stat.S_ISFIFO(sp.lstat().st_mode)
 
 
+def _fault_write(real, mode: str):
+    calls = {"n": 0}
+
+    def write(fd, data):
+        calls["n"] += 1
+        half = max(1, len(data) // 2)
+        if mode == "enospc-first":
+            raise OSError(28, "No space left on device")
+        if mode == "short-then-eio" and calls["n"] > 1:
+            raise OSError(5, "Input/output error")
+        if mode == "short-then-zero" and calls["n"] > 1:
+            return 0
+        return real(fd, bytes(data[:half]))
+
+    return write
+
+
+# Every way the save can fail between creating its bytes and publishing them,
+# plus short writes that succeed. "saved": the new text lands whole;
+# "refused": the save raises and the previous file is byte-identical.
+_WRITE_FAULTS = {
+    "short-writes-succeed": "saved",
+    "short-then-eio": "refused",
+    "short-then-zero": "refused",
+    "enospc-first": "refused",
+    "fsync-fails": "refused",
+    "replace-fails": "refused",
+    "tmp-create-fails": "refused",
+}
+
+
+@pytest.mark.parametrize(("fault", "outcome"), list(_WRITE_FAULTS.items()))
+def test_state_save_never_leaves_a_partial_file(tmp_path, monkeypatch, fault, outcome):
+    opts = conductor.ConductOptions(
+        plan_path=tmp_path / "plan.md",
+        repo_root=tmp_path,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+    )
+    conductor._persist_state(opts, {"status": "running"})
+    sp = conductor._state_path(opts)
+    prior = sp.read_bytes()
+    state = {"status": "awaiting_user", "last_summary": "x" * 9000}
+
+    def fail(*args, **kwargs):
+        raise OSError(5, "Input/output error")
+
+    if fault == "fsync-fails":
+        monkeypatch.setattr(os, "fsync", fail)
+    elif fault == "replace-fails":
+        monkeypatch.setattr(os, "replace", fail)
+    elif fault == "tmp-create-fails":
+        monkeypatch.setattr(tempfile, "mkstemp", fail)
+    else:
+        monkeypatch.setattr(os, "write", _fault_write(os.write, fault))
+    if outcome == "refused":
+        with pytest.raises(OSError):
+            conductor._persist_state(opts, state)
+        monkeypatch.undo()
+        assert sp.read_bytes() == prior
+    else:
+        conductor._persist_state(opts, state)
+        monkeypatch.undo()
+        assert _strict_loads(sp.read_text()) == state
+    assert sorted(p.name for p in sp.parent.iterdir()) == [sp.name]
+
+
+def _self_loop(link: Path) -> Path:
+    if not link.is_symlink():
+        link.symlink_to(link.name)
+    return link
+
+
+_LEGACY_PLAN_VALUES = {
+    "other": lambda plan: str(plan.with_name("other.md")),
+    "null": lambda plan: None,
+    "empty": lambda plan: "",
+    "over-long": lambda plan: "/" + "a" * 5000,
+    "nul": lambda plan: str(plan) + "\x00",
+    "loop": lambda plan: str(_self_loop(plan.with_name("loop.md"))),
+    "loop-dir": lambda plan: str(_self_loop(plan.with_name("loopdir")) / plan.name),
+}
+
+
+@pytest.mark.parametrize("kind", ["this", "absent", *_LEGACY_PLAN_VALUES])
+def test_resume_check_never_raises_on_a_stored_plan_path(boundary_state, kind):
+    opts, initial = boundary_state
+    plan = opts.plan_path
+    plan.write_text("# Plan\n")
+    state = {}
+    if kind == "this":
+        state["plan_path"] = str(plan)
+    elif kind != "absent":
+        state["plan_path"] = _LEGACY_PLAN_VALUES[kind](plan)
+    assert conductor._state_path_matches_plan(state, opts) is (kind == "this")
+    state["plan_content_hash"] = initial["plan_content_hash"]
+    assert conductor._state_matches_plan(state, opts, initial["plan_content_hash"]) is (
+        kind == "this"
+    )
+
+
 @pytest.mark.parametrize(
-    ("suffix", "base", "bootstrapped"),
+    ("kind", "base", "bootstrapped"),
     [
-        pytest.param("\x00", "b" * 40, False, id="nul-plan-path"),
-        pytest.param("", "b" * 40, True, id="valid-base-sha"),
-        pytest.param("", "", True, id="empty-base-sha"),
-        pytest.param("", 7, True, id="non-string-base-sha"),
-        pytest.param("", float("inf"), True, id="non-finite-base-sha"),
+        *(
+            pytest.param(kind, "b" * 40, False, id=f"{kind}-plan-path")
+            for kind in ("other", "over-long", "nul", "loop", "loop-dir")
+        ),
+        pytest.param("this", "b" * 40, True, id="valid-base-sha"),
+        pytest.param("this", "", True, id="empty-base-sha"),
+        pytest.param("this", 7, True, id="non-string-base-sha"),
+        pytest.param("this", float("inf"), True, id="non-finite-base-sha"),
     ],
 )
 def test_legacy_bootstrap_handles_invalid_metadata(
-    boundary_state, suffix, base, bootstrapped
+    boundary_state, kind, base, bootstrapped
 ):
     opts, initial = boundary_state
+    plan = opts.plan_path
+    plan.write_text("# Plan\n")
+    recorded = str(plan) if kind == "this" else _LEGACY_PLAN_VALUES[kind](plan)
     legacy = conductor._legacy_state_paths(opts)[0]
     legacy.parent.mkdir()
     payload = json.dumps(
         {
-            "plan_path": str(opts.plan_path) + suffix,
+            "plan_path": recorded,
             "state_author": "claude",
             "base_sha": base,
             "phase_index": 1,
@@ -639,6 +746,61 @@ def test_legacy_bootstrap_handles_invalid_metadata(
     conductor._persist_state(opts, state)
     assert _strict_loads(conductor._state_path(opts).read_text()) == state
     assert legacy.read_text() == payload
+
+
+@pytest.mark.parametrize("location", [0, 1], ids=["hashed", "stem-only"])
+@pytest.mark.parametrize(
+    "payload",
+    ['{"base_sha": "legacy"}', "[]", '"text"', "1", "1.5", "true", "false", "null"],
+)
+def test_legacy_bootstrap_accepts_only_json_objects(boundary_state, location, payload):
+    opts, initial = boundary_state
+    paths = conductor._legacy_state_paths(opts)
+    paths[location].parent.mkdir()
+    paths[location].write_text(payload)
+    if location == 0:
+        paths[1].write_text('{"base_sha": "fallback"}')
+
+    state, exists = conductor._load_or_init_state(opts, initial["plan_content_hash"])
+
+    assert not exists
+    assert not conductor._state_path(opts).exists()
+    if isinstance(json.loads(payload), dict):
+        assert state["base_sha"] == "legacy"
+    else:
+        assert state["base_sha"] == (
+            "fallback" if location == 0 else initial["base_sha"]
+        )
+    assert paths[location].read_text() == payload
+
+
+@pytest.mark.parametrize("field", ["schema_version", "phase_index"])
+@pytest.mark.parametrize("value", [True, False])
+def test_conduct_rejects_boolean_integer_fields(
+    boundary_state, monkeypatch, field, value
+):
+    opts, state = boundary_state
+    opts.plan_path.write_text("# Plan\n")
+    state["plan_content_hash"] = conductor.compute_plan_hash(opts.plan_path)
+    monkeypatch.setattr(conductor, "run_preflight", lambda _: None)
+    path = conductor._state_path(opts)
+    path.parent.mkdir()
+    payload = json.dumps(state | {field: value})
+    path.write_text(payload)
+
+    result = conductor.conduct(opts)
+
+    assert result.status == "preflight_fail"
+    assert result.diagnostic == f"invalid conduct state: {field} must be an int"
+    assert path.read_text() == payload
+
+
+@pytest.mark.parametrize("version", [True, False])
+def test_state_normalization_rejects_boolean_schema_version(version):
+    with pytest.raises(
+        conductor.UnsafeConductPathError, match="schema_version must be an int"
+    ):
+        conductor._normalize_loaded_state({"schema_version": version})
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["no-op", "commit"])

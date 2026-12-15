@@ -27,7 +27,7 @@ def _guard(path: Path) -> None:
             raise ValueError("symlink in Pi gauntlet ledger path")
 
 
-def _write(path: Path, value: dict[str, object]) -> None:
+def _write(path: Path, value: dict[str, object], *, allow_nan: bool = True) -> None:
     _guard(path.parent)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _guard(path)
@@ -35,7 +35,13 @@ def _write(path: Path, value: dict[str, object]) -> None:
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as stream:
-            json.dump(value, stream, sort_keys=True, separators=(",", ":"))
+            json.dump(
+                value,
+                stream,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=allow_nan,
+            )
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())

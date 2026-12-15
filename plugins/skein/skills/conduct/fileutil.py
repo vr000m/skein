@@ -1,9 +1,10 @@
 """Filesystem primitives for the conduct skill (stdlib only).
 
 This module holds I/O helpers that are layered below ``conductor.py``: the
-atomic-write adapter used by the ci-parity result-file persistence path, and
-a ``plan_id`` shape validator that gates any filesystem path derived from
-on-disk state. Both helpers are stdlib-only and have no conductor-specific
+regular-file open policy and the atomic writer that conduct state and the
+ci-parity result file share, and a ``plan_id`` shape validator that gates
+any filesystem path derived from on-disk state. The helpers are stdlib-only
+and have no conductor-specific
 dependencies — they live here so they can be unit-tested without importing
 the 1000+-line conductor module, and so future I/O primitives have an
 obvious home.
@@ -47,75 +48,92 @@ def validate_plan_id(plan_id: str) -> str:
     return plan_id
 
 
-def atomic_write_result_file(path: Path, text: str) -> None:
-    """Crash-safe write for the ci-parity result file.
+def open_regular_file(path: Path, flags: int = os.O_RDONLY) -> int:
+    """Open ``path`` only as a regular file, never through a symlink, and
+    return the descriptor. Every conduct state read and every result-file
+    read opens here.
 
-    Writes ``text`` to a tmp file in ``path``'s parent directory created via
-    ``tempfile.mkstemp`` (``O_CREAT | O_EXCL | O_RDWR``, unpredictable
-    suffix), ``fsync``s, closes, and then ``os.replace``s onto ``path``
-    (atomic on POSIX). The tmp file is unlinked on any failure between
-    create and replace so preflight observes ``absent`` rather than a stray
-    tmp.
+    The lstat refuses a FIFO or device before any open; O_NONBLOCK keeps an
+    open of a FIFO swapped in after it from waiting for the other end, and
+    the fstat refuses that. Raises ``FileNotFoundError`` when nothing is at
+    ``path`` and ``flags`` does not create, else ``OSError`` for any failure,
+    including a file that is not regular."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        if not flags & os.O_CREAT:
+            raise
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"not a regular file: {path}")
+    guard = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(path), flags | guard, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
-    Properties this guarantees that the previous in-conductor implementation
-    did not:
 
-      * Unique tmp name regardless of timing — ``mkstemp`` uses an
-        unpredictable suffix and ``O_EXCL`` semantics, so two writes in the
-        same wall-clock second from the same PID cannot collide on the tmp
-        path.
-      * No silent overwrite of a pre-placed tmp file — ``O_EXCL`` rejects
-        any existing file at the chosen tmp path.
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError(f"write made no progress with {len(view)} bytes left")
+        view = view[written:]
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` so a failure leaves the previous file.
+
+    Writes every byte to a tmp file in ``path``'s directory created via
+    ``tempfile.mkstemp`` (``O_CREAT | O_EXCL``, unpredictable suffix), so it
+    neither collides with nor overwrites a pre-placed file, ``fsync``s it and
+    ``os.replace``s it onto ``path``. A short or failed write, fsync or
+    replace raises and unlinks the tmp file; ``path`` is never truncated.
     """
-    parent = path.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    # ``mkstemp`` returns an open fd + path; both are owned by us. Suffix
-    # ``.tmp`` makes the role obvious if a crash leaves a stray.
     fd, tmp_name = tempfile.mkstemp(
         prefix=path.name + ".",
         suffix=".tmp",
-        dir=str(parent),
+        dir=str(path.parent),
     )
-    tmp_path = Path(tmp_name)
     try:
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(text)
-                fh.flush()
-                os.fsync(fh.fileno())
-        except BaseException:
-            # ``fdopen`` may have raised before taking ownership of ``fd``;
-            # close defensively if it's still open.
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
-        os.replace(str(tmp_path), str(path))
+            _write_all(fd, text.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, str(path))
     except BaseException:
         try:
-            if tmp_path.exists():
-                tmp_path.unlink()
+            os.unlink(tmp_name)
         except OSError:
             pass
         raise
 
 
+def atomic_write_result_file(path: Path, text: str) -> None:
+    """Crash-safe write for the ci-parity result file: creates the parent
+    directory, then ``atomic_write_text``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, text)
+
+
 def read_result_file(
     path: Path, max_bytes: int = MAX_RESULT_FILE_BYTES
 ) -> tuple[str, float]:
-    """Read a ci-parity result file through a non-following fd.
+    """Read a ci-parity result file through ``open_regular_file``.
 
     Returns ``(text, mtime)`` from the same opened file descriptor, avoiding
     the separate ``is_symlink`` / ``read_text`` / ``stat`` race. The size cap
     prevents a repo-local process from forcing unbounded memory use on resume.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(str(path), flags)
+    fd = open_regular_file(path)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise OSError(f"not a regular file: {path}")
         if info.st_size > max_bytes:
             raise OSError(f"ci-parity result file exceeds {max_bytes} bytes: {path}")
         data = os.read(fd, max_bytes + 1)

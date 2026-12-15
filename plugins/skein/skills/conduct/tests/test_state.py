@@ -584,7 +584,7 @@ def _returns_promptly(path: Path, fn, seconds: float = 5.0) -> dict:
     [
         ("_safe_read_state_text", RuntimeError),
         ("_safe_read_legacy_state", conductor.LegacyStateMigrationError),
-        ("_open_regular_file", OSError),
+        ("open_regular_file", OSError),
     ],
 )
 def test_state_readers_refuse_a_fifo_without_blocking(tmp_path, reader, error):
@@ -747,12 +747,202 @@ def test_saved_state_always_loads(tmp_path, monkeypatch, phases, pad_to, outcome
     assert has_findings == [outcome == "kept"] * phases
 
 
+def _fault_write(real, mode: str):
+    calls = {"n": 0}
+
+    def write(fd, data):
+        calls["n"] += 1
+        half = max(1, len(data) // 2)
+        if mode == "enospc-first":
+            raise OSError(28, "No space left on device")
+        if mode == "short-then-eio" and calls["n"] > 1:
+            raise OSError(5, "Input/output error")
+        if mode == "short-then-zero" and calls["n"] > 1:
+            return 0
+        return real(fd, bytes(data[:half]))
+
+    return write
+
+
+# Every way the save can fail between creating its bytes and publishing them,
+# plus short writes that succeed. "saved": the new text lands whole;
+# "refused": the save raises and the previous file is byte-identical.
+_WRITE_FAULTS = {
+    "short-writes-succeed": "saved",
+    "short-then-eio": "refused",
+    "short-then-zero": "refused",
+    "enospc-first": "refused",
+    "fsync-fails": "refused",
+    "replace-fails": "refused",
+    "tmp-create-fails": "refused",
+}
+
+
+@pytest.mark.parametrize(("fault", "outcome"), list(_WRITE_FAULTS.items()))
+def test_state_save_never_leaves_a_partial_file(tmp_path, monkeypatch, fault, outcome):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    opts = conductor.ConductOptions(
+        plan_path=tmp_path / "plan.md",
+        repo_root=tmp_path,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+    )
+    conductor._persist_state(opts, {"status": "running"})
+    sp = conductor._state_path(opts)
+    prior = sp.read_bytes()
+    state = {"status": "awaiting_user", "last_summary": "x" * 9000}
+
+    def fail(*args, **kwargs):
+        raise OSError(5, "Input/output error")
+
+    if fault == "fsync-fails":
+        monkeypatch.setattr(os, "fsync", fail)
+    elif fault == "replace-fails":
+        monkeypatch.setattr(os, "replace", fail)
+    elif fault == "tmp-create-fails":
+        monkeypatch.setattr(conductor.os, "open", fail)
+    else:
+        monkeypatch.setattr(os, "write", _fault_write(os.write, fault))
+    if outcome == "refused":
+        with pytest.raises(OSError):
+            conductor._persist_state(opts, state)
+        monkeypatch.undo()
+        assert sp.read_bytes() == prior
+    else:
+        conductor._persist_state(opts, state)
+        monkeypatch.undo()
+        assert _strict_loads(sp.read_text()) == state
+    assert sorted(p.name for p in sp.parent.iterdir()) == [sp.name]
+
+
+def _progress_plan(repo: Path, progress: list[str]) -> Path:
+    plan = _scratch_plan(repo, _plan_with_phases(3))
+    if progress:
+        with plan.open("a") as fh:
+            fh.write("\n## Progress\n\n" + "\n".join(progress) + "\n")
+    return plan
+
+
+def _seed_completed(opts, recorded: tuple[int, ...]) -> None:
+    conductor._persist_state(
+        opts,
+        {
+            "plan_path": str(opts.plan_path),
+            "status": "awaiting_user",
+            "iteration_count": 0,
+            "completed_phases": [
+                {
+                    "index": position,
+                    "label": str(position + 1),
+                    "title": f"Phase {position + 1}",
+                    "commit_sha": _SHA,
+                }
+                for position in recorded
+            ],
+        },
+    )
+
+
+class _Dispatched(Exception):
+    pass
+
+
+def _tick(labels: tuple[int, ...]) -> list[str]:
+    return [f"- [x] Phase {label}: Phase {label}" for label in labels]
+
+
+# A phase is done when it is recorded in completed_phases or ticked in
+# Progress. The next phase is the first one in plan order that is neither.
+# Recorded entries must follow plan order with only ticked phases between
+# them, else resume blocks. Progress is read by label as a set: line order, a
+# repeated line (last mark wins), an unticked line and an unknown label do not
+# move it. Recorded sets cover the prefix forms, a leading gap, a hole and a
+# reversed record.
+_PROGRESS_FORMS = {
+    **{
+        f"ticked-{''.join(map(str, ticks)) or 'none'}": _tick(ticks)
+        for ticks in ((), (1,), (2,), (3,), (1, 2), (1, 3), (2, 3), (1, 2, 3))
+    },
+    "reordered-21": _tick((2, 1)),
+    "duplicate-2-unticked-last": [*_tick((2,)), "- [ ] Phase 2: Phase 2"],
+    "duplicate-2-ticked-last": ["- [ ] Phase 2: Phase 2", *_tick((2,))],
+    "unknown-label": _tick((9,)),
+    "unticked-all": [f"- [ ] Phase {n}: Phase {n}" for n in (1, 2, 3)],
+}
+_PROGRESS_TICKED = {
+    "reordered-21": {1, 2},
+    "duplicate-2-unticked-last": set(),
+    "duplicate-2-ticked-last": {2},
+    "unknown-label": set(),
+    "unticked-all": set(),
+}
+_RECORDED = ((), (0,), (0, 1), (0, 1, 2), (1,), (2,), (0, 2), (1, 2), (1, 0))
+
+
+def _expected_next(form: str, recorded: tuple[int, ...]) -> int | str | None:
+    ticked = _PROGRESS_TICKED.get(form)
+    if ticked is None:
+        digits = form.removeprefix("ticked-")
+        ticked = set() if digits == "none" else {int(d) for d in digits}
+    if list(recorded) != sorted(recorded):
+        return "blocked"
+    last = max(recorded, default=-1)
+    gaps = [p for p in range(last) if p not in recorded]
+    if any(p + 1 not in ticked for p in gaps):
+        return "blocked"
+    for position in range(3):
+        if position not in recorded and position + 1 not in ticked:
+            return position
+    return None
+
+
+@pytest.mark.parametrize(
+    "recorded", _RECORDED, ids=["-".join(map(str, r)) or "none" for r in _RECORDED]
+)
+@pytest.mark.parametrize("form", list(_PROGRESS_FORMS))
+def test_resume_runs_the_first_unfinished_phase(repo, monkeypatch, form, recorded):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    plan = _progress_plan(repo, _PROGRESS_FORMS[form])
+    dispatched: list[int] = []
+
+    def spawn(req):
+        dispatched.append(req.phase_position)
+        raise _Dispatched
+
+    opts = conductor.ConductOptions(
+        plan_path=plan, repo_root=repo, spawn=spawn, resume=True
+    )
+    _seed_completed(opts, recorded)
+    expected = _expected_next(form, recorded)
+    if expected == "blocked":
+        result = conductor.conduct(opts)
+        assert result.status == "blocked", result.summary
+        assert "completed phase prefix" in result.summary
+        assert dispatched == []
+        return
+    if expected is None:
+        result = conductor.conduct(opts)
+        assert result.status == "complete", result.summary
+        assert dispatched == []
+        return
+    with pytest.raises(_Dispatched):
+        conductor.conduct(opts)
+    assert dispatched == [expected]
+
+
+def _self_loop(link: Path) -> Path:
+    if not link.is_symlink():
+        link.symlink_to(link.name)
+    return link
+
+
 _LEGACY_PLAN_VALUES = {
     "other": lambda plan: str(plan.with_name("other.md")),
     "null": lambda plan: None,
     "empty": lambda plan: "",
     "over-long": lambda plan: "/" + "a" * 5000,
     "nul": lambda plan: str(plan) + "\x00",
+    "loop": lambda plan: str(_self_loop(plan.with_name("loop.md"))),
+    "loop-dir": lambda plan: str(_self_loop(plan.with_name("loopdir")) / plan.name),
 }
 _LEGACY_AUTHOR_VALUES = {
     "null": None,
@@ -760,6 +950,20 @@ _LEGACY_AUTHOR_VALUES = {
     "codex": "codex",
     "unknown": "codxe",
 }
+
+
+@pytest.mark.parametrize("kind", ["this", "absent", *_LEGACY_PLAN_VALUES])
+def test_resume_check_never_raises_on_a_stored_plan_path(repo, kind):
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    opts = conductor.ConductOptions(
+        plan_path=plan, repo_root=repo, spawn=lambda req: pytest.fail("spawn")
+    )
+    state = {}
+    if kind == "this":
+        state["plan_path"] = str(plan)
+    elif kind != "absent":
+        state["plan_path"] = _LEGACY_PLAN_VALUES[kind](plan)
+    assert conductor._state_path_matches_plan(state, opts) is (kind == "this")
 
 
 def _legacy_payload(plan: Path, kind: str, owner: str = "this/absent") -> dict:
@@ -804,7 +1008,8 @@ def _legacy_payload(plan: Path, kind: str, owner: str = "this/absent") -> dict:
 # there or it parses to a JSON object proven to belong to another plan or
 # runtime. Any other entry either migrates or blocks; it never silently
 # restarts. An owner is "<plan_path>/<state_author>": the plan is this plan,
-# absent, null, empty, another plan, an over-long path or one with a NUL; the
+# absent, null, empty, another plan, an over-long path, one with a NUL, a
+# symlink loop or a path under one; the
 # author is absent, null, claude (this runtime), codex or an unknown string.
 # Non-string values of either are structural forms. Outcomes: "migrated"
 # carries completed phases over, "fresh" starts a new run, "blocked" hands
@@ -824,6 +1029,7 @@ _LEGACY_OWNER_SAMPLE = (
     "this/codex",
     "this/unknown",
     "nul/absent",
+    "loop/absent",
 )
 _LEGACY_OWNED_FORMS = {
     "compact-under-cap": _LEGACY_OWNERS,
@@ -848,13 +1054,16 @@ _LEGACY_STRUCTURAL_FORMS = {
 
 
 def _legacy_ownership(owner: str) -> str:
-    """ "foreign" only when proven: another resolvable plan, or the other
-    known runtime. An unknown author or an unresolvable plan_path is
-    "unattributed"; absent, null and empty values default to this one."""
+    """ "foreign" only when proven: another plan path that resolves or does
+    not exist, or the other known runtime. An unknown author or a plan_path
+    whose resolution fails any other way (NUL, over-long name, symlink loop)
+    is "unattributed"; absent, null and empty values default to this one."""
     plan_kind, author_kind = owner.split("/")
-    if plan_kind in ("other", "over-long") or author_kind == "codex":
+    if plan_kind == "other" or author_kind == "codex":
         return "foreign"
-    if plan_kind == "nul" or author_kind == "unknown":
+    if plan_kind in ("nul", "over-long", "loop", "loop-dir"):
+        return "unattributed"
+    if author_kind == "unknown":
         return "unattributed"
     return "this"
 
@@ -985,6 +1194,7 @@ def test_legacy_state_never_restarts_completed_phases(
         on_disk = _strict_loads(sp.read_text())
         assert on_disk["schema_version"] == conductor._STATE_SCHEMA_VERSION
         assert on_disk["state_author"] == "claude"
+        assert conductor._state_path_matches_plan(on_disk, opts)
         if outcome == "kept":
             assert runtime_before is not None
             assert "completed_phases" not in state

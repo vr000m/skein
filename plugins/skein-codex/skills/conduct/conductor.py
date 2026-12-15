@@ -45,7 +45,9 @@ from .ci_parity import detect_ci_entrypoint
 from .fileutil import (
     InvalidPlanIdError,
     atomic_write_result_file,
+    atomic_write_text,
     ensure_direct_child,
+    open_regular_file,
     read_result_file,
     validate_plan_id,
 )
@@ -473,7 +475,7 @@ def _legacy_state_paths(opts: ConductOptions) -> list[Path]:
 
 def _safe_read_legacy_state(path: Path) -> bytes | None:
     try:
-        fd = _open_regular_file(path)
+        fd = open_regular_file(path)
         try:
             st = os.fstat(fd)
             if st.st_size > _MAX_LEGACY_STATE_BYTES:
@@ -525,46 +527,24 @@ def _ensure_safe_fs_path(path: Path, *, expect_dir: bool | None = None) -> None:
         raise UnsafeConductPathError(f"expected file at conduct path: {path}")
 
 
-def _open_regular_file(path: Path, flags: int = os.O_RDONLY) -> int:
-    """Open ``path`` only as a regular file, never through a symlink, and
-    return the descriptor. Every conduct state read and write opens here.
-
-    The lstat refuses a FIFO or device before any open; O_NONBLOCK keeps an
-    open of a FIFO swapped in after it from waiting for the other end, and
-    the fstat refuses that. Raises ``FileNotFoundError`` when nothing is at
-    ``path`` and ``flags`` does not create, else ``OSError`` for any failure,
-    including a file that is not regular."""
+def _safe_write_text(path: Path, text: str) -> None:
+    """Replace the state file at ``path`` with ``text`` through
+    ``atomic_write_text``, so a failed save raises and leaves the previous
+    file whole. Refuses a symlink, directory, FIFO or device at ``path``:
+    the replace would otherwise swap it for a regular file."""
+    _ensure_safe_fs_path(path, expect_dir=False)
     try:
         st = path.lstat()
     except FileNotFoundError:
-        if not flags & os.O_CREAT:
-            raise
+        pass
     else:
         if not stat.S_ISREG(st.st_mode):
             raise OSError(f"not a regular file: {path}")
-    guard = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(str(path), flags | guard, 0o644)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(f"not a regular file: {path}")
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
-def _safe_write_text(path: Path, text: str) -> None:
-    _ensure_safe_fs_path(path, expect_dir=False)
-    fd = _open_regular_file(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
-    try:
-        os.write(fd, text.encode())
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    atomic_write_text(path, text)
 
 
 def _safe_read_state_text(path: Path) -> str:
-    """Read the main state file through ``_open_regular_file``, capped at
+    """Read the main state file through ``open_regular_file``, capped at
     ``_MAX_LEGACY_STATE_BYTES``. Defence-in-depth against a symlink swapped in
     between the pre-lock ``_ensure_safe_fs_path`` check and the read: even
     though the state-lock window narrows the race, a TOCTOU swap inside it
@@ -574,7 +554,7 @@ def _safe_read_state_text(path: Path) -> str:
     caller is expected to surface the error rather than fall through to
     ``json.loads`` on bytes from an unrelated file."""
     try:
-        fd = _open_regular_file(path)
+        fd = open_regular_file(path)
     except OSError as exc:
         raise RuntimeError(f"refusing to read state file at {path}: {exc}") from exc
     try:
@@ -598,7 +578,7 @@ def _conduct_path_result(status: str, summary: str, path: Path) -> ConductResult
 
 
 def _validate_state_shape(state: dict) -> dict:
-    if not isinstance(state.get("schema_version", 1), int):
+    if type(state.get("schema_version", 1)) is not int:
         raise UnsafeConductPathError(
             "invalid conduct state: schema_version must be an int"
         )
@@ -614,7 +594,7 @@ def _validate_state_shape(state: dict) -> dict:
         raise UnsafeConductPathError(
             "invalid conduct state: paused_stash_rev must be a string"
         )
-    if not isinstance(state.get("phase_index"), int):
+    if type(state.get("phase_index")) is not int:
         raise UnsafeConductPathError(
             "invalid conduct state: phase_index must be an int"
         )
@@ -648,7 +628,7 @@ def _normalize_loaded_state(state: dict) -> dict:
 def _migrate_loaded_state(state: dict) -> dict:
     incompat_marker = state.get("incompatible_with_pre_vN")
     if incompat_marker is True or (
-        isinstance(incompat_marker, int) and incompat_marker > 0
+        type(incompat_marker) is int and incompat_marker > 0
     ):
         raise UnsafeConductPathError(
             "state file requires a newer conduct loader "
@@ -656,7 +636,7 @@ def _migrate_loaded_state(state: dict) -> dict:
             "upgrade /conduct or remove the state file to start fresh"
         )
     version = state.get("schema_version", 1)
-    if not isinstance(version, int):
+    if type(version) is not int:
         raise UnsafeConductPathError(
             "invalid conduct state: schema_version must be an int"
         )
@@ -695,29 +675,45 @@ def _init_state(opts: ConductOptions, plan_hash: str) -> dict:
     }
 
 
+def _resolve_recorded_plan(recorded: str) -> Path:
+    """Resolve a ``plan_path`` read from a state file, raising ``OSError``,
+    ``RuntimeError`` or ``ValueError`` when it cannot.
+
+    Strict, because from Python 3.13 non-strict resolution returns a path
+    for a symlink loop instead of raising. Only a missing component falls
+    back to non-strict resolution: a path that does not exist names no
+    existing plan."""
+    path = Path(recorded)
+    try:
+        return path.resolve(strict=True)
+    except FileNotFoundError:
+        return path.resolve()
+
+
 def _bootstrap_from_legacy_state(opts: ConductOptions, plan_hash: str) -> dict | None:
     for legacy_path in _legacy_state_paths(opts):
         raw = _safe_read_legacy_state(legacy_path)
         if raw is None:
             continue
         try:
-            legacy = _normalize_loaded_state(
-                _migrate_loaded_state(json.loads(raw.decode("utf-8")))
-            )
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                continue
+            legacy = _normalize_loaded_state(_migrate_loaded_state(parsed))
         except (UnicodeDecodeError, ValueError, RuntimeError, UnsafeConductPathError):
             continue
         plan_path = legacy.get("plan_path")
         if isinstance(plan_path, str):
             try:
-                if Path(plan_path).resolve() != opts.plan_path.resolve():
+                if _resolve_recorded_plan(plan_path) != opts.plan_path.resolve():
                     continue
             except (ValueError, OSError, RuntimeError):
                 continue
         state = _init_state(opts, plan_hash)
         base = legacy.get("base_sha")
-        state["base_sha"] = (
-            base if isinstance(base, str) and base else state["base_sha"]
-        )
+        if isinstance(base, str) and base and base != state["base_sha"]:
+            state["resume_base_sha"] = state["base_sha"]
+            state["base_sha"] = base
         state["last_summary"] = (
             f"Bootstrapped Codex runtime state from legacy shared state {legacy_path.name}; "
             "phase progress intentionally reset for Codex mirror ownership."
@@ -744,10 +740,7 @@ def _load_or_init_state(opts: ConductOptions, plan_hash: str) -> tuple[dict, boo
 
 
 def _state_matches_plan(state: dict, opts: ConductOptions, plan_hash: str) -> bool:
-    plan_path = state.get("plan_path")
-    if not isinstance(plan_path, str):
-        return False
-    if Path(plan_path).resolve() != opts.plan_path.resolve():
+    if not _state_path_matches_plan(state, opts):
         return False
     stored_hash = state.get("plan_content_hash")
     return stored_hash == plan_hash or stored_hash == compute_unmasked_plan_hash(
@@ -759,65 +752,48 @@ def _state_path_matches_plan(state: dict, opts: ConductOptions) -> bool:
     plan_path = state.get("plan_path")
     if not isinstance(plan_path, str):
         return False
-    return Path(plan_path).resolve() == opts.plan_path.resolve()
+    try:
+        return _resolve_recorded_plan(plan_path) == opts.plan_path.resolve()
+    except (ValueError, OSError, RuntimeError):
+        return False
 
 
-def _completed_phase_prefix_error(state: dict, phases: list[Phase]) -> str | None:
+def _phase_window(state: dict, phases: list[Phase]) -> tuple[list[Phase], str | None]:
+    """Return the phases conduct walks, indexed by the completed-phase count,
+    or an error when the recorded ``completed_phases`` no longer fit the plan.
+
+    A phase is done when it is recorded or Progress marks it complete. The
+    recorded entries must match, in order, by label and title, the parsed
+    phases with only Progress-complete phases between them. The window is the
+    matched phases, then every later phase Progress does not mark complete,
+    so its entry at the completed count is the first unfinished phase in
+    plan order."""
     completed = state.get("completed_phases") or []
-    if len(completed) > len(phases):
-        return (
-            f"completed phase count {len(completed)} exceeds parsed phase count "
-            f"{len(phases)}"
-        )
-    if not completed:
-        return None
-
-    first = completed[0]
-    if not isinstance(first, dict):
-        return "completed phase entry 1 is not an object"
-    start = first.get("index")
-    if not isinstance(start, int) or isinstance(start, bool) or start < 0:
-        return "completed phase entry 1 has an invalid document position"
-    if start >= len(phases):
-        return (
-            f"completed phase position {start + 1} exceeds parsed phase count "
-            f"{len(phases)}"
-        )
-
-    # A harness may own a suffix of a shared plan. Phases before its first
-    # recorded completion are valid gaps only when the reviewed Progress
-    # section already marks them complete for another owner/run.
-    for phase in phases[:start]:
-        if not phase.is_complete:
-            return (
-                "incomplete phase precedes the stored completed phase window at "
-                f"position {phase.position + 1}: Phase {phase.label}: {phase.title}"
-            )
-
-    for offset, entry in enumerate(completed):
+    matched: list[Phase] = []
+    position = 0
+    for idx, entry in enumerate(completed):
         if not isinstance(entry, dict):
-            return f"completed phase entry {offset + 1} is not an object"
-        position = start + offset
-        if position >= len(phases):
-            return (
-                f"completed phase position {position + 1} exceeds parsed phase count "
-                f"{len(phases)}"
+            return [], f"completed phase entry {idx + 1} is not an object"
+        recorded = f"Phase {entry.get('label')}: {entry.get('title')}"
+        while position < len(phases):
+            phase = phases[position]
+            position += 1
+            if entry.get("label") == phase.label and entry.get("title") == phase.title:
+                matched.append(phase)
+                break
+            if not phase.is_complete:
+                return [], (
+                    "completed phase prefix no longer matches reviewed plan at "
+                    f"position {position}: state has {recorded}; plan has "
+                    f"Phase {phase.label}: {phase.title}"
+                )
+        else:
+            return [], (
+                f"completed phase entry {idx + 1} ({recorded}) matches no "
+                f"parsed phase after position {position}"
             )
-        expected = phases[position]
-        if entry.get("index") != position:
-            return (
-                "completed phase prefix no longer matches reviewed plan at "
-                f"position {position + 1}: state records document position "
-                f"{entry.get('index')}; plan has position {position}"
-            )
-        if entry.get("label") != expected.label or entry.get("title") != expected.title:
-            return (
-                "completed phase prefix no longer matches reviewed plan at "
-                f"position {position + 1}: state has Phase {entry.get('label')}: "
-                f"{entry.get('title')}; plan has Phase {expected.label}: "
-                f"{expected.title}"
-            )
-    return None
+    rest = [p for p in phases[position:] if not p.is_complete]
+    return [*matched, *rest], None
 
 
 def _phase_prefix_mismatch_result(
@@ -1583,10 +1559,9 @@ def _repo_default_test_cmd(
 def _phase_baseline(state: dict) -> str:
     """Baseline SHA for the rogue-commit comparison.
 
-    Per SKILL.md Step 8: ``resume_base_sha`` if this run started from --resume,
-    otherwise the most recent completed phase with a concrete commit_sha (or
-    base_sha for phase 1). Entries with ``commit_sha: None`` (no-op phases,
-    rogue-commit handbacks) are skipped so they don't poison the baseline.
+    Prefer ``resume_base_sha`` after resume or legacy bootstrap. Otherwise use
+    the most recent concrete phase commit (or ``base_sha`` for phase 1).
+    Skip entries with ``commit_sha: None`` from rogue-commit handbacks.
     """
     if state.get("resume_base_sha"):
         return state["resume_base_sha"]
@@ -2118,11 +2093,7 @@ def _commit_phase(
         "iterations": state["iteration_count"],
     }
     record_completed_phase(state, completed, reviewer_findings)
-    # Clear resume_base_sha after the first successful commit of a resumed
-    # run. SKILL.md Step 8: subsequent phases in the same process use the
-    # previous phase's commit_sha as their baseline. Leaving resume_base_sha
-    # set across phases would make a clean phase 2 trip the rogue-commit check
-    # (HEAD has advanced past the resume baseline by phase 1's own commit).
+    # The next phase uses this phase's commit as its baseline.
     state.pop("resume_base_sha", None)
     _persist_state(opts, state)
     return ConductResult(status="running", state=state, summary="")
@@ -2221,7 +2192,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
                 if not _state_path_matches_plan(state, opts):
                     return _state_mismatch_result(opts, state, plan_hash)
                 if opts.resume:
-                    prefix_error = _completed_phase_prefix_error(state, all_phases)
+                    _, prefix_error = _phase_window(state, all_phases)
                     if prefix_error is not None:
                         return _phase_prefix_mismatch_result(opts, state, prefix_error)
                     if state.get("plan_content_hash") != plan_hash:
@@ -2239,6 +2210,11 @@ def conduct(opts: ConductOptions) -> ConductResult:
             plan_hash = compute_plan_hash(opts.plan_path)
             if not _state_matches_plan(state, opts, plan_hash):
                 return _state_mismatch_result(opts, state, plan_hash)
+            _, prefix_error = _phase_window(
+                state, parse_phases(opts.plan_path.read_text())
+            )
+            if prefix_error is not None:
+                return _phase_prefix_mismatch_result(opts, state, prefix_error)
             return _resume_required_result(opts, state)
         if state_exists and opts.resume:
             restore_result = _restore_paused_stash(opts, state)
@@ -2254,37 +2230,23 @@ def conduct(opts: ConductOptions) -> ConductResult:
         if state_exists:
             if not _state_path_matches_plan(state, opts):
                 return _state_mismatch_result(opts, state, plan_hash)
-            if opts.resume:
-                prefix_error = _completed_phase_prefix_error(state, all_phases)
-                if prefix_error is not None:
-                    return _phase_prefix_mismatch_result(opts, state, prefix_error)
-                if state.get("plan_content_hash") != plan_hash:
-                    state["plan_content_hash"] = plan_hash
-            elif not _state_matches_plan(state, opts, plan_hash):
-                return _state_mismatch_result(opts, state, plan_hash)
-        if not state_exists:
+        else:
             state = _bootstrap_from_legacy_state(opts, plan_hash) or _init_state(
                 opts, plan_hash
             )
-        elif opts.resume:
+
+        phases, prefix_error = _phase_window(state, all_phases)
+        if prefix_error is not None:
+            return _phase_prefix_mismatch_result(opts, state, prefix_error)
+
+        if state_exists and opts.resume:
+            if state.get("plan_content_hash") != plan_hash:
+                state["plan_content_hash"] = plan_hash
             state["resume_base_sha"] = _head_sha(opts.repo_root)
             if state.get("status") not in {"complete", "ci_failed"}:
                 state["status"] = "running"
             _persist_state(opts, state)
 
-        completed_positions = {
-            entry.get("index")
-            for entry in state.get("completed_phases", [])
-            if isinstance(entry, dict)
-        }
-        # The loop indexes this window by the state's completed-phase count.
-        # Retain recorded phases even when Progress also marks them complete so
-        # both values use the same coordinate system on resume.
-        phases = [
-            p
-            for p in all_phases
-            if not p.is_complete or p.position in completed_positions
-        ]
         max_phases_cap = (
             opts.max_phases if opts.max_phases is not None else len(phases) + 1
         )

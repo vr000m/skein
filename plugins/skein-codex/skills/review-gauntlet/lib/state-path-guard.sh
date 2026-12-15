@@ -416,8 +416,8 @@ gauntlet_path_is_untracked() {
 		[[ -n "$root_top" && -z "$root_prefix" ]] || return 2
 		if [[ -z "$top" ]]; then
 			! "${scrub[@]}" -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 2
-			phys="$(cd -- "$dir" 2>/dev/null && pwd -P)" || return 2
-			root_phys="$(cd -- "$root" 2>/dev/null && pwd -P)" || return 2
+			phys="$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd -P)" || return 2
+			root_phys="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd -P)" || return 2
 			case "${phys%/}/" in "${root_phys%/}"/*) return 2 ;; esac
 			return 3
 		fi

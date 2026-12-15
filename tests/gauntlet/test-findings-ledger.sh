@@ -93,6 +93,28 @@ else
 	fail "findings-ledger.sh differs between the Claude and Codex mirrors"
 fi
 
+# --- the schema page states the Guardrail 8 copy handling the matrix in
+# guardrail8_snapshot_space pins, cell for cell -----------------------------
+SCHEMA_DOC="$ROOT_DIR/docs/state-schema.md"
+# shellcheck disable=SC2016  # the backticks are Markdown, not expansions
+for sentence in \
+	'The reader checks `round-N` with `gauntlet_state_path_writable`, expecting a directory, the check `--prepare-round` applies.' \
+	'When `round-N` is absent, or is an untracked directory, it reads the copy if one exists; a copy that is a symlink, is not a regular file, cannot be read or holds a malformed row fails the whole read.' \
+	'A `round-N` path the symlink guard refuses (a symlink at it or at an ancestor inside the checkout, or a `..` component) fails the whole read.' \
+	'Anything other than a directory at `round-N` is ignored silently.' \
+	'A `round-N` that Git tracks, or whose tracked state Git cannot determine, is ignored with a warning on stderr.'; do
+	if grep -qF -- "$sentence" "$SCHEMA_DOC"; then
+		pass "state-schema.md deferred row: ${sentence:0:60}..."
+	else
+		fail "state-schema.md deferred row lacks: $sentence"
+	fi
+done
+if grep -qF 'and otherwise warns and ignores it' "$SCHEMA_DOC"; then
+	fail "state-schema.md still says every unusable Guardrail 8 copy directory is warned about and ignored"
+else
+	pass "state-schema.md no longer says every unusable Guardrail 8 copy directory is warned about and ignored"
+fi
+
 run_suite() {
 	local lib="$2" p="$1: "
 	local cl="$lib/convergence-ledger.sh"
@@ -472,6 +494,7 @@ run_suite() {
 	legacy_omitted_round "$lib" "$p"
 	display_ids "$lib" "$p"
 	tracked_outputs "$lib" "$p"
+	cdpath_invocations "$lib" "$p"
 	display_fallback "$lib" "$p"
 	guardrail8_rerun_space "$lib" "$p"
 	guardrail8_snapshot_space "$lib" "$p"
@@ -653,6 +676,12 @@ EOF
 				if [[ "$ERR" != *"warning: ignoring the Guardrail 8 copy"* ]]; then
 					bad=$((bad + 1))
 					echo "  guardrail8_snapshot_space (snapshot=$snap live=$live): the ignored copy was not reported" >&2
+				fi
+				;;
+			missing-dir | file-not-dir)
+				if [[ "$ERR" == *"Guardrail 8 copy"* ]]; then
+					bad=$((bad + 1))
+					echo "  guardrail8_snapshot_space (snapshot=$snap live=$live): an absent or non-directory round-3 was reported" >&2
 				fi
 				;;
 			esac
@@ -1081,6 +1110,87 @@ display_ids() {
 	done
 	assert_eq "$bad" "0" "${p}a display id extends past the longest prefix its key shares with another key"
 	assert_eq "$(jq -r '[.findings[].id] | unique | length' "${L%.json}.findings.json")" "${#keys[@]}" "${p}display ids stay unique when keys share 8 or more characters"
+}
+
+# cdpath_outcome DIR CDPATH-VALUE CMD... — rc, stdout and stderr of CMD run
+# from DIR with CDPATH set to the value, or unset when it is empty.
+cdpath_outcome() {
+	local dir="$1" cdpath="$2" out err rc
+	shift 2
+	out="$(mktemp "$CHECKOUT_ROOT/cdpath-out.XXXXXX")"
+	err="$(mktemp "$CHECKOUT_ROOT/cdpath-err.XXXXXX")"
+	set +e
+	if [[ -n "$cdpath" ]]; then
+		(CDPATH='' cd -- "$dir" && CDPATH="$cdpath" "$@") >"$out" 2>"$err"
+	else
+		(CDPATH='' cd -- "$dir" && env -u CDPATH "$@") >"$out" 2>"$err"
+	fi
+	rc=$?
+	set -e
+	printf 'rc=%s\nout=%s\nerr=%s\n' "$rc" "$(cat "$out")" "$(cat "$err")"
+	rm -f "$out" "$err"
+}
+
+# cdpath_invocations LIB PREFIX — an inherited CDPATH that names a decoy
+# holding a lib/ and a same-named repo root changes no relative invocation of
+# a lib script or sourced lib, and every `cd` in lib/*.sh is shielded.
+# shellcheck disable=SC2016  # the bash -c programs expand in the child shell
+cdpath_invocations() {
+	local lib="$1" p="$2" decoy T name scratch deltas parent label f unset_line line text bad
+	local -a cmd
+	decoy="$(mktemp -d "$CHECKOUT_ROOT/decoy.XXXXXX")"
+	mkdir -p "$decoy/lib" "$decoy/scripts"
+	for f in state-path-guard.sh gauntlet-common.sh; do
+		printf 'echo DECOY >&2\nexit 97\n' >"$decoy/lib/$f"
+	done
+	T="$(new_empty_checkout)"
+	name="${T##*/}"
+	scratch="$(mktemp -d "$CHECKOUT_ROOT/scratch.XXXXXX")"
+	scratch="${scratch##*/}"
+	mkdir -p "$decoy/$name" "$decoy/$scratch"
+	deltas="$CHECKOUT_ROOT/$scratch.deltas.json"
+	jq -cn '[{file:"lib/a.sh",summary:"s",decision:"d",rationale:"r",cells:"c"}]' >"$deltas"
+	parent="$(CDPATH='' cd -- "$lib/.." && pwd -P)"
+
+	local -a labels=(
+		"findings-ledger.sh --schema"
+		"convergence-ledger.sh --help"
+		"run-gate.sh --help"
+		"write-design-deltas.sh --help"
+		"sourced gauntlet-common.sh"
+		"sourced gate-bounded.sh"
+		"resolve-plan.sh --repo-root <relative>"
+		"write-design-deltas.sh --repo-root <relative> TMPDIR=<relative>"
+	)
+	for label in "${labels[@]}"; do
+		case "$label" in
+		"findings-ledger.sh --schema") cmd=(bash lib/findings-ledger.sh --schema) ;;
+		"convergence-ledger.sh --help") cmd=(bash lib/convergence-ledger.sh --help) ;;
+		"run-gate.sh --help") cmd=(bash lib/run-gate.sh --help) ;;
+		"write-design-deltas.sh --help") cmd=(bash lib/write-design-deltas.sh --help) ;;
+		"sourced gauntlet-common.sh") cmd=(bash -c '. lib/gauntlet-common.sh && printf "%s\n" "$GC_LIB_DIR"') ;;
+		"sourced gate-bounded.sh") cmd=(bash -c '. lib/gate-bounded.sh && declare -F gauntlet_state_path_writable') ;;
+		"resolve-plan.sh --repo-root <relative>") cmd=(bash "$lib/resolve-plan.sh" --repo-root "$name" --base HEAD --branch main) ;;
+		"write-design-deltas.sh --repo-root <relative> TMPDIR=<relative>") cmd=(env TMPDIR="$scratch" bash "$lib/write-design-deltas.sh" --repo-root "$name" --sidecar-only --deltas "$deltas" --run-id r --target-key k) ;;
+		esac
+		local dir="$parent"
+		[[ "$label" != *"<relative>"* ]] || dir="$CHECKOUT_ROOT"
+		assert_eq "$(cdpath_outcome "$dir" "$decoy:." "${cmd[@]}")" "$(cdpath_outcome "$dir" "" "${cmd[@]}")" "${p}CDPATH=<decoy>:. leaves '$label' unchanged"
+	done
+	assert_eq "$(cdpath_outcome "$parent" "$decoy:." bash lib/findings-ledger.sh --schema | head -1)" "rc=0" "${p}--schema still exits 0 under CDPATH"
+	assert_eq "$(cdpath_outcome "$parent" "$decoy:." bash -c '. lib/gauntlet-common.sh && printf "%s\n" "$GC_LIB_DIR"' | sed -n 2p)" "out=$lib" "${p}GC_LIB_DIR is the real lib directory under CDPATH"
+
+	bad=""
+	for f in "$lib"/*.sh; do
+		unset_line="$(grep -n '^unset CDPATH$' "$f" | head -1 | cut -d: -f1 || true)"
+		while IFS=: read -r line text; do
+			[[ "$text" =~ ^[[:space:]]*# ]] && continue
+			[[ "$text" == *"CDPATH='' cd -- "* ]] && continue
+			[[ -n "$unset_line" && "$line" -gt "$unset_line" ]] && continue
+			bad+=" ${f##*/}:$line"
+		done < <(grep -nE '(^|[(;&|[:space:]])cd[[:space:]]' "$f" || true)
+	done
+	assert_eq "$bad" "" "${p}every cd in lib/*.sh follows unset CDPATH or carries CDPATH=''"
 }
 
 # tracked_outputs LIB PREFIX — a Git-tracked <stem>.findings.json is never

@@ -3,6 +3,8 @@
 # shellcheck disable=SC2016  # jq programs use jq variables, not shell variables.
 
 set -euo pipefail
+# An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
+unset CDPATH
 
 usage() {
 	echo "usage: resolve-plan.sh --repo-root <dir> --base <ref> --branch <name> [--head <ref>] [--plan <path>]" >&2

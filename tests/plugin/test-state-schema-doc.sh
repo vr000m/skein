@@ -206,6 +206,7 @@ unwritten = set(open(unwritten_list).read().split())
 top_fields = {f for f in fields if "[]." not in f}
 keys, statuses, returned, entry_keys = set(), set(), set(), set()
 entry_literals = 0
+unresolved = []
 
 
 # Names a writer binds a whole state dict to (load, Codex normalisation and
@@ -241,6 +242,56 @@ def add_entry_dict(node):
     entry_keys.update(k.value for k in node.keys if literal(k))
 
 
+def sink(node):
+    if is_state(node):
+        return "state"
+    if isinstance(node, ast.Name) and node.id in ENTRY_NAMES:
+        return "entry"
+    return None
+
+
+def add_key(where, key, value):
+    if where == "entry":
+        entry_keys.add(key)
+        return
+    keys.add(key)
+    if key == "status" and literal(value):
+        statuses.add(value.value)
+
+
+# Keys a merge into a state or entry dict writes: a dict literal and its
+# ** unpackings, dict(...) keywords and arguments, and | operands. Merging a
+# state or entry name adds no key. Anything else cannot be read statically,
+# so a strict merge (update, setdefault, |=) of it is reported.
+def absorb(where, node, strict):
+    if isinstance(node, ast.Dict):
+        if where == "entry":
+            add_entry_dict(node)
+        else:
+            add_dict(node)
+        for k, v in zip(node.keys, node.values):
+            if k is None:
+                absorb(where, v, strict)
+        return
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+        for arg in node.args:
+            absorb(where, arg, strict)
+        for kw in node.keywords:
+            if kw.arg is None:
+                absorb(where, kw.value, strict)
+            else:
+                add_key(where, kw.arg, kw.value)
+        return
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        absorb(where, node.left, strict)
+        absorb(where, node.right, strict)
+        return
+    if isinstance(node, ast.Name) and (node.id in STATE_NAMES or node.id in ENTRY_NAMES):
+        return
+    if strict:
+        unresolved.append(f"line {node.lineno}: {ast.unparse(node)}")
+
+
 tree = ast.parse(open(src).read())
 for fn in ast.walk(tree):
     if isinstance(fn, ast.FunctionDef) and fn.name in INIT_FUNCS:
@@ -264,25 +315,28 @@ for node in ast.walk(tree):
                 and literal(t.slice)
             ):
                 entry_keys.add(t.slice.value)
-            if (
-                isinstance(t, ast.Name)
-                and t.id in ENTRY_NAMES
-                and isinstance(node.value, ast.Dict)
-                and ENTRY_MARKER not in map(literal, node.value.keys)
-            ):
-                add_entry_dict(node.value)
-            if is_state(t) and isinstance(node.value, ast.Dict):
-                add_dict(node.value)
+            where = sink(t)
+            if where and node.value is not None:
+                augmented = isinstance(node, ast.AugAssign)
+                if augmented and not isinstance(node.op, ast.BitOr):
+                    continue
+                absorb(where, node.value, strict=augmented)
     if isinstance(node, ast.Call):
         func = node.func
-        if (
-            isinstance(func, ast.Attribute)
-            and is_state(func.value)
-            and func.attr == "setdefault"
-            and node.args
-            and literal(node.args[0])
-        ):
-            keys.add(node.args[0].value)
+        where = sink(func.value) if isinstance(func, ast.Attribute) else None
+        if where and func.attr == "setdefault":
+            if node.args and literal(node.args[0]):
+                add_key(where, node.args[0].value, node.args[1] if len(node.args) > 1 else None)
+            else:
+                unresolved.append(f"line {node.lineno}: {ast.unparse(node)}")
+        if where and func.attr == "update":
+            for arg in node.args:
+                absorb(where, arg, strict=True)
+            for kw in node.keywords:
+                if kw.arg is None:
+                    absorb(where, kw.value, strict=True)
+                else:
+                    add_key(where, kw.arg, kw.value)
         if isinstance(func, ast.Name) and func.id == "ConductResult":
             for kw in node.keywords:
                 if kw.arg == "status" and literal(kw.value):
@@ -303,6 +357,7 @@ bad = sorted(
     + [f"undocumented entry field {k}" for k in entry_keys - documented_entry]
     + [f"documented entry field never written {k}" for k in documented_entry - entry_keys]
     + [f"exported entry field not on the page {k}" for k in exported_entry - documented_entry]
+    + [f"merge the scan cannot read {u}" for u in unresolved]
 )
 if not keys or not statuses or not returned or not entry_literals:
     bad.append("scan found no writes; the AST patterns no longer match the writer")
@@ -396,16 +451,63 @@ else
 	pass "self-check: an extra list entry is reported as a mismatch"
 fi
 
-for drift in 'state["bogus_field"] = 1' 'state["status"] = "bogus_status"' 'ConductResult(status="bogus_result")' 'normalized.setdefault("bogus_field", 1)' 'completed["bogus_entry_field"] = 1' 'completed = {"index": 0, "bogus_entry_field": 1}' 'entry = {"commit_sha": None, "bogus_entry_field": 1}'; do
-	{
-		cat "$ROOT_DIR/plugins/skein/skills/conduct/conductor.py"
-		printf '\n\ndef _drift(state, normalized, completed):\n    %s\n' "$drift"
-	} >"$WORK/drift_conductor.py"
-	if scan_writer "$WORK/drift_conductor.py" "$WORK/claude" 2>/dev/null; then
-		fail "self-check: writer drift ($drift) must be reported"
-	else
-		pass "self-check: writer drift ($drift) is reported"
-	fi
+# Every way a writer can add a key: subscript, literal, setdefault, update
+# with a literal, keywords, ** or dict(...), |=, and rebinding to a merge;
+# plus merges the scan cannot read, which must be reported rather than skipped.
+drifts=(
+	'state["bogus_field"] = 1'
+	'state["status"] = "bogus_status"'
+	'ConductResult(status="bogus_result")'
+	'normalized.setdefault("bogus_field", 1)'
+	'state.update({"bogus_field": 1})'
+	'state.update(bogus_field=1)'
+	'state.update(**{"bogus_field": 1})'
+	'state.update(dict(bogus_field=1))'
+	'state.update({"status": "bogus_status"})'
+	'state.update(status="bogus_status")'
+	'state |= {"bogus_field": 1}'
+	'state = {**state, "bogus_field": 1}'
+	'state = dict(state, bogus_field=1)'
+	'state = state | {"bogus_field": 1}'
+	'state.update(other)'
+	'state.update(**other)'
+	'state |= other'
+	'state.setdefault(other, 1)'
+	'completed["bogus_entry_field"] = 1'
+	'completed = {"index": 0, "bogus_entry_field": 1}'
+	'entry = {"commit_sha": None, "bogus_entry_field": 1}'
+	'completed.update({"bogus_entry_field": 1})'
+	'completed.update(bogus_entry_field=1)'
+	'completed.setdefault("bogus_entry_field", 1)'
+	'completed |= {"bogus_entry_field": 1}'
+)
+for rt in claude codex; do
+	case "$rt" in
+	claude) src="$ROOT_DIR/plugins/skein/skills/conduct/conductor.py" ;;
+	codex) src="$ROOT_DIR/plugins/skein-codex/skills/conduct/conductor.py" ;;
+	esac
+	for drift in "${drifts[@]}"; do
+		{
+			cat "$src"
+			printf '\n\ndef _drift(state, normalized, completed, other):\n    %s\n' "$drift"
+		} >"$WORK/drift_conductor.py"
+		if scan_writer "$WORK/drift_conductor.py" "$WORK/$rt" 2>/dev/null; then
+			fail "self-check: $rt writer drift ($drift) must be reported"
+		else
+			pass "self-check: $rt writer drift ($drift) is reported"
+		fi
+	done
+	for clean in 'state.update({"status": "running"})' 'state.update(status="running", blocker=None)' 'state = dict(state)' 'state |= {**{"blocker": None}}'; do
+		{
+			cat "$src"
+			printf '\n\ndef _clean(state):\n    %s\n' "$clean"
+		} >"$WORK/clean_conductor.py"
+		if scan_writer "$WORK/clean_conductor.py" "$WORK/$rt"; then
+			pass "self-check: $rt merge of exported fields ($clean) passes"
+		else
+			fail "self-check: $rt merge of exported fields ($clean) must pass"
+		fi
+	done
 done
 
 # A key added to the Codex initializer's returned dict must be reported.

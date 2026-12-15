@@ -797,3 +797,68 @@ def test_validated_claim_joins_exactly_one_gate_row(pair, location):
     assert [(r["status"], r["round_found"], r["round_claimed"]) for r in records] == [
         ("claimed", 1, 1)
     ]
+
+
+def _strict_loads(text):
+    def refuse(token):
+        raise ValueError(f"non-strict token {token}")
+
+    def finite(token):
+        number = float(token)
+        if number in (float("inf"), float("-inf")):
+            raise ValueError(f"non-finite number {token}")
+        return number
+
+    return json.loads(text, parse_constant=refuse, parse_float=finite)
+
+
+NON_FINITE_VALUES = {
+    "inf": "1e309",
+    "neg-inf": "-1e309",
+    "nan-token": "NaN",
+    "infinity-token": "Infinity",
+    "neg-infinity-token": "-Infinity",
+    "list-inf": "[1, 1e309]",
+    "object-nan": '{"a": [NaN]}',
+}
+FINITE_VALUES = {
+    "int": "7",
+    "float": "1.5",
+    "huge-int": "1" + "0" * 100,
+    "null": "null",
+    "bool": "true",
+    "string": '"x"',
+    "lone-high": r'"a\ud800b"',
+    "lone-low": r'"a\udc00b"',
+    "pair": r'"a😀b"',
+    "object-surrogate-key": r'{"\ud800": "\udc00"}',
+}
+
+
+@pytest.mark.parametrize("source", ["gate", "claimed"])
+@pytest.mark.parametrize("field", ["file", "line", "category", "summary"])
+@pytest.mark.parametrize("kind", [*NON_FINITE_VALUES, *FINITE_VALUES])
+def test_write_findings_writes_strict_json_or_refuses(tmp_path, source, field, kind):
+    raw = {**NON_FINITE_VALUES, **FINITE_VALUES}[kind]
+    finding = row(**{field: "__VALUE__"})
+    if source == "gate":
+        value = ledger_of(outcome(gate([finding])))
+    else:
+        value = ledger_of(outcome(gate([]), claimed=[finding]))
+    path = tmp_path / "gauntlet.json"
+    path.write_text(json.dumps(value).replace('"__VALUE__"', raw))
+    out = tmp_path / "gauntlet.findings.json"
+    if field == "line" and kind in NON_FINITE_VALUES:
+        with pytest.raises(ValueError, match="strict JSON"):
+            pi_findings.write_findings(path)
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["gauntlet.json"]
+        return
+    pi_findings.write_findings(path)
+    text = out.read_text()
+    assert text.isascii()
+    data = _strict_loads(text)
+    assert not re.search("[\ud800-\udfff]", json.dumps(data, ensure_ascii=False))
+    probe = subprocess.run(
+        ["jq", "-e", "."], input=text.encode(), capture_output=True, check=False
+    )
+    assert probe.returncode == 0, probe.stderr

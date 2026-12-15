@@ -164,13 +164,35 @@ def write_findings(ledger_path: Path) -> Path:
     if validated is None:
         raise ValueError("Pi gauntlet ledger not found or invalid")
     out = ledger_path.with_name(ledger_path.stem + ".findings.json")
-    _write(out, derive_findings(validated))
+    report = _without_surrogates(derive_findings(validated))
+    try:
+        json.dumps(report, allow_nan=False)
+    except ValueError:
+        raise ValueError("Pi findings hold a number strict JSON cannot carry") from None
+    _write(out, report, allow_nan=False)
     return out
 
 
 _CNTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _MARKDOWN_SPECIAL = re.compile(r"[|`*_\[\]\\]")
 _SURROGATES = re.compile("[\ud800-\udfff]")
+
+
+def _without_surrogates(value: object) -> object:
+    """Replace lone surrogates with U+FFFD, as jq does for a lone low one.
+
+    jq rejects a file holding a lone high surrogate escape. A row with one in
+    a keyed field is already skipped, so only ``line`` can still carry one.
+    """
+    if isinstance(value, str):
+        return _SURROGATES.sub("\ufffd", value)
+    if isinstance(value, list):
+        return [_without_surrogates(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            _without_surrogates(k): _without_surrogates(v) for k, v in value.items()
+        }
+    return value
 
 
 def _cell(value: object) -> str:

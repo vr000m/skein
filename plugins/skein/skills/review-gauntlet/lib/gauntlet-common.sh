@@ -62,7 +62,7 @@ gc_sha1() {
 # GC_LIB_DIR — this file's own directory, used only as the last-resort
 # derivation base when CLAUDE_PLUGIN_ROOT is unset (e.g. direct script
 # invocation during development/testing outside the installed plugin tree).
-GC_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GC_LIB_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly GC_LIB_DIR
 
 gc_bundled_scripts_dir() {
@@ -74,7 +74,7 @@ gc_bundled_scripts_dir() {
 		# the bundled shared pipeline lives in the sibling scripts/ dir. If it is
 		# not present yet (pre-bundle dev tree), the command substitution yields
 		# an empty string and the -d guard below aborts.
-		dir="$(cd "$GC_LIB_DIR/../scripts" && pwd)"
+		dir="$(CDPATH='' cd -- "$GC_LIB_DIR/../scripts" && pwd)"
 	fi
 	if [[ ! -d "$dir" ]]; then
 		echo "gauntlet: bundled scripts dir not found at $dir — never falling back to a hand copy or ../../deep-review/scripts" >&2
