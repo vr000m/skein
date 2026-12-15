@@ -14,6 +14,20 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 ### Changed
 - The review-gauntlet ledger carries `schema_version: 2` on every new ledger; a ledger without the field reads as 1 and is never rewritten by a read. A version above 2 warns once per call and reads known fields.
 - Conduct state is `schema_version` 3 in both runtimes, stamped on every save, with `last_updated` and (Claude only, when `CLAUDE_CODE_SESSION_ID` is set) `session_id`. Old state files load unchanged. Both conductors export `PERSISTED_STATUSES`, `RESULT_ONLY_STATUSES` and `STATE_FIELDS`, and the conduct SKILL.md status union lists every status the code emits.
+- `conduct` (Claude and Codex): state saves are atomic. A save writes a temporary file in the same directory, fsyncs it and renames it over the state file, so a failed or short write leaves the old file intact. State and legacy files are read and written as strict JSON through one safe-open helper in `fileutil.py` that refuses symlinks, FIFOs and devices.
+- `conduct` (Claude and Codex): `--resume` checks the recorded phases as an ordered match against the plan. Only phases ticked in `## Progress` may sit before or between recorded entries, and the next phase is the first that is neither recorded nor ticked. A mismatch also blocks a run without `--resume`.
+- `conduct`: legacy state is migrated only when it is not proven foreign (Claude); a recorded `plan_path` that resolves through a symlink loop blocks instead of discarding progress. Codex bootstrap still resets phase progress and takes only the legacy `base_sha`, now as the baseline only when it matches `HEAD`.
+- `review-gauntlet`: `--prepare-round` snapshots and restores `open-guardrail8.jsonl` per round; `findings-ledger.sh` reads that snapshot only through `gauntlet_state_path_writable`. The lib scripts ignore an inherited `CDPATH`.
+- `skein-pi`: the derived `<stem>.findings.json` is strict JSON. A lone surrogate becomes U+FFFD and a NaN or infinite number refuses the write.
+- `conduct` (Claude and Codex): state files are saved with mode 0600, replacing a wider mode such as 0644, because every save goes through a same-directory temporary file. `STATE_FIELDS` lists only keys the writer emits (Claude drops the never-written `_internal`; Codex keeps its read-only names out of the export).
+- `review-gauntlet`: an unusable `fixer-report.json` makes `findings-ledger.sh` print a stderr warning naming the round and keep deriving. It used to fail the whole derivation, which hid every finding's status.
+
+### Fixed
+- `conduct` (Claude and Codex): the completion table caps each reviewer finding's category and severity at 40 characters, so reviewer text cannot flood the final handback.
+- `conduct` (Claude and Codex): a phase committed after a pre-commit hook retry keeps its reviewer findings.
+- `conduct` (Claude and Codex): a state save no longer relabels a file with a newer `schema_version` as 3, so the newer-version warning keeps firing.
+- `review-gauntlet`: `findings-ledger.sh --table` no longer prints the "Key tracking was unavailable" footnote for a fresh ledger or a run with no findings.
+- The shared `scripts/` and their bundled copies ignore an inherited `CDPATH`; `tests/plugin/test-scripts-cdpath.sh` covers them.
 
 ## [0.16.1] - 2026-12-10
 
