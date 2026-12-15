@@ -25,7 +25,7 @@ just lens-tests                  # disk-first lens results: persist-lens-result 
 just release-script-tests         # Release library, schema, template and read-only release preflight checks
 just reconciliation-tests        # Reconciliation parity + fixture + renderer + determinism suite + review-plan state persistence + report-template lint
 just lint-scripts                # shellcheck + shfmt on scripts/ and review-gauntlet's lib/
-just plugin-tests                # Plugin-level guards + skill-script guard suites: the `git add -A` hook guard + manifest checks (incl. AGENTS.md recipe registration and the skein both-manifests-equal-version check, `test-release-manifests.sh`) + temp-path lint + fan-out slug/base-branch guards + the state-schema page's field and status lists against the code (`test-state-schema-doc.sh`)
+just plugin-tests                # Plugin-level guards + skill-script guard suites: the `git add -A` hook guard + manifest checks (incl. AGENTS.md recipe registration and the skein both-manifests-equal-version check, `test-release-manifests.sh`) + temp-path lint + fan-out slug/base-branch guards + the state-schema page's field and status lists against the code (`test-state-schema-doc.sh`) + an inherited CDPATH changing no canonical script or sourced lib (`test-scripts-cdpath.sh`)
 just noqa-probe                  # Diagnostic (not a suite member): does ~/.claude/hooks/format-on-edit.sh strip `# noqa`? Hook is sync-computer-owned
 just lint-python                 # ruff format --check + ruff check (rule set = ruff defaults at the `SKEIN_CI_RUFF` pin in `ci-tools.env`; docs/ excluded, see ruff.toml)
 just lint                        # lint-python + lint-scripts

@@ -144,13 +144,34 @@ validate_ledger() {
 	fi
 }
 
+# The derivation takes nothing from fixer-report.json: claims come from the
+# ledger and the round's key files. So an unusable report only earns a
+# warning. The file is opened only once it is a regular non-symlink, so a
+# FIFO or a link is never read.
+warn_unusable_report() {
+	local path="$1" round="$2" usable=1
+	if ! gauntlet_assert_no_symlink "$path" findings-ledger 2>/dev/null; then
+		usable=0
+	elif [[ -e "$path" ]]; then
+		if [[ ! -f "$path" || ! -r "$path" ]] ||
+			! jq -es 'length == 1 and (.[0] | type == "object")' "$path" >/dev/null 2>&1; then
+			usable=0
+		fi
+	else
+		return 0
+	fi
+	if [[ "$usable" -eq 0 ]]; then
+		printf 'findings-ledger: warning: ignoring unusable fixer-report.json in round %s\n' "$round" >&2
+	fi
+}
+
 collect_round_files() {
 	local round dir reconciled rows quarantine oids
 	for ((round = 1; round <= round_count; round++)); do
 		dir="$run_dir/round-$round"
 		guard_directory "$dir"
 		reconciled="$(read_optional_object "$dir/reconciled.json")" || return 1
-		read_optional_object "$dir/fixer-report.json" >/dev/null || return 1
+		warn_unusable_report "$dir/fixer-report.json" "$round"
 		guard_regular "$dir/claimed-keys.txt"
 		if [[ -e "$dir/claimed-keys.txt" && ! -r "$dir/claimed-keys.txt" ]]; then
 			fail "file unreadable at $dir/claimed-keys.txt"
@@ -319,7 +340,7 @@ render_table() {
 			break
 		fi
 	done
-	jq -er --argjson legacy_quarantine "$legacy_quarantine" '
+	jq -er --argjson legacy_quarantine "$legacy_quarantine" --argjson rounds "$round_count" '
 		def cell:
 			gsub("[[:cntrl:]]"; " ")
 			| gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
@@ -330,7 +351,8 @@ render_table() {
 			"| ID | Status | File | Summary |",
 			"| --- | --- | --- | --- |",
 			(.findings[] | "| \(.id | cell) | \(.status | cell) | \((.file // "—") | cell) | \((.summary // "—") | short | cell) |"),
-			(if .tracking then empty else "", "Key tracking was unavailable. Only open and deferred statuses are shown." end),
+			(if .tracking or $rounds == 0 or (.findings | length) == 0 then empty
+			 else "", "Key tracking was unavailable. Only open and deferred statuses are shown." end),
 			(if $legacy_quarantine > 0 then "", "The last round recorded \($legacy_quarantine) quarantined findings. Rounds without a per-finding quarantine file can list some of them as open." else empty end)
 		] | join("\n") end
 	' <<<"$report"

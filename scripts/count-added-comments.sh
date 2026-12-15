@@ -30,6 +30,8 @@
 # a non-zero count, then "total <N>". A revision that does not name a commit
 # exits 2 with no count. Paths are repo-root relative wherever it runs from.
 set -euo pipefail
+# An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
+unset CDPATH
 
 verbose=0
 if [[ "${1:-}" == "--verbose" ]]; then

@@ -219,6 +219,7 @@ plugin-tests:
     bash tests/plugin/test-lint-plan-index.sh
     bash tests/plugin/test-lint-plan-checklist.sh
     bash tests/plugin/test-state-schema-doc.sh
+    bash tests/plugin/test-scripts-cdpath.sh
 
 # Diagnostic, NOT a suite member. noqa-probe.sh asserts that
 # ~/.claude/hooks/format-on-edit.sh does not strip `# noqa` comments -- but

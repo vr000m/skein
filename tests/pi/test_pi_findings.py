@@ -656,13 +656,24 @@ def test_render_table_escapes_untrusted_cells():
 def shell_table(report):
     source = FINDINGS_LEDGER_SH.read_text()
     match = re.search(
-        r"jq -er --argjson legacy_quarantine \"\$legacy_quarantine\" '(.*?)' <<<",
+        r"jq -er --argjson legacy_quarantine \"\$legacy_quarantine\" "
+        r"--argjson rounds \"\$round_count\" '(.*?)' <<<",
         source,
         re.DOTALL,
     )
     assert match, "findings-ledger.sh render_table program moved"
     result = subprocess.run(
-        ["jq", "-er", "--argjson", "legacy_quarantine", "0", match[1]],
+        [
+            "jq",
+            "-er",
+            "--argjson",
+            "legacy_quarantine",
+            "0",
+            "--argjson",
+            "rounds",
+            "1",
+            match[1],
+        ],
         input=json.dumps(report).encode(),
         capture_output=True,
         check=True,

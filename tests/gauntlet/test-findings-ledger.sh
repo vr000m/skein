@@ -287,9 +287,6 @@ run_suite() {
 	printf '{not json' >"$R/round-2/reconciled.json"
 	expect_error "${p}malformed reconciled.json" "$lib" "$L"
 	echo '{}' >"$R/round-2/reconciled.json"
-	printf '{not json\n' >"$R/round-3/fixer-report.json"
-	expect_error "${p}malformed fixer-report.json" "$lib" "$L"
-	echo '{"claimed":[]}' >"$R/round-3/fixer-report.json"
 	printf '{"key":"k","file":"f"}\n{broken\n' >"$R/round-3/quarantine.jsonl"
 	expect_error "${p}malformed quarantine.jsonl" "$lib" "$L"
 	printf '{"file":"f","summary":"no key"}\n' >"$R/round-3/quarantine.jsonl"
@@ -495,6 +492,8 @@ run_suite() {
 	display_ids "$lib" "$p"
 	tracked_outputs "$lib" "$p"
 	cdpath_invocations "$lib" "$p"
+	fixer_report_space "$lib" "$p"
+	table_footnote_space "$lib" "$p"
 	display_fallback "$lib" "$p"
 	guardrail8_rerun_space "$lib" "$p"
 	guardrail8_snapshot_space "$lib" "$p"
@@ -1191,6 +1190,122 @@ cdpath_invocations() {
 		done < <(grep -nE '(^|[(;&|[:space:]])cd[[:space:]]' "$f" || true)
 	done
 	assert_eq "$bad" "" "${p}every cd in lib/*.sh follows unset CDPATH or carries CDPATH=''"
+}
+
+# set_report PATH STATE — puts fixer-report.json into STATE. A fifo state
+# leaves a background writer that would feed the reader `{}`, so a read never
+# hangs and shows up as a finished writer.
+set_report() {
+	local path="$1" state="$2"
+	rm -rf -- "$path"
+	case "$state" in
+	valid) printf '{"claimed":[]}\n' >"$path" ;;
+	missing) ;;
+	empty) : >"$path" ;;
+	malformed) printf '{not json\n' >"$path" ;;
+	array) printf '[{"claimed":[]}]\n' >"$path" ;;
+	scalar) printf '7\n' >"$path" ;;
+	two-objects) printf '{}\n{}\n' >"$path" ;;
+	symlink) ln -s "$CHECKOUT_ROOT/outside-report.json" "$path" ;;
+	dangling) ln -s "$CHECKOUT_ROOT/no-such-report.json" "$path" ;;
+	directory) mkdir "$path" ;;
+	unreadable) printf '{"claimed":[]}\n' >"$path" && chmod 000 "$path" ;;
+	fifo)
+		mkfifo "$path"
+		(printf '{}\n' >"$path") &
+		FIFO_WRITER=$!
+		;;
+	esac
+}
+
+# fixer_report_space LIB PREFIX — the derivation never depends on
+# fixer-report.json: every state of it, in every round position, derives the
+# golden file with exit 0 and empty stdout. A usable or missing report is
+# silent; any other state warns once on stderr, naming its round.
+fixer_report_space() {
+	local lib="$1" p="$2" T L F R round state want bad=0 cells=0 read_fifo=0 states
+	states="valid missing empty malformed array scalar two-objects symlink dangling directory fifo"
+	[[ "$(id -u)" -eq 0 ]] || states+=" unreadable"
+	printf '{"claimed":[]}\n' >"$CHECKOUT_ROOT/outside-report.json"
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	F="$T/.gauntlet/ledger.findings.json"
+	R="$T/.gauntlet/ledger"
+	for round in 1 2 3; do
+		for state in $states; do
+			cells=$((cells + 1))
+			FIFO_WRITER=""
+			set_report "$R/round-$round/fixer-report.json" "$state"
+			rm -f "$F"
+			run_findings "$lib" --ledger "$L"
+			if [[ -n "$FIFO_WRITER" ]]; then
+				if kill -0 "$FIFO_WRITER" 2>/dev/null; then
+					kill "$FIFO_WRITER" 2>/dev/null || true
+				else
+					read_fifo=$((read_fifo + 1))
+				fi
+				wait "$FIFO_WRITER" 2>/dev/null || true
+			fi
+			case "$state" in
+			valid | missing) want="" ;;
+			*) want="findings-ledger: warning: ignoring unusable fixer-report.json in round $round" ;;
+			esac
+			if [[ "$RC" -ne 0 || -n "$OUT" || "$ERR" != "$want" ]] ||
+				[[ "$(jq -S . "$F" 2>/dev/null)" != "$(jq -S . "$FIXTURES/main/expected.findings.json")" ]]; then
+				bad=$((bad + 1))
+				echo "  fixer-report cell round=$round state=$state: rc=$RC out='$OUT' err='$ERR'"
+			fi
+			[[ "$state" != unreadable ]] || chmod 600 "$R/round-$round/fixer-report.json"
+			set_report "$R/round-$round/fixer-report.json" valid
+		done
+	done
+	assert_eq "$bad" "0" "${p}every fixer-report.json state in every round derives the golden file ($cells cells), warning only when unusable"
+	assert_eq "$read_fifo" "0" "${p}a fixer-report.json FIFO is never opened"
+
+	for round in 1 2 3; do set_report "$R/round-$round/fixer-report.json" malformed; done
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$RC" "0" "${p}unusable reports in every round still derive"
+	assert_eq "$ERR" "$(printf 'findings-ledger: warning: ignoring unusable fixer-report.json in round %s\n' 1 2 3)" "${p}each unusable report warns once, naming its round"
+	assert_eq "$(jq -S . "$F")" "$(jq -S . "$FIXTURES/main/expected.findings.json")" "${p}unusable reports in every round change no finding"
+}
+
+# table_footnote_space LIB PREFIX — --table adds the key-tracking footnote
+# only when it qualifies a row: never for a fresh ledger or a run with no
+# findings, always for untracked findings, never for a tracked run.
+table_footnote_space() {
+	local lib="$1" p="$2" T L note header
+	note="Key tracking was unavailable. Only open and deferred statuses are shown."
+	header="$(printf '%s\n' '| ID | Status | File | Summary |' '| --- | --- | --- | --- |')"
+
+	T="$(new_empty_checkout)"
+	L="$T/.gauntlet/fresh.json"
+	"$lib/convergence-ledger.sh" --init --ledger "$L" --target "branch:fresh" >/dev/null
+	run_findings "$lib" --ledger "$L"
+	run_findings "$lib" --table --ledger "$L"
+	assert_eq "$RC:$OUT" "0:$header" "${p}--table on a freshly initialised ledger prints the bare table, no footnote"
+
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	jq 'del(.fixed_keys, .pending_claims) | .rounds |= map(del(.present_keys, .claimed_keys) | .quarantine_size = 0)' "$L" >"$L.tmp" && mv "$L.tmp" "$L"
+	rm -rf "$T/.gauntlet/ledger"
+	mkdir "$T/.gauntlet/ledger"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$RC:$(jq -c '[.tracking, (.findings | length)]' "${L%.json}.findings.json")" "0:[false,0]" "${p}an untracked ledger with rounds and no round files derives no findings"
+	run_findings "$lib" --table --ledger "$L"
+	assert_eq "$RC:$OUT" "0:$header" "${p}--table on rounds without findings prints no footnote"
+
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	jq 'del(.fixed_keys, .pending_claims) | .rounds |= map(del(.present_keys, .claimed_keys))' "$L" >"$L.tmp" && mv "$L.tmp" "$L"
+	run_findings "$lib" --ledger "$L"
+	run_findings "$lib" --table --ledger "$L"
+	assert_eq "$(grep -cxF "$note" <<<"$OUT")" "1" "${p}--table on untracked findings prints the footnote once"
+
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	run_findings "$lib" --ledger "$L"
+	run_findings "$lib" --table --ledger "$L"
+	assert_eq "$(grep -cxF "$note" <<<"$OUT" || true)" "0" "${p}--table on a tracked run prints no footnote"
 }
 
 # tracked_outputs LIB PREFIX — a Git-tracked <stem>.findings.json is never

@@ -30,6 +30,8 @@
 # Needs bash, git, jq (and gh for the lookup) only. bash 3.2 compatible.
 
 set -u
+# An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
+unset CDPATH
 
 _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null

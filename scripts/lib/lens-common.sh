@@ -112,7 +112,7 @@
 # (the gate-bounded.sh:190 idiom) rather than from $PWD or the caller's
 # location, so a bundled copy under plugins/*/skills/*/scripts/lib/ finds its
 # sibling and not the canonical one.
-_LENS_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_LENS_COMMON_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/persist-common.sh
 . "$_LENS_COMMON_DIR/persist-common.sh"
 unset _LENS_COMMON_DIR
@@ -214,7 +214,7 @@ persist_path_physical_match() {
 	shift
 	local d="$p" tail="" c r
 	while [[ "$d" != "/" && "$d" != "." ]]; do
-		if c="$(cd "$d" 2>/dev/null && pwd -P)"; then
+		if c="$(CDPATH='' cd -- "$d" 2>/dev/null && pwd -P)"; then
 			for r in "$@"; do
 				[[ -n "$r" ]] || continue
 				case "$c$tail" in
@@ -329,7 +329,7 @@ persist_path_is_inside_root() {
 	*/../* | */..) return 0 ;;
 	esac
 
-	root_canon="$(cd "$root" 2>/dev/null && pwd -P)" || root_canon="$root"
+	root_canon="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd -P)" || root_canon="$root"
 	for p in "$path_abs" "$path_physical"; do
 		for r in "$root" "$root_abs" "$root_canon"; do
 			case "$p" in
