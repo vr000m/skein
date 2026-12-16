@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from pi_finding_key import finding_key
-from pi_ledger import PiLedger, _guard, _write
+from pi_ledger import PiLedger, _read_regular, _write
 
 FINDINGS_SCHEMA_VERSION = 1
 FINDING_FIELDS = (
@@ -149,9 +149,8 @@ def derive_findings(ledger: dict) -> dict:
 
 def write_findings(ledger_path: Path) -> Path:
     ledger_path = Path(ledger_path)
-    _guard(ledger_path)
     try:
-        value = json.loads(ledger_path.read_text())
+        value = json.loads(_read_regular(ledger_path))
     except (FileNotFoundError, json.JSONDecodeError):
         raise ValueError("Pi gauntlet ledger not found or invalid") from None
     target = value.get("target") if isinstance(value, dict) else None
@@ -227,5 +226,5 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: pi_findings.py <ledger.json>")
     written = write_findings(Path(sys.argv[1]))
-    table = render_table(json.loads(written.read_text()))
+    table = render_table(json.loads(_read_regular(written)))
     sys.stdout.buffer.write(table.encode("utf-8") + b"\n")

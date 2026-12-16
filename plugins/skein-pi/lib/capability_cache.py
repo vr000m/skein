@@ -8,6 +8,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from pi_ledger import read_regular_text
+
 SCHEMA_VERSION = 1
 STABLE_STATUS = "unavailable"
 
@@ -21,7 +23,7 @@ def fingerprint(parts: dict[str, str]) -> str:
 def load(path: Path, key: str, current_fingerprint: str) -> dict[str, str] | None:
     _assert_no_symlink_path(path)
     try:
-        value = json.loads(path.read_text())
+        value = json.loads(read_regular_text(path))
     except (FileNotFoundError, OSError, ValueError):
         return None
     if (
@@ -60,7 +62,7 @@ def record(path: Path, key: str, current_fingerprint: str, reason: str) -> None:
     except OSError:
         pass
     try:
-        value = json.loads(path.read_text())
+        value = json.loads(read_regular_text(path))
     except (FileNotFoundError, OSError, ValueError):
         value = {"schema_version": SCHEMA_VERSION, "entries": {}}
     if (
@@ -103,7 +105,7 @@ def clear_entry(path: Path, key: str) -> None:
     """Remove one gate entry, preserving other gates' decisions."""
     _assert_no_symlink_path(path)
     try:
-        value = json.loads(path.read_text())
+        value = json.loads(read_regular_text(path))
     except FileNotFoundError:
         return
     except ValueError:

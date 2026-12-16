@@ -1,6 +1,7 @@
 """Phase 4 tests: Pi per-finding table derived from the Pi gauntlet ledger."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -886,26 +887,65 @@ def _proposal(claimed, patches):
     }
 
 
-def _claim(file):
-    return row(file=file, root_cause="c", regression_test="t")
+def _patch(file, claims):
+    return {"file": file, "old_text": "a", "new_text": "b", "claims": claims}
 
 
-def _patch(file):
-    return {"file": file, "old_text": "a", "new_text": "b"}
-
-
-# (claim files, patch files, verified files) -> claim files persisted.
+# Claims are (file, line); patches are (file, claim indices); verified lists
+# patch indices -> the (file, line) of each claim persisted. The space: a
+# claim named by no, one or two patches x each naming patch verified or not x
+# another claim's patch in the same file verified or not.
 LANDED_CELLS = {
-    "no-patches": (["a.py"], [], ["a.py"], []),
-    "patch-applied": (["a.py"], ["a.py"], ["a.py"], ["a.py"]),
-    "patch-declined": (["a.py"], ["a.py"], [], []),
-    "other-file-verified": (["a.py", "b.py"], ["a.py"], ["a.py", "b.py"], ["a.py"]),
-    "one-of-two-verified": (["a.py", "b.py"], ["a.py", "b.py"], ["b.py"], ["b.py"]),
-    "both-verified": (
-        ["a.py", "b.py"],
-        ["a.py", "b.py"],
-        ["a.py", "b.py"],
-        ["a.py", "b.py"],
+    "no-patches": ([("a.py", 1)], [], [], []),
+    "patch-applied": ([("a.py", 1)], [("a.py", [0])], [0], [("a.py", 1)]),
+    "patch-declined": ([("a.py", 1)], [("a.py", [0])], [], []),
+    "other-file-verified": (
+        [("a.py", 1), ("b.py", 1)],
+        [("a.py", [0])],
+        [0],
+        [("a.py", 1)],
+    ),
+    "one-of-two-files-verified": (
+        [("a.py", 1), ("b.py", 1)],
+        [("a.py", [0]), ("b.py", [1])],
+        [1],
+        [("b.py", 1)],
+    ),
+    "same-file-only-first-patched": (
+        [("a.py", 1), ("a.py", 9)],
+        [("a.py", [0])],
+        [0],
+        [("a.py", 1)],
+    ),
+    "same-file-one-declined-one-verified": (
+        [("a.py", 1), ("a.py", 9)],
+        [("a.py", [0]), ("a.py", [1])],
+        [1],
+        [("a.py", 9)],
+    ),
+    "same-file-both-verified": (
+        [("a.py", 1), ("a.py", 9)],
+        [("a.py", [0]), ("a.py", [1])],
+        [0, 1],
+        [("a.py", 1), ("a.py", 9)],
+    ),
+    "one-patch-fixes-both": (
+        [("a.py", 1), ("a.py", 9)],
+        [("a.py", [0, 1])],
+        [0],
+        [("a.py", 1), ("a.py", 9)],
+    ),
+    "claim-needs-two-patches-one-declined": (
+        [("a.py", 1)],
+        [("a.py", [0]), ("a.py", [0])],
+        [0],
+        [],
+    ),
+    "claim-needs-two-patches-both-verified": (
+        [("a.py", 1)],
+        [("a.py", [0]), ("a.py", [0])],
+        [0, 1],
+        [("a.py", 1)],
     ),
     "no-claims": ([], [], [], []),
 }
@@ -919,25 +959,152 @@ LANDED_CELLS = {
 def test_only_landed_claims_reach_the_ledger(
     tmp_path, claims, patches, verified, landed
 ):
-    """A claim reaches the derived table as claimed only when a patch for its
-    file was applied and verified; any other claim leaves the finding open."""
+    """A claim reaches the derived table as claimed only when every patch that
+    names it was applied and verified; any other claim leaves the finding
+    open, whatever happened to other claims' patches in the same file."""
     import review_gauntlet
 
-    proposal = _proposal([_claim(f) for f in claims], [_patch(f) for f in patches])
-    persisted = review_gauntlet.landed_claims(proposal, verified)
-    assert [claim["file"] for claim in persisted] == landed
-    findings = [row(file=f) for f in claims] or [row(file="z.py")]
+    findings = [row(file=f, line=n, summary=f"bug {n}") for f, n in claims]
+    proposal = _proposal(
+        [dict(f, root_cause="c", regression_test="t") for f in findings],
+        [_patch(f, links) for f, links in patches],
+    )
+    envelope = {
+        "status": "completed",
+        "result": {
+            "status": "ok",
+            "findings": [],
+            "artifact": {"format": "markdown", "content": json.dumps(proposal)},
+        },
+    }
+    accepted = review_gauntlet.validate_fixer_result(envelope, findings)
+    persisted = review_gauntlet.landed_claims(accepted, verified)
+    assert [(c["file"], c["line"]) for c in persisted] == landed
     ledger = pi_ledger.PiLedger(tmp_path / "pi.json", "branch:x")
-    ledger.append(outcome(gate(findings), claimed=persisted))
+    ledger.append(outcome(gate(findings or [row(file="z.py")]), claimed=persisted))
     records = pi_findings.derive_findings(ledger.read())["findings"]
-    assert sorted(r["file"] for r in records if r["status"] == "claimed") == landed
+    assert sorted(
+        (r["file"], r["line"]) for r in records if r["status"] == "claimed"
+    ) == sorted(landed)
+
+
+# A patch's claims list must name claims in its own file, by valid, distinct
+# integer index.
+BAD_PATCH_CLAIMS = {
+    "missing": None,
+    "empty": [],
+    "not-a-list": 0,
+    "bool-index": [True],
+    "string-index": ["0"],
+    "out-of-range": [2],
+    "negative": [-1],
+    "duplicate": [0, 0],
+    "other-file-claim": [1],
+}
+
+
+@pytest.mark.parametrize("links", BAD_PATCH_CLAIMS.values(), ids=list(BAD_PATCH_CLAIMS))
+def test_fixer_patch_must_name_its_own_claims(links):
+    import review_gauntlet
+
+    findings = [row(file="a.py"), row(file="b.py")]
+    patch = {"file": "a.py", "old_text": "a", "new_text": "b"}
+    if links is not None:
+        patch["claims"] = links
+    proposal = _proposal(
+        [dict(f, root_cause="c", regression_test="t") for f in findings], [patch]
+    )
+    envelope = {
+        "status": "completed",
+        "result": {
+            "status": "ok",
+            "findings": [],
+            "artifact": {"format": "markdown", "content": json.dumps(proposal)},
+        },
+    }
+    with pytest.raises(ValueError, match="fixer_patch_invalid"):
+        review_gauntlet.validate_fixer_result(envelope, findings)
 
 
 def test_ledger_step_persists_only_landed_claims():
     skill = (REPO / "plugins/skein-pi/skills/review-gauntlet/SKILL.md").read_text()
     text = " ".join(skill.split())
     assert (
-        "also pass `landed_claims(proposal, verified_files)` as the outcome's optional `claimed` key"
+        "also pass `landed_claims(proposal, verified_patches)` as the outcome's optional `claimed` key"
         in text
     )
     assert "`validate_fixer_result`'s `claimed` list as the outcome's" not in text
+
+
+# Every Pi state reader x a FIFO at its path -> what the call must do. Without
+# a non-blocking, regular-file-only open each of them waits for a writer.
+_FIFO_READERS = {
+    "ledger-read": (
+        (
+            "import pi_ledger\n"
+            "try:\n"
+            "    pi_ledger.PiLedger(path, 't').read()\n"
+            "except ValueError as exc:\n"
+            "    print('refused', exc)\n"
+        ),
+        "refused",
+    ),
+    "write-findings": (
+        (
+            "import pi_findings\n"
+            "try:\n"
+            "    pi_findings.write_findings(path)\n"
+            "except ValueError as exc:\n"
+            "    print('refused', exc)\n"
+        ),
+        "refused",
+    ),
+    "cache-load": (
+        (
+            "import capability_cache\n"
+            "print('loaded', capability_cache.load(path, 'g', 'f'))\n"
+        ),
+        "loaded None",
+    ),
+    "cache-record": (
+        (
+            "import capability_cache\n"
+            "capability_cache.record(path, 'g', 'f', 'gate_not_installed')\n"
+            "print('recorded', path.is_file())\n"
+        ),
+        "recorded True",
+    ),
+    "cache-clear-entry": (
+        (
+            "import capability_cache\n"
+            "capability_cache.clear_entry(path, 'g')\n"
+            "print('cleared')\n"
+        ),
+        "cleared",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"), _FIFO_READERS.values(), ids=list(_FIFO_READERS)
+)
+def test_state_readers_never_block_on_a_fifo(tmp_path, body, expected):
+    path = tmp_path / "gauntlet.json"
+    os.mkfifo(path)
+    script = (
+        "import sys\nfrom pathlib import Path\n"
+        f"sys.path.insert(0, {str(REPO / 'plugins/skein-pi/lib')!r})\n"
+        f"path = Path({str(path)!r})\n" + body
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("a Pi state reader blocked on a FIFO")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(expected), result.stdout
