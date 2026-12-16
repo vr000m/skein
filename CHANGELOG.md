@@ -28,6 +28,12 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `conduct` (Claude and Codex): a state save no longer relabels a file with a newer `schema_version` as 3, so the newer-version warning keeps firing.
 - `review-gauntlet`: `findings-ledger.sh --table` no longer prints the "Key tracking was unavailable" footnote for a fresh ledger or a run with no findings.
 - The shared `scripts/` and their bundled copies ignore an inherited `CDPATH`; `tests/plugin/test-scripts-cdpath.sh` covers them.
+- `conduct` (Claude and Codex): a reviewer finding or a ci-parity report holding a lone surrogate is no longer stored, so jq can always read the state file. A ci-parity report with NaN or an infinite number is a `schema_error` instead of making every later save fail.
+- `conduct` (Claude and Codex): after a resume accepts a plan edit that moved a recorded phase, the next phase is appended instead of replacing the recorded one.
+- `conduct` (Claude and Codex): the completion table turns control characters such as ESC and BEL into spaces.
+- `conduct` (Claude and Codex): an atomic save works for any state file name the filesystem accepts; the temporary file no longer adds 13 bytes to a long plan stem.
+- `review-gauntlet`: `findings-ledger.sh` refuses a `present-findings.jsonl` row with a non-string `file`, `category` or `summary`, so it never publishes a findings file `--table` cannot render. The terminal findings step re-derives `ledger_path` in its own Bash call.
+- `skein-pi`: `review-gauntlet` persists only the claims whose patches it applied and verified (`landed_claims`), so a declined or failed patch no longer prints `claimed`. `pi_ledger.py` exports its round statuses, gate statuses and decisions, and the schema page's Pi ledger lists are drift-checked.
 
 ## [0.16.1] - 2026-12-10
 

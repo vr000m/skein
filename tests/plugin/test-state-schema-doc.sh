@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # docs/state-schema.md fenced `list <id>` blocks must equal the code-side
 # sources: the gauntlet ledger, findings-ledger.sh --schema, both conductor.py
-# exports and the Pi findings constants.
+# exports, the Pi ledger and the Pi findings constants.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -406,6 +406,52 @@ assert_list "pi-findings-top-fields" "$PAGE" pi-findings-top-fields "$WORK/pi-to
 assert_list "pi-findings-record-fields" "$PAGE" pi-findings-record-fields "$WORK/pi-rec.txt" ordered
 assert_list "pi-findings-statuses" "$PAGE" pi-findings-statuses "$WORK/pi-status.txt" ordered
 assert_files_equal "Pi record keys equal gauntlet finding_fields" "$WORK/pi-rec.txt" "$WORK/f-rec.txt"
+# The page tells readers the two findings.json writers apart by this key pair.
+if [[ "$(comm -3 <(sorted <"$WORK/f-top.txt") <(sorted <"$WORK/pi-top.txt") | tr -d '\t' | sorted | tr '\n' ' ')" == "skipped_rounds skipped_rows " ]]; then
+	pass "gauntlet and Pi findings.json top-level keys differ only in skipped_rounds and skipped_rows"
+else
+	fail "gauntlet and Pi findings.json top-level keys must differ only in skipped_rounds and skipped_rows"
+fi
+
+# Pi ledger: root fields from a new ledger; statuses and decisions from the
+# constants the reader validates with, each accepted and a near miss refused.
+(
+	cd "$ROOT_DIR/plugins/skein-pi/lib"
+	python3 -I -c "
+import sys, tempfile
+from pathlib import Path
+sys.path.insert(0, '.')
+import pi_ledger as p
+base = sys.argv[1]
+with tempfile.TemporaryDirectory() as d:
+    ledger = p.PiLedger(Path(d).resolve() / 'l.json', 't')
+    open(base + '/pil-root.txt', 'w').write('\n'.join(ledger.init()) + '\n')
+for name, path in (('ROUND_STATUSES', 'round'), ('GATE_STATUSES', 'gate'), ('DECISIONS', 'decision')):
+    open(base + '/pil-' + path + '.txt', 'w').write('\n'.join(getattr(p, name)) + '\n')
+def accepts(outcome):
+    try:
+        p.PiLedger._validate_round(outcome)
+        return True
+    except ValueError:
+        return False
+gate = {'gate': 'g', 'status': 'skipped', 'findings': []}
+passed = {'gate': 'g', 'status': 'passed', 'findings': []}
+bad = [s for s in p.ROUND_STATUSES if not accepts({'status': s, 'gates': [passed if s == 'success' else gate]})]
+bad += [s for s in p.GATE_STATUSES if not accepts({'status': 'continue', 'gates': [{'gate': 'g', 'status': s, 'findings': [{}] if s == 'findings' else []}]})]
+bad += ['round:' + s for s in ('cap', 'no-rounds', 'Success') if accepts({'status': s, 'gates': [gate]})]
+bad += ['gate:' + s for s in ('failed', 'Passed') if accepts({'status': 'continue', 'gates': [{'gate': 'g', 'status': s, 'findings': []}]})]
+open(base + '/pil-bad.txt', 'w').write('\n'.join(bad))
+" "$WORK"
+)
+assert_list "pi-ledger-root-fields equal a new Pi ledger" "$PAGE" pi-ledger-root-fields "$WORK/pil-root.txt" ordered
+assert_list "pi-ledger-round-statuses" "$PAGE" pi-ledger-round-statuses "$WORK/pil-round.txt" ordered
+assert_list "pi-ledger-gate-statuses" "$PAGE" pi-ledger-gate-statuses "$WORK/pil-gate.txt" ordered
+assert_list "pi-ledger-decisions" "$PAGE" pi-ledger-decisions "$WORK/pil-decision.txt" ordered
+if [[ ! -s "$WORK/pil-bad.txt" ]]; then
+	pass "the Pi reader accepts every listed round and gate status and refuses near misses"
+else
+	fail "the Pi reader disagrees with its status constants: $(tr '\n' ' ' <"$WORK/pil-bad.txt")"
+fi
 
 # derive_findings output on a tiny two-round ledger must match the page lists.
 (
