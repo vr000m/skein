@@ -794,6 +794,16 @@ def _phase_window(state: dict, phases: list[Phase]) -> tuple[list[Phase], str | 
     return [*matched, *rest], None
 
 
+def _rebind_completed_positions(state: dict, window: list[Phase]) -> None:
+    """Set each recorded entry's ``index`` to the document position of the
+    phase ``_phase_window`` matched it to. An accepted plan edit before a
+    recorded phase moves it, and ``record_completed_phase`` replaces the
+    entry at the same ``index`` and ``label``, so a stale ``index`` would let
+    the next phase overwrite a finished one."""
+    for entry, phase in zip(state.get("completed_phases") or [], window):
+        entry["index"] = phase.position
+
+
 def _phase_prefix_mismatch_result(
     opts: ConductOptions, state: dict, detail: str
 ) -> ConductResult:
@@ -875,6 +885,18 @@ def _strict_json(value: object, indent: int | None = None) -> str:
         raise ValueError(f"not encodable as strict JSON: {exc}") from exc
 
 
+def _storable_json(value: object) -> str:
+    """``value`` as strict JSON that every JSON reader accepts: also no lone
+    surrogate, whose ``\\ud800`` escape jq rejects. For values conduct takes
+    from a worker report and stores whole. Raises ``ValueError``."""
+    text = _strict_json(value)
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"not encodable as UTF-8 JSON: {exc.reason}") from exc
+    return text
+
+
 def _encoded_state(state: dict) -> str:
     try:
         return _strict_json(state, indent=2)
@@ -885,11 +907,12 @@ def _encoded_state(state: dict) -> str:
 def _state_text_within_read_cap(state: dict) -> str:
     """Serialise ``state`` as strict JSON so the loader's size cap accepts it.
 
-    Reviewer findings are advisory. A phase's findings that strict JSON
-    cannot carry (only possible in a file loaded from disk, since the
-    validator refuses them) are dropped (absent: no data recorded), and when
-    the file would exceed ``_MAX_LEGACY_STATE_BYTES`` they are dropped from
-    every phase, rather than writing a file no resume can read. Raises
+    Reviewer findings are advisory. A phase's findings that
+    ``_storable_json`` refuses (only possible in a file loaded from disk,
+    since the validator refuses them) are dropped (absent: no data
+    recorded), and when the file would exceed ``_MAX_LEGACY_STATE_BYTES``
+    they are dropped from every phase, rather than writing a file no resume
+    can read. Raises
     ``RuntimeError`` without writing if the state still cannot be encoded or
     is still too large.
     """
@@ -899,7 +922,7 @@ def _state_text_within_read_cap(state: dict) -> str:
     )
     for phase in phases:
         try:
-            _strict_json(phase.get("reviewer_findings"))
+            _storable_json(phase.get("reviewer_findings"))
         except ValueError:
             del phase["reviewer_findings"]
     text = _encoded_state(state)
@@ -929,12 +952,15 @@ def render_reviewer_findings_table(state: dict) -> str:
     an untrusted diff, so each renders at most
     ``_MAX_FINDING_LABEL_CHARS`` characters: longer text is cut and ends in
     an ellipsis. The cut is made before escaping, so it never splits an
-    entity."""
+    entity. Each C0 or C1 control character (ESC, BEL and the like) becomes a
+    space, as in the gauntlet and Pi tables, so no cell carries a terminal
+    escape sequence."""
 
     def cell(value: object, limit: int | None = None) -> str:
         if not isinstance(value, str):
             return "-"
-        text = " ".join(re.sub("[\ud800-\udfff]", "�", value).split())
+        text = re.sub("[\ud800-\udfff]", "�", value)
+        text = " ".join(re.sub("[\x00-\x1f\x7f-\x9f]", " ", text).split())
         if limit is not None and len(text) > limit:
             text = text[: limit - 1] + "…"
         return (
@@ -1063,6 +1089,19 @@ def _move_result_to_consumed(result_path: Path) -> None:
         os.replace(str(result_path), str(consumed))
     except OSError:
         pass
+
+
+def _parse_ci_parity_report(text: str) -> dict:
+    """``parse_report`` for a ci-parity report. Conduct stores the report
+    whole in ``ci_parity_result``, so one ``_storable_json`` refuses (NaN, an
+    infinite number such as ``1e309`` or a lone surrogate, in any key) is
+    malformed here rather than failing every later save."""
+    report = parse_report(text, "ci-parity")
+    try:
+        _storable_json(report)
+    except ValueError as exc:
+        raise SchemaError(f"ci-parity report {exc}") from exc
+    return report
 
 
 def _consume_ci_parity_result(
@@ -1194,7 +1233,7 @@ def _dispatch_ci_parity_if_eligible(
         )
         text = opts.ci_parity_spawn(spawn_req)
         try:
-            report = parse_report(text, "ci-parity")
+            report = _parse_ci_parity_report(text)
         except SchemaError as exc:
             state["status"] = "schema_error"
             state["blocker"] = f"ci-parity worker schema error: {exc}"
@@ -1298,7 +1337,7 @@ def _preflight_ci_parity_resume(
         )
     if raw is not None:
         try:
-            report = parse_report(raw, "ci-parity")
+            report = _parse_ci_parity_report(raw)
         except (OSError, SchemaError) as exc:
             state["ci_parity_missing_resume_count"] = 0
             state["status"] = "schema_error"
@@ -1334,7 +1373,7 @@ def _preflight_ci_parity_resume(
     for consumed_path in _ci_parity_consumed_pattern(opts.repo_root, plan_id):
         try:
             raw, _mtime = read_result_file(consumed_path)
-            report = parse_report(raw, "ci-parity")
+            report = _parse_ci_parity_report(raw)
         except (OSError, UnicodeDecodeError, SchemaError):
             continue
         if _ci_parity_request_validation_error(request, report) is None:
@@ -1907,8 +1946,8 @@ def validate_reviewer_findings(findings: object) -> list | None:
     ``category``, ``severity`` and ``finding`` and a ``suggestion`` that is a
     string, null or absent, the list nests at most
     ``_MAX_REVIEWER_FINDINGS_DEPTH`` levels and encodes as strict JSON (no
-    NaN or Infinity, the state writer's encoding) within
-    ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review).
+    NaN or Infinity, the state writer's encoding, and no lone surrogate)
+    within ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review).
     Never raises."""
     if not isinstance(findings, list):
         return None
@@ -1923,7 +1962,7 @@ def validate_reviewer_findings(findings: object) -> list | None:
         if not isinstance(row.get("suggestion"), (str, type(None))):
             return None
     try:
-        encoded = _strict_json(findings)
+        encoded = _storable_json(findings)
     except ValueError:
         return None
     if len(encoded.encode()) > _MAX_REVIEWER_FINDINGS_BYTES:
@@ -2260,6 +2299,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
         phases, prefix_error = _phase_window(state, all_phases)
         if prefix_error is not None:
             return _phase_prefix_mismatch_result(opts, state, prefix_error)
+        _rebind_completed_positions(state, phases)
 
         if state_exists and opts.resume:
             if state.get("plan_content_hash") != plan_hash:

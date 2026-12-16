@@ -177,6 +177,11 @@ collect_round_files() {
 			fail "file unreadable at $dir/claimed-keys.txt"
 		fi
 		rows="$(read_optional_rows "$dir/present-findings.jsonl")" || return 1
+		# finding-key.sh keys no row with a non-string file, category or
+		# summary, and --table renders file and summary as text.
+		if [[ "$rows" != null ]] && ! jq -e 'all(.[]; all(.file, .category, .summary; . == null or type == "string"))' <<<"$rows" >/dev/null; then
+			fail "non-string file, category or summary in $dir/present-findings.jsonl"
+		fi
 		quarantine="$(read_optional_rows "$dir/quarantine.jsonl")" || return 1
 		oids="$(read_optional_object "$dir/oids.json")" || return 1
 		if [[ "$reconciled" == null || "$rows" == null ]]; then

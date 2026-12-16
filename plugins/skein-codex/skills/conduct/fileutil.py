@@ -79,9 +79,11 @@ def atomic_write_text(path: Path, text: str) -> None:
     neither collides with nor overwrites a pre-placed file, ``fsync``s it and
     ``os.replace``s it onto ``path``. A short or failed write, fsync or
     replace raises and unlinks the tmp file; ``path`` is never truncated.
+    The tmp name has a fixed short prefix, not ``path``'s name, so any name
+    that fits the filesystem's component limit can be saved.
     """
     fd, tmp_name = tempfile.mkstemp(
-        prefix=path.name + ".",
+        prefix=".conduct-write-",
         suffix=".tmp",
         dir=str(path.parent),
     )
