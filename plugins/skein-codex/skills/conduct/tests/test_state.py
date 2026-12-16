@@ -29,7 +29,7 @@ from conduct.lock import (
     main as lock_main,
 )
 from conduct.marker import write_marker
-from conduct.parser import Phase
+from conduct.parser import Phase, parse_phases
 from conduct.schema import parse_report
 
 
@@ -341,6 +341,29 @@ def test_next_phase_never_replaces_a_recorded_one(edit, second):
     window, error = conductor._phase_window(state, after)
     assert error is None
     assert len(window) == len(entries)
+
+
+def test_progress_tick_does_not_skip_a_same_label_phase():
+    """A recorded, ticked ``Phase 1: First`` leaves an unticked ``Phase 1:
+    Second`` as the next phase to run."""
+    plan = (
+        "## Implementation Checklist\n\n"
+        "### Phase 1: First\n\n**Test command:** `pytest`\n\n"
+        "### Phase 1: Second\n\n**Test command:** `pytest`\n\n"
+        "<!-- reviewed: 2026-05-01 @ 0123456789abcdef0123456789abcdef01234567 -->\n\n"
+        "## Progress\n\n- [x] Phase 1: First\n- [ ] Phase 1: Second\n"
+    )
+    phases = parse_phases(plan)
+    state: dict = {}
+    conductor.record_completed_phase(
+        state,
+        {"index": 0, "label": "1", "title": "First", "commit_sha": _SHA},
+        None,
+    )
+    window, error = conductor._phase_window(state, phases)
+    assert error is None
+    nxt = window[len(state["completed_phases"])]
+    assert (nxt.label, nxt.title) == ("1", "Second")
 
 
 def _reviewer_report(**overrides) -> str:

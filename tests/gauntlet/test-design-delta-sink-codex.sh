@@ -1264,10 +1264,23 @@ fi
 
 hardlink_mutant="$WORKDIR/hardlink-mutant.sh"
 sed 's/\[\[ "$links" == 1 \]\]/true/' "$SINK_FN" >"$hardlink_mutant"
+# The shared writable predicate also refuses a second hard link, so removing only the
+# sink's own check must stay safe; both layers have to go before the cell fails.
 if run_private_temp_hardlink_probe "$hardlink_mutant" .design-delta-items.; then
-	fail "mutation removing the single-link invariant survived the items-temp hardlink cell"
+	pass "shared writable predicate still refuses the items-temp hardlink without the sink check"
 else
-	pass "items-temp hardlink cell catches removal of the single-link invariant"
+	fail "removing only the sink single-link check let the items-temp hardlink through"
+fi
+nolink_lib="$WORKDIR/nolink-lib"
+mkdir -p "$nolink_lib"
+cp -R "$LIB"/. "$nolink_lib"/
+sed 's/\[\[ -z "$links" \]\] || return 2/true/' "$LIB/state-path-guard.sh" >"$nolink_lib/state-path-guard.sh"
+both_mutant="$WORKDIR/both-link-mutant.sh"
+sed "s#\"\$SKILL_DIR\"/lib/state-path-guard.sh#$nolink_lib/state-path-guard.sh#" "$hardlink_mutant" >"$both_mutant"
+if run_private_temp_hardlink_probe "$both_mutant" .design-delta-items.; then
+	fail "mutation removing both single-link checks survived the items-temp hardlink cell"
+else
+	pass "items-temp hardlink cell catches removal of both single-link checks"
 fi
 
 # A fixer report is an input read, so a symlink at that path must be refused

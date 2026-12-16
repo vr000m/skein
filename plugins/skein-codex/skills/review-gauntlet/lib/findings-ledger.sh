@@ -83,7 +83,7 @@ guard_writable() {
 	case "$rc" in
 	0) ;;
 	1) exit 1 ;;
-	2) fail "expected a regular file at $1" ;;
+	2) fail "expected a regular file with one hard link at $1" ;;
 	*) fail "refusing to write tracked or indeterminate path $1" ;;
 	esac
 }
@@ -122,8 +122,16 @@ read_optional_rows() {
 	' "$path" || fail "invalid keyed JSONL at $path"
 }
 
+# A ledger the convergence reader refuses would publish a findings file for
+# state the loop cannot resume, so its verdict comes first.
 validate_ledger() {
-	local effective_version
+	local effective_version reader_err reader_rc=0
+	reader_err="$("$SCRIPT_DIR/convergence-ledger.sh" --last-decision --ledger "$ledger_path" 2>&1 >/dev/null)" ||
+		reader_rc=$?
+	case "$reader_rc" in
+	0 | 5) ;;
+	*) fail "the convergence reader refuses the ledger at $ledger_path: ${reader_err##*$'\n'}" ;;
+	esac
 	effective_version="$(jq -er --argjson max "$LEDGER_SCHEMA_VERSION" '
 		def keys_ok:
 			type == "array" and all(.[]; type == "string" and length > 0);

@@ -1091,16 +1091,30 @@ def _move_result_to_consumed(result_path: Path) -> None:
         pass
 
 
+# The report is stored whole in state, so it gets its own share of the
+# _MAX_LEGACY_STATE_BYTES read cap; the same share as a phase's reviewer
+# findings.
+_MAX_CI_PARITY_REPORT_BYTES = 64 * 1024
+
+
 def _parse_ci_parity_report(text: str) -> dict:
     """``parse_report`` for a ci-parity report. Conduct stores the report
-    whole in ``ci_parity_result``, so one ``_storable_json`` refuses (NaN, an
-    infinite number such as ``1e309`` or a lone surrogate, in any key) is
-    malformed here rather than failing every later save."""
+    whole in ``ci_parity_result``, so a report a save could not write is
+    malformed here rather than failing every later save: one
+    ``_storable_json`` refuses (NaN, an infinite number such as ``1e309`` or
+    a lone surrogate, in any key), or one whose indented encoding under
+    ``ci_parity_result`` exceeds ``_MAX_CI_PARITY_REPORT_BYTES``."""
     report = parse_report(text, "ci-parity")
     try:
         _storable_json(report)
+        stored = _strict_json({"ci_parity_result": report}, indent=2)
     except ValueError as exc:
         raise SchemaError(f"ci-parity report {exc}") from exc
+    if len(stored.encode()) > _MAX_CI_PARITY_REPORT_BYTES:
+        raise SchemaError(
+            "ci-parity report exceeds "
+            f"{_MAX_CI_PARITY_REPORT_BYTES} bytes as indented state JSON"
+        )
     return report
 
 

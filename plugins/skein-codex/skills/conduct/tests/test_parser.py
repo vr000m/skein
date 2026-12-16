@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import textwrap
 
+import pytest
+
 from conduct.parser import (
     PHASE_HEADING_RE,
     TEST_COMMAND_RE,
@@ -410,3 +412,56 @@ def test_files_overlap_globs_are_conservative():
     assert files_overlap(["src/?.py"], ["docs/x.md"]) is True
     # Same glob on both sides → still overlap (was the silent-bug case).
     assert files_overlap(["src/*.py"], ["src/*.py"]) is True
+
+
+def _two_phase_plan(second_label: str, progress_lines: list[str]) -> str:
+    return (
+        "## Implementation Checklist\n\n"
+        "### Phase 1: First\n\n**Test command:** `pytest`\n\n"
+        f"### Phase {second_label}: Second (Claude)\n\n**Test command:** `pytest`\n\n"
+        "<!-- reviewed: 2026-05-01 @ 0123456789abcdef0123456789abcdef01234567 -->\n\n"
+        "## Progress\n\n" + "".join(f"{line}\n" for line in progress_lines)
+    )
+
+
+# second heading label x Progress entries -> (first done, second done). A
+# shared label is matched by title as well (a Progress parenthetical is
+# dropped, as the heading's is); a unique label keeps label-only matching, so
+# a Progress title that drifted from its heading still ticks its phase.
+_PROGRESS_IDENTITY_CELLS = {
+    "shared-first-ticked": ("1", ["- [x] Phase 1: First"], (True, False)),
+    "shared-second-ticked": ("1", ["- [x] Phase 1: Second"], (False, True)),
+    "shared-second-ticked-parenthetical": (
+        "1",
+        ["- [x] Phase 1: Second (Claude)"],
+        (False, True),
+    ),
+    "shared-both-ticked": (
+        "1",
+        ["- [x] Phase 1: First", "- [x] Phase 1: Second"],
+        (True, True),
+    ),
+    "shared-first-ticked-second-listed-open": (
+        "1",
+        ["- [x] Phase 1: First", "- [ ] Phase 1: Second"],
+        (True, False),
+    ),
+    "shared-title-drift": ("1", ["- [x] Phase 1: Firstly"], (False, False)),
+    "shared-none-ticked": ("1", ["- [ ] Phase 1: First"], (False, False)),
+    "unique-title-drift": ("2", ["- [x] Phase 1: Firstly"], (True, False)),
+    "unique-second-ticked": ("2", ["- [x] Phase 2: Other"], (False, True)),
+    "unique-none-listed": ("2", [], (False, False)),
+}
+
+
+@pytest.mark.parametrize(
+    ("second_label", "progress_lines", "expected"),
+    _PROGRESS_IDENTITY_CELLS.values(),
+    ids=list(_PROGRESS_IDENTITY_CELLS),
+)
+def test_progress_tick_completes_only_its_own_phase(
+    second_label, progress_lines, expected
+):
+    phases = parse_phases(_two_phase_plan(second_label, progress_lines))
+    assert [p.title for p in phases] == ["First", "Second"]
+    assert (phases[0].is_complete, phases[1].is_complete) == expected

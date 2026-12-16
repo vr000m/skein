@@ -167,6 +167,10 @@ echo '== review-gauntlet: per-finding table, round files and resume rebuild =='
 has "$GAUNTLET" 'Immediately after `--prepare-round` succeeds, capture `start_oid`' 'oids.json start_oid is written right after --prepare-round'
 has "$GAUNTLET" '$run_dir/round-$round_n/oids.json' 'the start_oid write targets round-N/oids.json'
 has "$GAUNTLET" 'add `end_oid` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
+# Quick mode prepares a round it never appends, and findings-ledger.sh reads
+# oids.json only for appended rounds, so a quick oids.json has no reader.
+has "$GAUNTLET" 'Quick mode writes no `oids.json`' 'quick mode writes no oids.json for its never-appended round'
+lacks_re "$GAUNTLET" 'In quick mode do this immediately after|or before returning from `quick`' 'no quick-mode oids.json start or end write remains'
 has "$GAUNTLET" 'oids.tmp.tool-out.json' 'oids.json is written through a same-directory temp and rename'
 has "$GAUNTLET" 'gauntlet_state_path_writable "<path>" round-oids' 'oids.json and its temp pass the one safe-to-write predicate, trackedness included'
 has "$GAUNTLET" 'gauntlet_state_path_writable "$gate_out_dir/fixer-report.json" fixer-report' 'fixer-report.json passes the one safe-to-write predicate'

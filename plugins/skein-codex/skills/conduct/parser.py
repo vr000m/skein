@@ -29,6 +29,10 @@ PROGRESS_ITEM_RE = re.compile(
     r"^\s*-\s+\[(?P<mark>[ xX])\]\s+Phase\s+(?P<label>\S+?)\s*[:—–]\s*(?P<title>.+?)\s*$"
 )
 
+# A heading's title drops a trailing parenthetical (PHASE_HEADING_RE), so a
+# Progress title does too before the two are compared.
+_PROGRESS_TITLE_SUFFIX_RE = re.compile(r"\s*\([^)]*\)\s*$")
+
 IMPLEMENTATION_CHECKLIST_HEADING = "## Implementation Checklist"
 PROGRESS_HEADING = "## Progress"
 
@@ -59,6 +63,39 @@ def _split_checklist(plan_text: str) -> list[str]:
     return lines[start + 1 :]
 
 
+def _progress_entries(plan_text: str) -> list[tuple[str, str, bool]] | None:
+    """``(label, title, is_done)`` per ``## Progress`` entry in document order,
+    or ``None`` when the section is absent. See ``parse_progress``."""
+    lines = plan_text.splitlines()
+    # Scan only below the (real) marker line so a stray ``## Progress`` placed
+    # above the marker — where edits would bust the hash — does not bind.
+    marker_idx = last_marker_index(lines)
+    scan_start = marker_idx + 1 if marker_idx is not None else 0
+    try:
+        start = next(
+            i
+            for i, line in enumerate(lines[scan_start:], start=scan_start)
+            if line.strip() == PROGRESS_HEADING
+        )
+    except StopIteration:
+        return None
+    entries: list[tuple[str, str, bool]] = []
+    for line in lines[start + 1 :]:
+        if line.startswith("## "):
+            break
+        match = PROGRESS_ITEM_RE.match(line)
+        if not match:
+            continue
+        entries.append(
+            (
+                match.group("label"),
+                _PROGRESS_TITLE_SUFFIX_RE.sub("", match.group("title")),
+                match.group("mark").lower() == "x",
+            )
+        )
+    return entries
+
+
 def parse_progress(plan_text: str) -> dict[str, bool] | None:
     """Return ``{phase_label: is_done}`` parsed from the ``## Progress`` section,
     or ``None`` if the section is absent.
@@ -79,28 +116,10 @@ def parse_progress(plan_text: str) -> dict[str, bool] | None:
     "no Progress section, fall back to body checkboxes" from "Progress section
     present but this label isn't listed → phase not done".
     """
-    lines = plan_text.splitlines()
-    # Scan only below the (real) marker line so a stray ``## Progress`` placed
-    # above the marker — where edits would bust the hash — does not bind.
-    marker_idx = last_marker_index(lines)
-    scan_start = marker_idx + 1 if marker_idx is not None else 0
-    try:
-        start = next(
-            i
-            for i, line in enumerate(lines[scan_start:], start=scan_start)
-            if line.strip() == PROGRESS_HEADING
-        )
-    except StopIteration:
+    entries = _progress_entries(plan_text)
+    if entries is None:
         return None
-    progress: dict[str, bool] = {}
-    for line in lines[start + 1 :]:
-        if line.startswith("## "):
-            break
-        match = PROGRESS_ITEM_RE.match(line)
-        if not match:
-            continue
-        progress[match.group("label")] = match.group("mark").lower() == "x"
-    return progress
+    return {label: done for label, _title, done in entries}
 
 
 def parse_phases(plan_text: str) -> list[Phase]:
@@ -136,7 +155,11 @@ def parse_phases(plan_text: str) -> list[Phase]:
             continue
         current.body_lines.append(line)
 
-    progress = parse_progress(plan_text)
+    entries = _progress_entries(plan_text)
+    progress = None if entries is None else {label: done for label, _t, done in entries}
+    label_counts: dict[str, int] = {}
+    for phase in phases:
+        label_counts[phase.label] = label_counts.get(phase.label, 0) + 1
     for phase in phases:
         phase.impl_files = _parse_file_list(phase.body_lines, IMPL_FILES_RE)
         phase.test_files = _parse_file_list(phase.body_lines, TEST_FILES_RE)
@@ -152,7 +175,16 @@ def parse_phases(plan_text: str) -> list[Phase]:
             # Progress section is authoritative. A label missing from it means
             # not-done — do not silently fall back to body checkboxes (which on
             # the new template are plain bullets and never tick).
-            phase.is_complete = progress.get(phase.label, False)
+            # Two headings sharing a label are told apart by title, so one
+            # ticked entry cannot complete the other phase.
+            if label_counts[phase.label] > 1:
+                phase.is_complete = any(
+                    done
+                    for label, title, done in entries or []
+                    if label == phase.label and title == phase.title
+                )
+            else:
+                phase.is_complete = progress.get(phase.label, False)
 
     return phases
 
