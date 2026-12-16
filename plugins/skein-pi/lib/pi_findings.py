@@ -141,7 +141,12 @@ def write_findings(ledger_path: Path) -> Path:
     ledger_path = Path(ledger_path)
     try:
         value = json.loads(_read_regular(ledger_path))
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (
+        FileNotFoundError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        RecursionError,
+    ):
         raise ValueError("Pi gauntlet ledger not found or invalid") from None
     target = value.get("target") if isinstance(value, dict) else None
     if not isinstance(target, str):

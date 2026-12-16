@@ -481,6 +481,17 @@ def test_write_findings_rejects_invalid_ledger(tmp_path):
     assert not (tmp_path / "gauntlet.findings.json").exists()
 
 
+@pytest.mark.parametrize(
+    "raw", [b"\xff\xfe{}", b"[" * 100_000], ids=["non-utf8", "deeply-nested"]
+)
+def test_write_findings_names_an_undecodable_ledger_as_invalid(tmp_path, raw):
+    path = tmp_path / "gauntlet.json"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="not found or invalid"):
+        pi_findings.write_findings(path)
+    assert not (tmp_path / "gauntlet.findings.json").exists()
+
+
 def test_report_command_path_resolves_to_the_package_script():
     skill_dir = REPO / "plugins/skein-pi/skills/review-gauntlet"
     script = (skill_dir / "../../lib/pi_findings.py").resolve()

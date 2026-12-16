@@ -115,12 +115,12 @@ read_optional_rows() {
 		printf 'null\n'
 		return
 	fi
+	# A blank line carries no row, as in finding-key.sh; printf '%s\n' "$rows"
+	# writes one for an empty list, and refusing it would hide every status.
 	jq -cRs '
-		if length == 0 then []
-		else ((endswith("\n")) as $terminated | split("\n") | if $terminated then .[:-1] else . end) | map(
-			fromjson | if type == "object" and (.key | type == "string" and length > 0)
+		split("\n") | map(select(test("^[ \t\r]*$") | not)
+			| fromjson | if type == "object" and (.key | type == "string" and length > 0)
 			then . else error("expected a keyed object") end)
-		end
 	' "$path" || fail "invalid keyed JSONL at $path"
 }
 
@@ -222,10 +222,15 @@ read_guardrail8_rows() {
 }
 
 derive_findings() {
+	# Collected first: a failed read must stop here, not feed jq a truncated
+	# stream whose type errors bury the real diagnostic.
+	local round_files guardrail8_rows
+	round_files="$(collect_round_files)" || return 1
+	guardrail8_rows="$(read_guardrail8_rows)" || return 1
 	{
 		printf '%s\n' "$ledger"
-		collect_round_files || exit 1
-		read_guardrail8_rows || exit 1
+		[[ -z "$round_files" ]] || printf '%s\n' "$round_files"
+		printf '%s\n' "$guardrail8_rows"
 	} | jq -s --argjson version "$FINDINGS_SCHEMA_VERSION" '
 		def first_seen($rounds; rows):
 			reduce ($rounds | to_entries[]) as {$key, $value} ({};
