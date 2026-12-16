@@ -238,8 +238,27 @@ _ABSENT = object()
         ("4", None),
         (4.0, None),
         (None, None),
+        (10**15 - 1, 10**15 - 1),
+        (10**15, 3),
+        (10**4000, 3),
+        (-4, 3),
     ],
-    ids=["absent", "1", "2", "3", "4", "99", "true", "string-4", "float-4", "null"],
+    ids=[
+        "absent",
+        "1",
+        "2",
+        "3",
+        "4",
+        "99",
+        "true",
+        "string-4",
+        "float-4",
+        "null",
+        "15-digits",
+        "16-digits",
+        "4001-digits",
+        "negative",
+    ],
 )
 def test_save_never_downgrades_a_newer_schema_version(
     repo, monkeypatch, capsys, stored, saved

@@ -183,6 +183,8 @@ class UnsafeConductPathError(RuntimeError):
 
 
 STATE_SCHEMA_VERSION = 3
+# Match the gauntlet ledger's 15-digit bound so jq and bash read it exactly.
+_MAX_SCHEMA_VERSION = 10**15 - 1
 PERSISTED_STATUSES = frozenset(
     {
         "awaiting_ci_parity",
@@ -638,7 +640,11 @@ def _migrate_loaded_state(state: dict) -> dict:
         raise UnsafeConductPathError(
             "invalid conduct state: schema_version must be an int"
         )
-    if version >= 1 and version not in (1, 2, STATE_SCHEMA_VERSION):
+    if 1 <= version <= _MAX_SCHEMA_VERSION and version not in (
+        1,
+        2,
+        STATE_SCHEMA_VERSION,
+    ):
         _maybe_warn_unknown_schema_version(version)
     migrated = dict(state)
     if version < 1:
@@ -861,8 +867,8 @@ def _state_mismatch_result(
 
 
 def _schema_version_to_stamp(stored: object) -> int:
-    """Keep a newer integer version so the next load still warns."""
-    if type(stored) is int and stored > STATE_SCHEMA_VERSION:
+    """Keep a newer version within the ledger integer bound."""
+    if type(stored) is int and STATE_SCHEMA_VERSION < stored <= _MAX_SCHEMA_VERSION:
         return stored
     return STATE_SCHEMA_VERSION
 
@@ -877,23 +883,16 @@ def _persist_state(opts: ConductOptions, state: dict) -> None:
 
 
 def _strict_json(value: object, indent: int | None = None) -> str:
-    """``value`` as strict JSON: no NaN or Infinity, which other JSON readers
-    reject. Raises ``ValueError`` for any value it cannot encode."""
+    """``value`` as strict JSON that every JSON reader accepts: no NaN or
+    Infinity, and no lone surrogate, whose ``\\ud800`` escape jq rejects.
+    Raises ``ValueError`` for any value it cannot encode."""
     try:
-        return json.dumps(value, indent=indent, allow_nan=False)
-    except (ValueError, TypeError, RecursionError) as exc:
-        raise ValueError(f"not encodable as strict JSON: {exc}") from exc
-
-
-def _storable_json(value: object) -> str:
-    """``value`` as strict JSON that every JSON reader accepts: also no lone
-    surrogate, whose ``\\ud800`` escape jq rejects. For values conduct takes
-    from a worker report and stores whole. Raises ``ValueError``."""
-    text = _strict_json(value)
-    try:
+        text = json.dumps(value, indent=indent, allow_nan=False)
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except UnicodeEncodeError as exc:
         raise ValueError(f"not encodable as UTF-8 JSON: {exc.reason}") from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError(f"not encodable as strict JSON: {exc}") from exc
     return text
 
 
@@ -908,7 +907,7 @@ def _state_text_within_read_cap(state: dict) -> str:
     """Serialise ``state`` as strict JSON so the loader's size cap accepts it.
 
     Reviewer findings are advisory. A phase's findings that
-    ``_storable_json`` refuses (only possible in a file loaded from disk,
+    ``_strict_json`` refuses (only possible in a file loaded from disk,
     since the validator refuses them) are dropped (absent: no data
     recorded), and when the file would exceed ``_MAX_LEGACY_STATE_BYTES``
     they are dropped from every phase, rather than writing a file no resume
@@ -922,7 +921,7 @@ def _state_text_within_read_cap(state: dict) -> str:
     )
     for phase in phases:
         try:
-            _storable_json(phase.get("reviewer_findings"))
+            _strict_json(phase.get("reviewer_findings"))
         except ValueError:
             del phase["reviewer_findings"]
     text = _encoded_state(state)
@@ -1101,12 +1100,11 @@ def _parse_ci_parity_report(text: str) -> dict:
     """``parse_report`` for a ci-parity report. Conduct stores the report
     whole in ``ci_parity_result``, so a report a save could not write is
     malformed here rather than failing every later save: one
-    ``_storable_json`` refuses (NaN, an infinite number such as ``1e309`` or
+    ``_strict_json`` refuses (NaN, an infinite number such as ``1e309`` or
     a lone surrogate, in any key), or one whose indented encoding under
     ``ci_parity_result`` exceeds ``_MAX_CI_PARITY_REPORT_BYTES``."""
     report = parse_report(text, "ci-parity")
     try:
-        _storable_json(report)
         stored = _strict_json({"ci_parity_result": report}, indent=2)
     except ValueError as exc:
         raise SchemaError(f"ci-parity report {exc}") from exc
@@ -1976,7 +1974,7 @@ def validate_reviewer_findings(findings: object) -> list | None:
         if not isinstance(row.get("suggestion"), (str, type(None))):
             return None
     try:
-        encoded = _storable_json(findings)
+        encoded = _strict_json(findings)
     except ValueError:
         return None
     if len(encoded.encode()) > _MAX_REVIEWER_FINDINGS_BYTES:
@@ -2262,20 +2260,42 @@ def conduct(opts: ConductOptions) -> ConductResult:
                 if pre is not None:
                     return pre
                 plan_hash = compute_plan_hash(opts.plan_path)
-                plan_text = opts.plan_path.read_text()
-                all_phases = parse_phases(plan_text)
                 if not _state_path_matches_plan(state, opts):
                     return _state_mismatch_result(opts, state, plan_hash)
-                if opts.resume:
-                    _, prefix_error = _phase_window(state, all_phases)
-                    if prefix_error is not None:
-                        return _phase_prefix_mismatch_result(opts, state, prefix_error)
-                    if state.get("plan_content_hash") != plan_hash:
-                        state["plan_content_hash"] = plan_hash
-                        _persist_state(opts, state)
-                elif not _state_matches_plan(state, opts, plan_hash):
+                if not opts.resume and not _state_matches_plan(state, opts, plan_hash):
                     return _state_mismatch_result(opts, state, plan_hash)
-            return _preflight_ci_parity_resume(opts, state)
+
+            all_phases = parse_phases(opts.plan_path.read_text())
+            window, prefix_error = _phase_window(state, all_phases)
+            if prefix_error is None:
+                _rebind_completed_positions(state, window)
+            elif opts.resume and not opts.skip_ci_parity:
+                return _phase_prefix_mismatch_result(opts, state, prefix_error)
+
+            unfinished = prefix_error is None and len(window) > len(
+                state["completed_phases"]
+            )
+            if unfinished and opts.resume:
+                # The outstanding request belongs to the HEAD before these phases.
+                state["ci_parity_request"] = None
+                state["ci_parity_request_written_at"] = None
+                state["ci_parity_dispatched"] = False
+                state["ci_parity_missing_resume_count"] = 0
+                state["status"] = "running"
+                state["blocker"] = None
+                if not opts.skip_ci_parity:
+                    opts = replace(opts, run_ci_parity=True)
+            elif unfinished and opts.skip_ci_parity:
+                return _resume_required_result(opts, state)
+            else:
+                if (
+                    opts.resume
+                    and not opts.skip_ci_parity
+                    and state.get("plan_content_hash") != plan_hash
+                ):
+                    state["plan_content_hash"] = plan_hash
+                    _persist_state(opts, state)
+                return _preflight_ci_parity_resume(opts, state)
         if state_exists and not opts.resume:
             if state.get("status") == "paused" and not opts.plan_path.exists():
                 return _resume_required_result(opts, state)

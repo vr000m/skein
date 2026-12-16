@@ -86,7 +86,7 @@ conduct --autonomous <plan-path>
 | `--max-phases N` | Cap total completed phases during the run. Blocks with `max_phases ceiling hit (N)` when the completed-phase count reaches `N`. Unset resolves to `len(parsed_phases) + 1`, so a healthy full run does not hit the cap. |
 | `--run-ci-parity` | Enable the end-of-plan CI-parity gate explicitly. Implied by `--autonomous`. |
 | `--ci-cmd CMD` | Override CI entrypoint detection for the parity gate. |
-| `--skip-ci-parity` | Short-circuit the parity gate. From `awaiting_ci_parity`, marks complete and preserves request/result files on disk. |
+| `--skip-ci-parity` | Short-circuit the parity gate. From `awaiting_ci_parity`, marks complete when every phase is done and preserves request/result files on disk. |
 
 ## Preflight
 
@@ -143,7 +143,7 @@ Parse phases from the `## Implementation Checklist` section with regex:
 
 Captures the phase label (e.g. `3` or `3a`) and title; strips trailing parenthesised annotations. The label/title separator may be a colon (`:`), em-dash (`—`), or en-dash (`–`) — LLM-authored plans often default to em-dash, so the parser tolerates all three rather than forcing a manual rewrite. Record each phase's 0-based document position (used as `phase_position` in reports) and verbatim label (used as `phase_label`).
 
-Phase completion is sourced from the `## Progress` section below the marker. Each entry has the form `- [ ] Phase <label>: <title>` (or `- [x] ...` when done). The conductor reads this section to skip phases that have already finished. An entry ticks the phase with its label; when two phase headings share a label, the entry's title (without a trailing parenthetical) must also equal the heading's, so one tick never completes a different phase. A phase is done when it is recorded in `completed_phases` or ticked here; the next phase is the first one in plan order that is neither. Old-format plans without a Progress section fall back to in-body checkbox state for backward compatibility.
+Phase completion is sourced from the `## Progress` section below the marker. Each entry has the form `- [ ] Phase <label>: <title>` (or `- [x] ...` when done). The conductor reads this section to skip phases that have already finished. An entry ticks the phase with its label; when two phase headings share a label, the entry also needs the heading's title: the full title, trailing parenthetical included, or else the title without its parenthetical when exactly one heading with that label has it. A title that is only a parenthetical keeps it. One tick never completes a different phase. A phase is done when it is recorded in `completed_phases` or ticked here; the next phase is the first one in plan order that is neither. Old-format plans without a Progress section fall back to in-body checkbox state for backward compatibility.
 
 At entry, if `--no-tests` is unset and any unfinished phase lacks a `**Test command:**` slot, use Step 2b's resolution without a phase slot. If it yields no command, print an advisory listing those phases. Include the advisory in the no-command handback so a later phase with no test command is visible before an autonomous run spawns any workers.
 
@@ -334,7 +334,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 - `--autonomous` implies the gate.
 - `--run-ci-parity` enables the gate on legacy one-phase-per-resume runs.
-- `--skip-ci-parity` marks the run complete with a skip summary. If state is already `awaiting_ci_parity`, it preserves the existing `ci_parity_request` and any result file on disk.
+- `--skip-ci-parity` marks the run complete with a skip summary once all phases are done. Skipping an outstanding gate at that point preserves the existing `ci_parity_request` and any result file on disk.
 
 ### Detection Priority
 
@@ -355,15 +355,17 @@ The main Codex runtime orchestrator executes `request["ci_cmd"]` directly from `
 
 ### Five-Sub-Case Resume Preflight
 
-When state is `awaiting_ci_parity`, resume checks the result file:
+When state is `awaiting_ci_parity`, conduct checks for unfinished phases before consuming or skipping the gate. If a phase is unfinished, `--resume` withdraws the old request and runs the remaining phases. The gate runs again for the resulting HEAD unless `--skip-ci-parity` was passed. Skipping with unfinished phases requires `--resume`.
+
+When all phases are done, resume checks the result file:
 
 1. Present, regular non-symlink file, valid, `plan_id` matches, `request_written_at_unix` matches, `command_run` matches the requested `ci_cmd`, and mtime from the same opened file descriptor is not older than `ci_parity_request_written_at`: consume via `_consume_ci_parity_result`; `passed` becomes `complete`, `failed` becomes `ci_failed`; move the file to `ci-parity-result-<plan-id>.consumed-<unix>.json`.
 2. Present but stale by mtime, mismatched `plan_id`, mismatched `request_written_at_unix`, or mismatched `command_run`: ignore it, reset `ci_parity_missing_resume_count`, and re-emit `awaiting_ci_parity` with the same request.
-3. Present but unreadable, symlink/non-regular, over the size cap, malformed, or schema-invalid (including a report holding NaN, an infinite number such as `1e309` or a lone surrogate, which the state file cannot store, or one larger than 64 KiB as indented state JSON, which would push the state file past the loader's 1 MiB read cap): set `schema_error` with blocker `ci-parity result file malformed/unreadable at <path>` and preserve the file.
+3. Present but unreadable, symlink/non-regular, over the size cap, malformed, or schema-invalid (including a report the JSON parser rejects, such as one with an integer past Python's digit limit or nesting past the recursion limit, a report holding NaN, an infinite number such as `1e309` or a lone surrogate, which the state file cannot store, or one larger than 64 KiB as indented state JSON, which would push the state file past the loader's 1 MiB read cap): set `schema_error` with blocker `ci-parity result file malformed/unreadable at <path>` and preserve the file.
 4. Active file absent but a matching `.consumed-<unix>.json` has the same `plan_id`, `request_written_at_unix`, and `command_run`: recover by calling `_consume_ci_parity_result` on the consumed file and skip the move.
 5. Active file absent and no matching consumed file exists: increment `ci_parity_missing_resume_count`; after 3 consecutive absent observations, block with `ci-parity result file missing after 3 resume attempts; pass --skip-ci-parity to abandon gate`.
 
-The missing counter resets to 0 on any non-absent outcome: consume, stale-ignore, malformed, or consumed-file recovery. A non-`--resume` invocation against `awaiting_ci_parity` hard-fails with `state shows awaiting_ci_parity; use --resume to consume the ci-parity result or --skip-ci-parity to abandon the gate`.
+The missing counter resets to 0 on any non-absent outcome: consume, stale-ignore, malformed, or consumed-file recovery. An invocation against `awaiting_ci_parity` with neither `--resume` nor `--skip-ci-parity` hard-fails with `state shows awaiting_ci_parity; use --resume to consume the ci-parity result or --skip-ci-parity to abandon the gate`.
 
 ### Test/Production Parity
 
@@ -461,7 +463,7 @@ Version history
 
 - v1 stored phase progress and resume metadata. Unversioned state is treated as v1.
 - v2 added CI-parity state.
-- v3 adds `last_updated`, optional `session_id`, and optional `completed_phases[].reviewer_findings`. On every save, `_persist_state` stamps a fresh UTC `last_updated` in `YYYY-MM-DDTHH:MM:SSZ` format and stamps `schema_version = 3` unless the file already carries a newer integer version. Codex keeps that version so the next load still warns. Codex has no verified session ID source and leaves `session_id` absent in state it creates.
+- v3 adds `last_updated`, optional `session_id`, and optional `completed_phases[].reviewer_findings`. On every save, `_persist_state` stamps a fresh UTC `last_updated` in `YYYY-MM-DDTHH:MM:SSZ` format and stamps `schema_version = 3` unless the file already carries a newer integer version of at most 15 digits. Codex keeps that version so the next load still warns. A larger integer does not trigger a newer-version warning and the next save stamps 3. Codex has no verified session ID source and leaves `session_id` absent in state it creates.
 - **`completed_phases[].reviewer_findings`** — the Step 7 reviewer's validated findings, written by `record_completed_phase` (Step 8). Absent when no reviewer result was validated, `[]` for a clean review, `null` when the phase's `commit_sha` is null.
 
 Missing v3 fields stay absent on load.
@@ -478,7 +480,7 @@ Loader compatibility:
 - The loader refuses a `schema_version` that is a bool or any other non-integer.
 - Unknown integer versions above `3` load the known fields, preserve unknown fields for round-trip, and emit one warning per process: `state file written by newer schema_version=<n>; reading known fields only`.
 - `incompatible_with_pre_vN` hard-fails when set to `true` or any positive integer. The loader reports `state file requires a newer conduct loader (incompatible_with_pre_vN=<value>); upgrade the conduct skill or remove the state file to start fresh`. `false` and `0` pass.
-- Mid-run downgrades are unsupported. On save, Codex 0.16.1 leaves the version untouched and Claude 0.16.1 stamps `2` only when a `ci_parity_*` field exists, so `schema_version: 3` can coexist with stale `last_updated`, `session_id`, and `completed_phases[].reviewer_findings` because both writers preserve unknown keys (see [docs/state-schema.md](../../../../docs/state-schema.md)).
+- Mid-run downgrades are unsupported. On save, Codex 0.16.1 leaves the version untouched and Claude 0.16.1 stamps `2` only when a `ci_parity_*` field exists, so `schema_version: 3` can coexist with stale `last_updated`, `session_id`, and `completed_phases[].reviewer_findings` because both writers preserve unknown keys (see `docs/state-schema.md` in the skein repository).
 
 Progress fields:
 

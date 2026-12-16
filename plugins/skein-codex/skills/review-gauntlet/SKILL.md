@@ -468,17 +468,14 @@ run_design_delta_sink() {
     case "$rc" in
       0) return 0 ;;
       1) ;;
-      2) echo "warning: refusing non-regular design delta write path: $target" >&2 ;;
+      2) echo "warning: refusing non-regular or hard-linked design delta write path: $target" >&2 ;;
       3) echo "warning: refusing to write tracked design delta path: ${target#"$REPO_ROOT"/}" >&2 ;;
       *) echo "warning: cannot classify design delta write path: ${target#"$REPO_ROOT"/}" >&2 ;;
     esac
     return 1
   }
   design_delta_single_link_file() {
-    local target="$1" links
-    [[ -f "$target" && ! -L "$target" ]] || return 1
-    links="$(stat -c '%h' "$target" 2>/dev/null || stat -f '%l' "$target" 2>/dev/null)" || return 1
-    [[ "$links" == 1 ]]
+    [[ -f "$1" && ! -L "$1" ]] && design_delta_write_path_is_untracked "$1"
   }
   design_delta_private_temp() {
     local template="$1" target

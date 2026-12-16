@@ -127,6 +127,10 @@ def parse_report(text: str, expected_role: str) -> dict[str, Any]:
         raise SchemaError(
             f"final ```json block did not parse: {exc.msg} at line {exc.lineno}"
         ) from exc
+    except (ValueError, RecursionError) as exc:
+        # The decoder also refuses an integer past Python's digit limit and
+        # nesting past the recursion limit, outside JSONDecodeError.
+        raise SchemaError(f"final ```json block did not parse: {exc}") from exc
     if not isinstance(obj, dict):
         raise SchemaError(f"report must be a JSON object, got {type(obj).__name__}")
     validate_report(obj, expected_role)

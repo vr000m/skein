@@ -12,9 +12,13 @@ from dataclasses import dataclass, field
 
 from conduct.marker import last_marker_index
 
-PHASE_HEADING_RE = re.compile(
-    r"^###\s+Phase\s+(\S+?)\s*[:—–]\s*(.+?)\s*(\([^)]*\))?\s*$"
-)
+# A phase title with its optional trailing parenthetical split off. Heading and
+# Progress titles both go through this one pattern, so they agree on where the
+# parenthetical starts (a title that is only a parenthetical keeps it).
+_TITLE_TAIL = r"(.+?)\s*(\([^)]*\))?\s*$"
+
+PHASE_HEADING_RE = re.compile(r"^###\s+Phase\s+(\S+?)\s*[:—–]\s*" + _TITLE_TAIL)
+_TITLE_RE = re.compile(_TITLE_TAIL)
 
 TEST_COMMAND_RE = re.compile(r"^\*\*Test command:\*\*\s+`([^`]+)`\s*$")
 
@@ -29,9 +33,6 @@ PROGRESS_ITEM_RE = re.compile(
     r"^\s*-\s+\[(?P<mark>[ xX])\]\s+Phase\s+(?P<label>\S+?)\s*[:—–]\s*(?P<title>.+?)\s*$"
 )
 
-# A heading's title drops a trailing parenthetical (PHASE_HEADING_RE), so a
-# Progress title does too before the two are compared.
-_PROGRESS_TITLE_SUFFIX_RE = re.compile(r"\s*\([^)]*\)\s*$")
 
 IMPLEMENTATION_CHECKLIST_HEADING = "## Implementation Checklist"
 PROGRESS_HEADING = "## Progress"
@@ -63,9 +64,18 @@ def _split_checklist(plan_text: str) -> list[str]:
     return lines[start + 1 :]
 
 
-def _progress_entries(plan_text: str) -> list[tuple[str, str, bool]] | None:
-    """``(label, title, is_done)`` per ``## Progress`` entry in document order,
-    or ``None`` when the section is absent. See ``parse_progress``."""
+def _title_forms(core: str, parenthetical: str | None) -> tuple[str, str]:
+    """``(core, full)``: the title without and with its trailing parenthetical."""
+    core = core.strip()
+    return core, f"{core} {parenthetical}" if parenthetical else core
+
+
+def _progress_entries(
+    plan_text: str,
+) -> list[tuple[str, tuple[str, str], bool]] | None:
+    """``(label, (core, full) title, is_done)`` per ``## Progress`` entry in
+    document order, or ``None`` when the section is absent. See
+    ``parse_progress``."""
     lines = plan_text.splitlines()
     # Scan only below the (real) marker line so a stray ``## Progress`` placed
     # above the marker — where edits would bust the hash — does not bind.
@@ -79,17 +89,18 @@ def _progress_entries(plan_text: str) -> list[tuple[str, str, bool]] | None:
         )
     except StopIteration:
         return None
-    entries: list[tuple[str, str, bool]] = []
+    entries: list[tuple[str, tuple[str, str], bool]] = []
     for line in lines[start + 1 :]:
         if line.startswith("## "):
             break
         match = PROGRESS_ITEM_RE.match(line)
         if not match:
             continue
+        title = _TITLE_RE.match(match.group("title"))
         entries.append(
             (
                 match.group("label"),
-                _PROGRESS_TITLE_SUFFIX_RE.sub("", match.group("title")),
+                _title_forms(title.group(1), title.group(2)),
                 match.group("mark").lower() == "x",
             )
         )
@@ -132,6 +143,7 @@ def parse_phases(plan_text: str) -> list[Phase]:
     """
     checklist_lines = _split_checklist(plan_text)
     phases: list[Phase] = []
+    heading_titles: list[tuple[str, str]] = []
     current: Phase | None = None
 
     for line in checklist_lines:
@@ -143,6 +155,7 @@ def parse_phases(plan_text: str) -> list[Phase]:
                 title=heading.group(2).strip(),
             )
             phases.append(current)
+            heading_titles.append(_title_forms(heading.group(2), heading.group(3)))
             continue
         if current is None:
             continue
@@ -160,6 +173,7 @@ def parse_phases(plan_text: str) -> list[Phase]:
     label_counts: dict[str, int] = {}
     for phase in phases:
         label_counts[phase.label] = label_counts.get(phase.label, 0) + 1
+    shared_ticks = _shared_label_ticks(phases, heading_titles, entries or [])
     for phase in phases:
         phase.impl_files = _parse_file_list(phase.body_lines, IMPL_FILES_RE)
         phase.test_files = _parse_file_list(phase.body_lines, TEST_FILES_RE)
@@ -175,18 +189,39 @@ def parse_phases(plan_text: str) -> list[Phase]:
             # Progress section is authoritative. A label missing from it means
             # not-done — do not silently fall back to body checkboxes (which on
             # the new template are plain bullets and never tick).
-            # Two headings sharing a label are told apart by title, so one
-            # ticked entry cannot complete the other phase.
             if label_counts[phase.label] > 1:
-                phase.is_complete = any(
-                    done
-                    for label, title, done in entries or []
-                    if label == phase.label and title == phase.title
-                )
+                phase.is_complete = phase.position in shared_ticks
             else:
                 phase.is_complete = progress.get(phase.label, False)
 
     return phases
+
+
+def _shared_label_ticks(
+    phases: list[Phase],
+    heading_titles: list[tuple[str, str]],
+    entries: list[tuple[str, tuple[str, str], bool]],
+) -> set[int]:
+    """Positions of phases with a shared label that a ticked Progress entry
+    names. An entry names the phases whose full title (parenthetical included)
+    equals its own; failing that, the one phase whose title without the
+    parenthetical equals its own. An entry that fits several phases only by
+    that shorter title names none, so one tick never completes two phases."""
+    ticked: set[int] = set()
+    for label, (core, full), done in entries:
+        if not done:
+            continue
+        same_label = [p.position for p in phases if p.label == label]
+        if len(same_label) < 2:
+            continue
+        exact = [i for i in same_label if heading_titles[i][1] == full]
+        if exact:
+            ticked.update(exact)
+            continue
+        loose = [i for i in same_label if heading_titles[i][0] == core]
+        if len(loose) == 1:
+            ticked.update(loose)
+    return ticked
 
 
 def _parse_file_list(
