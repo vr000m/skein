@@ -34,6 +34,11 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `conduct` (Claude and Codex): an atomic save works for any state file name the filesystem accepts; the temporary file no longer adds 13 bytes to a long plan stem.
 - `review-gauntlet`: `findings-ledger.sh` refuses a `present-findings.jsonl` row with a non-string `file`, `category` or `summary`, so it never publishes a findings file `--table` cannot render. The terminal findings step re-derives `ledger_path` in its own Bash call.
 - `skein-pi`: `review-gauntlet` persists only the claims whose patches it applied and verified (`landed_claims`), so a declined or failed patch no longer prints `claimed`. `pi_ledger.py` exports its round statuses, gate statuses and decisions, and the schema page's Pi ledger lists are drift-checked.
+- `conduct` (Claude and Codex): a ci-parity report larger than 64 KiB as indented state JSON is a `schema_error` with the result file kept, instead of a report that passes validation and then fails every state save.
+- `conduct` (Claude and Codex): when two phase headings share a label, a `## Progress` tick completes only the phase whose title it names, so a resume no longer skips the other one.
+- `review-gauntlet`: `gauntlet_state_path_writable` refuses an existing file with more than one hard link, so a redirected state write cannot truncate a tracked file through an untracked second name. `findings-ledger.sh` refuses a ledger `convergence-ledger.sh --last-decision` refuses, so a malformed ledger no longer replaces a valid findings file with an empty one.
+- `skein-pi`: each fixer patch names the claims it fixes (`claims`), and `landed_claims` takes the verified patch indices, so a claim lands only when its own patches were verified, not when any patch in the same file was. The ledger, findings and capability-cache readers open state only as a regular file without blocking, so a FIFO at a state path no longer hangs them.
+- `review-gauntlet` (Codex): quick mode no longer writes `oids.json` for the round it prepares but never appends; `findings-ledger.sh` reads oids only for appended rounds, so nothing read it.
 
 ## [0.16.1] - 2026-12-10
 
