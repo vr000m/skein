@@ -436,3 +436,86 @@ def test_progress_tick_completes_only_its_own_phase(
     phases = parse_phases(_two_phase_plan(second_label, progress_lines))
     assert [p.title for p in phases] == ["First", "Second"]
     assert (phases[0].is_complete, phases[1].is_complete) == expected
+
+
+def _shared_label_plan(first: str, second: str, progress_lines: list[str]) -> str:
+    return (
+        "## Implementation Checklist\n\n"
+        f"### Phase 1: {first}\n\n**Test command:** `pytest`\n\n"
+        f"### Phase 1: {second}\n\n**Test command:** `pytest`\n\n"
+        "<!-- reviewed: 2026-05-01 @ 0123456789abcdef0123456789abcdef01234567 -->\n\n"
+        "## Progress\n\n" + "".join(f"{line}\n" for line in progress_lines)
+    )
+
+
+# (first heading, second heading, Progress entries) -> (first done, second
+# done). Heading titles that differ only by their parenthetical, and a title
+# that is only a parenthetical, across exact, parenthetical-free and
+# ambiguous ticks.
+_TITLE_FORM_CELLS = {
+    "paren-only-differs-first-ticked": (
+        "Verify (API)",
+        "Verify (CLI)",
+        ["- [x] Phase 1: Verify (API)"],
+        (True, False),
+    ),
+    "paren-only-differs-second-ticked": (
+        "Verify (API)",
+        "Verify (CLI)",
+        ["- [x] Phase 1: Verify (CLI)"],
+        (False, True),
+    ),
+    "paren-only-differs-bare-tick-is-ambiguous": (
+        "Verify (API)",
+        "Verify (CLI)",
+        ["- [x] Phase 1: Verify"],
+        (False, False),
+    ),
+    "paren-only-differs-both-ticked": (
+        "Verify (API)",
+        "Verify (CLI)",
+        ["- [x] Phase 1: Verify (API)", "- [x] Phase 1: Verify (CLI)"],
+        (True, True),
+    ),
+    "paren-only-title-ticked": (
+        "(setup)",
+        "Other",
+        ["- [x] Phase 1: (setup)"],
+        (True, False),
+    ),
+    "paren-only-title-open": (
+        "(setup)",
+        "Other",
+        ["- [ ] Phase 1: (setup)", "- [x] Phase 1: Other"],
+        (False, True),
+    ),
+    "paren-only-title-other-paren-tick": (
+        "(setup)",
+        "Other",
+        ["- [x] Phase 1: (teardown)"],
+        (False, False),
+    ),
+    "heading-paren-tick-without": (
+        "Build (if needed)",
+        "Ship",
+        ["- [x] Phase 1: Build"],
+        (True, False),
+    ),
+    "heading-bare-tick-with-paren": (
+        "Build",
+        "Ship",
+        ["- [x] Phase 1: Build (Claude)"],
+        (True, False),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "progress_lines", "expected"),
+    _TITLE_FORM_CELLS.values(),
+    ids=list(_TITLE_FORM_CELLS),
+)
+def test_shared_label_tick_binds_by_title_form(first, second, progress_lines, expected):
+    phases = parse_phases(_shared_label_plan(first, second, progress_lines))
+    assert len(phases) == 2
+    assert (phases[0].is_complete, phases[1].is_complete) == expected

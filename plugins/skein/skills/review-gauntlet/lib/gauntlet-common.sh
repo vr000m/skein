@@ -28,6 +28,10 @@
 #                                        defaulting absent keys to null/"".
 #   gc_ledger_path <target> <author>  — echo a target-keyed ledger path under
 #                                        the current repo's .gauntlet/ dir.
+#   GC_JQ_LEDGER_INT                  — jq `def ledger_int`, the integer rule
+#                                        for every numeric ledger field.
+#   gc_is_ledger_uint <string>        — the same rule for a non-negative
+#                                        integer argument.
 #
 # Dependencies: bash + jq + shasum|sha1sum. jq is required — the gauntlet's
 # finding schema is JSON throughout, matching the reconciler and appliers this
@@ -93,6 +97,17 @@ gc_bundled_script() {
 		return 3
 	fi
 	printf '%s\n' "$path"
+}
+
+# A ledger integer is canonical decimal of at most 15 digits, checked on the
+# text jq prints, which is the text bash compares. Infinity (printed as
+# 1.7976931348623157e+308), 1E+2, 1.0 and values past 64-bit arithmetic all
+# pass a floor test yet are not plain integers to bash.
+# shellcheck disable=SC2034 # read by the ledger scripts that source this file
+GC_JQ_LEDGER_INT='def ledger_int: type == "number" and (tostring | test("^-?(0|[1-9][0-9]{0,14})$"));'
+
+gc_is_ledger_uint() {
+	[[ "$1" =~ ^(0|[1-9][0-9]{0,14})$ ]]
 }
 
 gc_normalize_finding() {

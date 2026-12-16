@@ -403,7 +403,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 is_nonneg_int() {
-	[[ "$1" =~ ^[0-9]+$ ]]
+	gc_is_ledger_uint "$1"
 }
 
 # read_claimed_keys_file <path> — echo a JSON array of newline-separated keys
@@ -510,11 +510,11 @@ validate_append_args() {
 validate_ledger_shape() {
 	local ledger_path="$1"
 	local version_state
-	if ! version_state="$(jq -ers --argjson max "$LEDGER_SCHEMA_VERSION" '
+	if ! version_state="$(jq -ers --argjson max "$LEDGER_SCHEMA_VERSION" "$GC_JQ_LEDGER_INT"'
 		select(length == 1) | .[0]
 		| select(type == "object" and (.loop_counter | type == "number") and (.rounds | type == "array"))
 		| (if has("schema_version") then .schema_version else 1 end)
-		| if type != "number" or floor != . then "invalid"
+		| if (ledger_int | not) then "invalid"
 		  elif . > $max then "future \(.)"
 		  else "known" end
 	' "$ledger_path" 2>/dev/null)"; then
@@ -567,8 +567,8 @@ validate_ledger_fields() {
 	# here too — it was previously unvalidated and reached the arithmetic
 	# unguarded — but it stays OPTIONAL (absent defaults to 0, per the
 	# decoder's `// 0`), so only a PRESENT non-integral value is rejected.
-	if ! jq -e '
-		def is_int: type == "number" and (. | floor) == .;
+	if ! jq -e "$GC_JQ_LEDGER_INT"'
+		def is_int: ledger_int;
 		.rounds[-1] as $r
 		| ($r.count | is_int)
 		and ($r.structural_tally | is_int)
@@ -609,8 +609,8 @@ validate_ledger_fields() {
 # rejected — the same OPTIONAL-but-checked shape `unresolved_gates` uses.
 validate_ledger_root_fields() {
 	local ledger_path="$1"
-	if ! jq -e '
-		def is_int: type == "number" and (. | floor) == . and . >= 0;
+	if ! jq -e "$GC_JQ_LEDGER_INT"'
+		def is_int: ledger_int and . >= 0;
 		def control_free: type == "string" and (explode | all(. >= 32 and . != 127));
 		. as $root
 		| ($root.loop_counter | is_int)

@@ -1685,6 +1685,9 @@ _CI_PARITY_EXTRAS = {
     "wide-array": ("[" + ",".join(["0"] * 180_000) + "]", False),
     "long-string": ('"' + "a" * 70_000 + '"', False),
     "string-within-share": ('"' + "a" * 30_000 + '"', True),
+    # Python's decoder refuses these outside JSONDecodeError.
+    "over-long-integer": ("9" * 4_500, False),
+    "nesting-past-recursion-limit": ("[" * 20_000 + "]" * 20_000, False),
 }
 
 
@@ -2404,3 +2407,130 @@ def test_ci_parity_cicmd_override_during_resume_keeps_request_stable(repo):
     assert (
         r2.state["ci_parity_request"]["request_written_at_unix"] == original_written_at
     )
+
+
+def _plan_with_progress(repo: Path, progress: list[str], body: str = "") -> Path:
+    """A reviewed plan whose ``## Progress`` sits below the marker."""
+    plan = _scratch_plan(repo, body or _plan_with_phases(2))
+    with plan.open("a") as handle:
+        handle.write("\n## Progress\n\n" + "".join(f"{line}\n" for line in progress))
+    return plan
+
+
+# (phase 2 unfinished, resume, skip) -> status. A ci-parity request stands
+# only while every phase is done; an unticked phase withdraws it on a resume
+# or a skip, so the phase runs before any complete.
+_AWAITING_WINDOW_CELLS = {
+    "done-resume": (False, True, False, "awaiting_ci_parity"),
+    "done-resume-skip": (False, True, True, "complete"),
+    "done-fresh": (False, False, False, "blocked"),
+    "done-fresh-skip": (False, False, True, "complete"),
+    "open-resume": (True, True, False, "awaiting_user"),
+    "open-resume-skip": (True, True, True, "awaiting_user"),
+    "open-fresh": (True, False, False, "blocked"),
+    "open-fresh-skip": (True, False, True, "awaiting_user"),
+}
+
+
+@pytest.mark.parametrize(
+    ("unfinished", "resume", "skip", "expected"),
+    _AWAITING_WINDOW_CELLS.values(),
+    ids=list(_AWAITING_WINDOW_CELLS),
+)
+def test_awaiting_ci_parity_never_completes_an_unfinished_phase(
+    repo, unfinished, resume, skip, expected
+):
+    plan = _plan_with_progress(
+        repo,
+        [
+            "- [x] Phase 1: Phase 1",
+            f"- [{' ' if unfinished else 'x'}] Phase 2: Phase 2",
+        ],
+    )
+    written_at = time.time()
+    _seed_awaiting_state(repo, plan, written_at)
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "2")
+    r = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing()]),
+            ci_cmd="echo ci",
+            resume=resume,
+            skip_ci_parity=skip,
+        )
+    )
+    assert r.status == expected
+    ran_phase_two = len(r.state.get("completed_phases") or []) == 2
+    assert ran_phase_two == (expected == "awaiting_user")
+    if ran_phase_two:
+        assert "ci_parity_request" not in r.state
+        assert r.state["ci_parity_dispatched"] is False
+        if not skip:
+            assert "--run-ci-parity" in (r.next_command or "")
+
+
+def test_awaiting_ci_parity_withdrawn_request_reruns_gate_for_new_head(repo):
+    """The withdrawn request's gate runs again, bound to the new HEAD, after
+    the unfinished phase commits."""
+    plan = _plan_with_progress(
+        repo, ["- [x] Phase 1: Phase 1", "- [ ] Phase 2: Phase 2"]
+    )
+    _seed_awaiting_state(repo, plan, time.time())
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "2")
+    spawn = _scripted_spawner("passed")
+    r = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing()]),
+            autonomous=True,
+            ci_cmd="echo ci",
+            ci_parity_spawn=spawn,
+            resume=True,
+        )
+    )
+    assert r.status == "complete"
+    assert [p["label"] for p in r.state["completed_phases"]] == ["1", "2"]
+    assert len(spawn.captured) == 1
+    assert (
+        spawn.captured[0].head_sha == _git(["rev-parse", "HEAD"], repo).stdout.strip()
+    )
+
+
+def test_awaiting_ci_parity_rebinds_moved_recorded_phase(repo):
+    """A Progress-complete phase inserted before the recorded one moves it;
+    the resume records the recorded phase's new position."""
+    body = _plan_with_phases(2).replace(
+        "### Phase 1: Phase 1",
+        "### Phase 0: Setup\n\n**Test command:** `true`\n\n### Phase 1: Phase 1",
+    )
+    plan = _plan_with_progress(
+        repo,
+        ["- [x] Phase 0: Setup", "- [x] Phase 1: Phase 1", "- [x] Phase 2: Phase 2"],
+        body,
+    )
+    _seed_awaiting_state(
+        repo,
+        plan,
+        time.time(),
+        completed_phases=[
+            {"index": 0, "label": "1", "title": "Phase 1", "commit_sha": "abc"}
+        ],
+    )
+    r = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=StubSpawner(repo),
+            test_runner=StubTestRunner(),
+            ci_cmd="echo ci",
+            resume=True,
+        )
+    )
+    assert r.status == "awaiting_ci_parity"
+    assert r.state["completed_phases"][0]["index"] == 1

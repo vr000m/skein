@@ -92,6 +92,11 @@ _UNKNOWN_SCHEMA_VERSION_WARNED: bool = False
 # loads the known subset with a one-shot warning.
 _STATE_SCHEMA_VERSION = 3
 
+# The largest stored ``schema_version`` read as a version: at most 15 digits,
+# the bound the gauntlet ledger readers apply, so jq and bash still read it
+# exactly. A larger integer is not a version, like a non-integer.
+_MAX_SCHEMA_VERSION = 10**15 - 1
+
 # Statuses a state file can carry on disk.
 PERSISTED_STATUSES = frozenset(
     {
@@ -855,16 +860,19 @@ def _maybe_warn_unknown_schema_version(version: int) -> None:
     )
 
 
+def _stored_schema_version(stored: object) -> int | None:
+    """``stored`` when it is a version: an integer from 1 to
+    ``_MAX_SCHEMA_VERSION`` (a bool is not one); otherwise ``None``."""
+    if type(stored) is int and 1 <= stored <= _MAX_SCHEMA_VERSION:
+        return stored
+    return None
+
+
 def _warn_if_unknown_schema_version(state: dict) -> None:
     """Warn for a stored ``schema_version`` outside the known set
     {absent, 1, 2, 3}, before any save restamps it."""
-    sv = state.get("schema_version")
-    if (
-        sv is not None
-        and isinstance(sv, int)
-        and sv >= 1
-        and sv not in (1, 2, _STATE_SCHEMA_VERSION)
-    ):
+    sv = _stored_schema_version(state.get("schema_version"))
+    if sv is not None and sv not in (1, 2, _STATE_SCHEMA_VERSION):
         _maybe_warn_unknown_schema_version(sv)
 
 
@@ -969,10 +977,11 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
 def _schema_version_to_stamp(stored: object) -> int:
     """The current version, or a newer integer version ``stored`` already
     carries: a save never relabels a newer writer's file as older, so its
-    next load still warns. A non-integer is not a version (a bool never
-    exceeds the current version)."""
-    if isinstance(stored, int) and stored > _STATE_SCHEMA_VERSION:
-        return stored
+    next load still warns. See ``_stored_schema_version`` for what counts as
+    a version."""
+    version = _stored_schema_version(stored)
+    if version is not None and version > _STATE_SCHEMA_VERSION:
+        return version
     return _STATE_SCHEMA_VERSION
 
 
@@ -989,23 +998,16 @@ def _persist_state(opts: ConductOptions, state: dict) -> None:
 
 
 def _strict_json(value: object, indent: int | None = None) -> str:
-    """``value`` as strict JSON: no NaN or Infinity, which other JSON readers
-    reject. Raises ``ValueError`` for any value it cannot encode."""
+    """``value`` as strict JSON that every JSON reader accepts: no NaN or
+    Infinity, and no lone surrogate, whose ``\\ud800`` escape jq rejects.
+    Raises ``ValueError`` for any value it cannot encode."""
     try:
-        return json.dumps(value, indent=indent, allow_nan=False)
-    except (ValueError, TypeError, RecursionError) as exc:
-        raise ValueError(f"not encodable as strict JSON: {exc}") from exc
-
-
-def _storable_json(value: object) -> str:
-    """``value`` as strict JSON that every JSON reader accepts: also no lone
-    surrogate, whose ``\\ud800`` escape jq rejects. For values conduct takes
-    from a worker report and stores whole. Raises ``ValueError``."""
-    text = _strict_json(value)
-    try:
+        text = json.dumps(value, indent=indent, allow_nan=False)
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except UnicodeEncodeError as exc:
         raise ValueError(f"not encodable as UTF-8 JSON: {exc.reason}") from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError(f"not encodable as strict JSON: {exc}") from exc
     return text
 
 
@@ -1020,7 +1022,7 @@ def _state_text_within_read_cap(state: dict) -> str:
     """Serialise ``state`` as strict JSON so the loader's size cap accepts it.
 
     Reviewer findings are advisory. A phase's findings that
-    ``_storable_json`` refuses (only possible in a file loaded from disk,
+    ``_strict_json`` refuses (only possible in a file loaded from disk,
     since the validator refuses them) are dropped (absent: no data
     recorded), and when the file would exceed ``_MAX_LEGACY_STATE_BYTES``
     they are dropped from every phase, rather than writing a file no resume
@@ -1034,7 +1036,7 @@ def _state_text_within_read_cap(state: dict) -> str:
     )
     for phase in phases:
         try:
-            _storable_json(phase.get("reviewer_findings"))
+            _strict_json(phase.get("reviewer_findings"))
         except ValueError:
             del phase["reviewer_findings"]
     text = _encoded_state(state)
@@ -1201,12 +1203,11 @@ def _parse_ci_parity_report(text: str) -> dict:
     """``parse_report`` for a ci-parity report. Conduct stores the report
     whole in ``ci_parity_result``, so a report a save could not write is
     malformed here rather than failing every later save: one
-    ``_storable_json`` refuses (NaN, an infinite number such as ``1e309`` or
+    ``_strict_json`` refuses (NaN, an infinite number such as ``1e309`` or
     a lone surrogate, in any key), or one whose indented encoding under
     ``ci_parity_result`` exceeds ``_MAX_CI_PARITY_REPORT_BYTES``."""
     report = parse_report(text, "ci-parity")
     try:
-        _storable_json(report)
         stored = _strict_json({"ci_parity_result": report}, indent=2)
     except ValueError as exc:
         raise SchemaError(f"ci-parity report {exc}") from exc
@@ -1544,6 +1545,17 @@ def _dispatch_ci_parity_if_eligible(
         next_action="dispatch_ci_parity",
         request=request,
     )
+
+
+def _withdraw_ci_parity_request(state: dict) -> None:
+    """Drop an outstanding ci-parity request whose plan gained an unfinished
+    phase, so the end-of-plan gate builds a new one for the new HEAD."""
+    for key in ("ci_parity_request", "ci_parity_request_written_at"):
+        state.pop(key, None)
+    state["ci_parity_dispatched"] = False
+    state["ci_parity_missing_resume_count"] = 0
+    state["status"] = "running"
+    state["blocker"] = None
 
 
 def _preflight_ci_parity_resume(
@@ -2167,7 +2179,7 @@ def validate_reviewer_findings(findings: object) -> list | None:
         if not isinstance(row.get("suggestion"), (str, type(None))):
             return None
     try:
-        encoded = _storable_json(findings)
+        encoded = _strict_json(findings)
     except ValueError:
         return None
     if len(encoded.encode()) > _MAX_REVIEWER_FINDINGS_BYTES:
@@ -2480,10 +2492,21 @@ def conduct(opts: ConductOptions) -> ConductResult:
                 state["plan_content_hash"] = current_hash
             _persist_state(opts, state)
 
-        # Phase 3 awaiting_ci_parity preflight branch. Fires BEFORE phase
-        # parsing because the gate is plan-complete by construction.
+        # A ci-parity request is made only when every phase is done, so it
+        # stands only while the window still has no unfinished phase. A plan
+        # edit or an unticked Progress entry since then withdraws it: the
+        # phases run first and the gate is requested again at the end.
         if state.get("status") == "awaiting_ci_parity":
-            return _preflight_ci_parity_resume(opts, state)
+            if prefix_error is None:
+                _rebind_completed_positions(state, phases)
+            unfinished = prefix_error is None and len(phases) > len(
+                state.get("completed_phases") or []
+            )
+            if not (unfinished and (opts.resume or opts.skip_ci_parity)):
+                return _preflight_ci_parity_resume(opts, state)
+            _withdraw_ci_parity_request(state)
+            if not opts.skip_ci_parity:
+                opts = replace(opts, run_ci_parity=True)
 
         if prefix_error is not None:
             return _phase_prefix_mismatch_result(opts, state, prefix_error)

@@ -20,12 +20,11 @@
 #     wording (`convergence-ledger: …`, `gate_run_bounded: …`, `run-gate: …`).
 #     The caller decides what to do with a refusal; this function never exits.
 #   gauntlet_path_is_untracked <path> [<checkout-root>]
-#     The one scrubbed-Git trackedness query for `.gauntlet/` state (round 2
-#     of the ledger-state-schema gauntlet: three hand-written copies had
-#     drifted). Exit 0 untracked, 1 tracked, 2 indeterminate, 3 outside
+#     The one scrubbed-Git trackedness query for `.gauntlet/` state, so no
+#     caller keeps a hand-written copy that can drift. Exit 0 untracked, 1 tracked, 2 indeterminate, 3 outside
 #     <checkout-root> (only when a root is named). See the function.
 #   gauntlet_state_path_writable <path> <label> [file|directory] [<checkout-root>]
-#     The one safe-to-write predicate (round 3): the symlink guard, the type
+#     The one safe-to-write predicate: the symlink guard, the type
 #     check (a file must have one hard link) and the trackedness query above,
 #     composed once. Exit 0 writable,
 #     1 symlink refusal, 2 wrong type, 3 tracked, 4 indeterminate.
@@ -331,14 +330,14 @@ gauntlet_assert_no_symlink() {
 #   3  outside <checkout-root>; returned only when a root is named, so the
 #      caller decides whether a write outside the reviewed checkout is in scope
 #
-# GIT SPELLS THE PATH (round 3). The deepest existing ancestor is handed to
+# GIT SPELLS THE PATH. The deepest existing ancestor is handed to
 # Git, which answers both the checkout's top level and the ancestor's place
 # below it (`--show-prefix`); the components that do not exist yet are
-# appended as typed. Round 2 spelled that ancestor with `pwd -P` and compared
-# the string with Git's top level, but Bash's `pwd -P` keeps the typed letter
+# appended as typed. Spelling that ancestor with `pwd -P` and comparing the
+# string with Git's top level fails: Bash's `pwd -P` keeps the typed letter
 # case while Git prints the on-disk case, so on a case-insensitive volume a
-# wrong-case spelling of the checkout answered "indeterminate" (or "outside"
-# with a named root). Every string compared here now comes from Git, so case,
+# wrong-case spelling of the checkout would answer "indeterminate" (or
+# "outside" with a named root). Every string compared here comes from Git, so case,
 # `./`, `//`, a relative form and a symlinked prefix all reach the verdict of
 # the file the path names; the `:(icase,literal)` lookup makes the case of the
 # appended components irrelevant too. Symlinks inside the checkout are
@@ -351,10 +350,10 @@ gauntlet_assert_no_symlink() {
 # work tree is "outside" unless it lies inside a Git directory or physically
 # under the root, both indeterminate.
 #
-# GIT RUNS IN AN EMPTY ENVIRONMENT (round 3). `env -i` passes only PATH, for
+# GIT RUNS IN AN EMPTY ENVIRONMENT. `env -i` passes only PATH, for
 # a `git` that is a wrapper script, and HOME and XDG_CONFIG_HOME, which locate
-# `safe.directory`; none of them changes a pathspec. Round 2 removed six named
-# variables and missed GIT_LITERAL_PATHSPECS, under which Git reads the
+# `safe.directory`; none of them changes a pathspec. Removing named variables
+# instead misses one such as GIT_LITERAL_PATHSPECS, under which Git reads the
 # `:(icase,literal)` prefix as filename text and calls every tracked path
 # untracked. Git honours many such variables (the pathspec modes, the
 # GIT_CONFIG_* overrides, GIT_CEILING_DIRECTORIES), so a list of names to
@@ -438,7 +437,7 @@ gauntlet_path_is_untracked() {
 
 # gauntlet_state_path_writable <path> <label> [file|directory] [<checkout-root>]
 # — the whole safe-to-write predicate for gauntlet state, so no caller
-# assembles its own (round 3): gauntlet_assert_no_symlink, then the expected
+# assembles its own: gauntlet_assert_no_symlink, then the expected
 # type when the path exists, then gauntlet_path_is_untracked.
 #
 #   0  writable: absent or of the expected type (default `file`, with a

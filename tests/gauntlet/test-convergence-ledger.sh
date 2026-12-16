@@ -1540,6 +1540,51 @@ sv_err="$("$LEDGER_SCRIPT" --ledger "$SV_OLD" --target "branch:sv" --count 1 --s
 assert_eq "$(printf '%s\n' "$sv_err" | grep -c 'warning')" "1" "schema_version: a future value warns once per call"
 assert_eq "$(jq -r '.schema_version' "$SV_OLD")" "99" "schema_version: a future value is never rewritten"
 
+# Every numeric ledger field the reader takes as an integer, across literal
+# forms jq parses: only canonical decimal of at most 15 digits is one, since
+# jq prints the literal back and bash compares that text. Each field is tried
+# on a zero-round ledger (version and root fields, read before the no-rounds
+# short-circuit) and on a one-round ledger (last-round fields).
+sv_cell_ledger() {
+	local field="$1" token="$2" rounds='[]'
+	local version=2 loop=1 count=3
+	case "$field" in
+	schema_version) version="$token" ;;
+	loop_counter) loop="$token" ;;
+	count)
+		count="$token"
+		rounds='[{"count":COUNT,"structural_tally":0,"local_tally":3,"pass_type":"confirm","quarantine_size":0,"unresolved_gates":0}]'
+		;;
+	esac
+	rounds="${rounds/COUNT/$count}"
+	printf '{"schema_version":%s,"target":"branch:sv","cap":10,"k":2,"loop_counter":%s,"rounds":%s}\n' \
+		"$version" "$loop" "$rounds" >"$SV_CELL"
+}
+SV_CELL="$SV_BASE/.gauntlet/sv-cell.json"
+for sv_field in schema_version loop_counter count; do
+	for sv_token in Infinity -Infinity NaN 1e400 1E+2 1.0 1000000000000000 100000000000000000000; do
+		sv_cell_ledger "$sv_field" "$sv_token"
+		set +e
+		"$LEDGER_SCRIPT" --last-decision --ledger "$SV_CELL" --target "branch:sv" >/dev/null 2>&1
+		sv_rc=$?
+		set -e
+		assert_eq "$sv_rc" "2" "ledger integer: $sv_field $sv_token is not an integer"
+	done
+	sv_cell_ledger "$sv_field" 2
+	set +e
+	"$LEDGER_SCRIPT" --last-decision --ledger "$SV_CELL" --target "branch:sv" >/dev/null 2>&1
+	sv_rc=$?
+	set -e
+	assert_ne "$sv_rc" "2" "ledger integer: $sv_field 2 is an integer"
+done
+sv_cell_ledger schema_version 999999999999999
+sv_err="$("$LEDGER_SCRIPT" --last-decision --ledger "$SV_CELL" --target "branch:sv" 2>&1 >/dev/null || true)"
+assert_eq "$(printf '%s\n' "$sv_err" | grep -c 'exceeds supported version')" "1" "ledger integer: a 15-digit future schema_version still warns and reads"
+for sv_arg in 1000000000000000 08 -1 1e2; do
+	assert_nonzero_exit "ledger integer: --count $sv_arg is a usage error" \
+		"$LEDGER_SCRIPT" --ledger "$SV_CELL.args" --target "branch:sv" --count "$sv_arg" --structural 0 --local 0 --pass-type confirm --quarantine 0
+done
+
 # --- 19. Backward compat: --resume (append + --last-decision) on a
 #         pre-change ledger file lacking the new fields (no fixed_keys key
 #         at all, matching a ledger written before Phase 3 shipped) --------
@@ -2484,7 +2529,7 @@ else
 	fail "R12-F9i: ledger-promote.jq differs between plugins/skein and plugins/skein-codex"
 fi
 
-# --- gauntlet_path_is_untracked: one trackedness predicate (round 2) --------
+# --- gauntlet_path_is_untracked: one trackedness predicate -------------------
 # Invariant: every `.gauntlet/` writer and cleanup asks state-path-guard.sh's
 # gauntlet_path_is_untracked, which classifies the PHYSICAL path, so a relative
 # or symlinked-prefix spelling of a path gets the verdict of its physical twin.
@@ -2589,8 +2634,8 @@ UT_CELLS=(
 	"wrong-case cwd, relative absent file under absent dirs|$(ut_ci "$UT_ROOT/REAL/REPO" "$UT_REPO")|new1/x.json|||0"
 )
 # Every Git pathspec mode a caller can export must leave the verdict alone,
-# on every path kind the table covers (round 3: GIT_LITERAL_PATHSPECS made
-# the `:(icase,literal)` prefix filename text, so tracked paths read as
+# on every path kind the table covers (GIT_LITERAL_PATHSPECS, for one, makes
+# the `:(icase,literal)` prefix filename text, so tracked paths would read as
 # untracked). The same holds for a config override that would redirect Git.
 for ut_assign in GIT_LITERAL_PATHSPECS=1 GIT_GLOB_PATHSPECS=1 GIT_NOGLOB_PATHSPECS=1 GIT_ICASE_PATHSPECS=1 \
 	GIT_CONFIG_PARAMETERS="'core.worktree'='$UT_ROOT'" GIT_CEILING_DIRECTORIES="$UT_REPO"; do
@@ -2639,7 +2684,7 @@ ut_copies="$(grep -l 'ls-files -- ":(icase,literal)' \
 assert_eq "$ut_copies" "plugins/skein-codex/skills/review-gauntlet/lib/state-path-guard.sh plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh " \
 	"R2-UT-one-copy: the scrubbed-Git trackedness query lives only in state-path-guard.sh"
 
-# --- gauntlet_state_path_writable: one safe-to-write predicate (round 3) ----
+# --- gauntlet_state_path_writable: one safe-to-write predicate --------------
 # Invariant: a gauntlet state write is allowed iff gauntlet_assert_no_symlink
 # passes, an existing path has the expected type (a file with one hard link,
 # since a redirection truncates every name of the inode), and the path is untracked
@@ -2720,7 +2765,7 @@ assert_eq "$ut_direct" "plugins/skein-codex/skills/review-gauntlet/lib/convergen
 # Every documented write of state read back after its round names the
 # predicate in the same prose paragraph or fenced block. The grep above only
 # sees a site that calls the trackedness query directly; a site that skips
-# trackedness altogether (the round-4 oids.json write) passes it.
+# trackedness altogether (an oids.json write without it, say) passes it.
 ut_skill_unit() {
 	awk -v anchor="$2" '
 		function flush() {

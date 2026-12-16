@@ -389,8 +389,8 @@ _ABSENT = object()
 
 
 # stored schema_version -> version every later save writes. Only a genuine
-# integer above the current version survives: a save never relabels a newer
-# writer's file as older.
+# integer above the current version, of at most 15 digits, survives: a save
+# never relabels a newer writer's file as older.
 @pytest.mark.parametrize(
     ("stored", "saved"),
     [
@@ -404,8 +404,27 @@ _ABSENT = object()
         ("4", 3),
         (4.0, 3),
         (None, 3),
+        (10**15 - 1, 10**15 - 1),
+        (10**15, 3),
+        (10**4000, 3),
+        (-4, 3),
     ],
-    ids=["absent", "1", "2", "3", "4", "99", "true", "string-4", "float-4", "null"],
+    ids=[
+        "absent",
+        "1",
+        "2",
+        "3",
+        "4",
+        "99",
+        "true",
+        "string-4",
+        "float-4",
+        "null",
+        "15-digits",
+        "16-digits",
+        "4001-digits",
+        "negative",
+    ],
 )
 def test_save_never_downgrades_a_newer_schema_version(repo, monkeypatch, stored, saved):
     plan = _plan(repo)

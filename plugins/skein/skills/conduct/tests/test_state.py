@@ -584,11 +584,16 @@ def test_finding_with_a_lone_surrogate_is_never_stored(field, escape, rendered):
     assert row_line.startswith(f"| 2{rendered} |")
     if field in ("category", "severity"):
         assert rendered in row_line
+    if lone:
+        # Strict JSON cannot carry the label's lone surrogate either, and a
+        # label is no advisory field to drop, so the save fails.
+        with pytest.raises(RuntimeError, match="not saved"):
+            conductor._state_text_within_read_cap(state)
+        state["completed_phases"][0]["label"] = "2"
     saved = conductor._state_text_within_read_cap(state)
     if lone:
         assert "reviewer_findings" not in state["completed_phases"][0]
-    else:
-        assert _strict_loads(saved) == state
+    assert _strict_loads(saved) == state
 
 
 _CONTROL_CHARS = [chr(c) for c in [*range(0x20), *range(0x7F, 0xA0)]]
@@ -677,8 +682,14 @@ def test_accepted_findings_always_save_as_strict_json(
     assert loaded == state
 
 
-@pytest.mark.parametrize("name", sorted(_NON_STRICT))
-def test_state_value_strict_json_cannot_carry_is_not_saved(tmp_path, monkeypatch, name):
+@pytest.mark.parametrize("field", ["last_summary", "blocker", "extra"])
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested"])
+@pytest.mark.parametrize("name", sorted(_NOT_STORABLE))
+def test_state_value_strict_json_cannot_carry_is_not_saved(
+    tmp_path, monkeypatch, name, nested, field
+):
+    """Any state field, not only reviewer findings: a lone surrogate is as
+    unsaveable as NaN, since jq rejects the whole file for its escape."""
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     opts = conductor.ConductOptions(
         plan_path=tmp_path / "plan.md",
@@ -689,8 +700,9 @@ def test_state_value_strict_json_cannot_carry_is_not_saved(tmp_path, monkeypatch
     sp = conductor._state_path(opts)
     prior = sp.read_bytes()
     with pytest.raises(RuntimeError, match="not saved"):
+        value = _HOSTILE_VALUES[name]
         conductor._persist_state(
-            opts, {"status": "running", "last_summary": [_HOSTILE_VALUES[name]]}
+            opts, {"status": "running", field: [value] if nested else value}
         )
     assert sp.read_bytes() == prior
 

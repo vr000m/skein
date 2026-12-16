@@ -1600,7 +1600,7 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'design_delta_write_path_is_untracked() {' \
 	"Codex mirror: sink defines one trackedness helper inside the executable fence"
 assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_state_path_writable "$target" design-delta-sink file "$REPO_ROOT" || rc=$?' \
 	"Codex mirror: the sink write helper delegates to state-path-guard.sh's one writable predicate"
-assert_grep_fixed "$CODEX_SKILL_MD" '[[ -f "$target" && ! -L "$target" ]]' \
+assert_grep_fixed "$CODEX_SKILL_MD" '[[ -f "$1" && ! -L "$1" ]] && design_delta_write_path_is_untracked "$1"' \
 	"Codex mirror: the sink write predicate refuses non-regular targets"
 assert_grep_fixed "$CODEX_SKILL_MD" '-u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR' \
 	"Codex mirror: trackedness checks scrub caller Git repository and index overrides"

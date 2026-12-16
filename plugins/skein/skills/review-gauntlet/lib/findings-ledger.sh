@@ -20,6 +20,8 @@ set -euo pipefail
 unset CDPATH
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=plugins/skein/skills/review-gauntlet/lib/gauntlet-common.sh disable=SC1091
+. "$SCRIPT_DIR/gauntlet-common.sh"
 # shellcheck source=plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
 . "$SCRIPT_DIR/state-path-guard.sh"
 
@@ -132,7 +134,7 @@ validate_ledger() {
 	0 | 5) ;;
 	*) fail "the convergence reader refuses the ledger at $ledger_path: ${reader_err##*$'\n'}" ;;
 	esac
-	effective_version="$(jq -er --argjson max "$LEDGER_SCHEMA_VERSION" '
+	effective_version="$(jq -er --argjson max "$LEDGER_SCHEMA_VERSION" "$GC_JQ_LEDGER_INT"'
 		def keys_ok:
 			type == "array" and all(.[]; type == "string" and length > 0);
 		def optional_keys($field):
@@ -142,7 +144,7 @@ validate_ledger() {
 		   (all(.rounds[]; type == "object" and optional_keys("present_keys") and optional_keys("claimed_keys")) | not)
 		then error("invalid convergence ledger shape") else . end
 		| (if has("schema_version") then .schema_version else 1 end)
-		| if type != "number" or floor != . then error("schema_version must be an integer")
+		| if (ledger_int | not) then error("schema_version must be an integer")
 		  elif . > $max then tostring
 		  else "known" end
 	' <<<"$ledger")" || fail "cannot read ledger at $ledger_path"
@@ -346,9 +348,9 @@ render_table() {
 		quarantine_path="$run_dir/round-$round/quarantine.jsonl"
 		guard_regular "$quarantine_path"
 		if [[ ! -f "$quarantine_path" ]]; then
-			legacy_quarantine="$(jq -er '
+			legacy_quarantine="$(jq -er "$GC_JQ_LEDGER_INT"'
 				(.rounds[-1].quarantine_size // 0)
-				| select(type == "number" and . >= 0 and floor == .)
+				| select(ledger_int and . >= 0)
 			' <<<"$ledger")" || fail "invalid last-round quarantine_size at $ledger_path"
 			break
 		fi

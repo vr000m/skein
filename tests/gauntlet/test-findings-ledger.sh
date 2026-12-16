@@ -999,7 +999,7 @@ repeat() { printf '%*s' "$2" '' | tr ' ' "$1"; }
 # Guardrail 8 listing (its row's round cycling over every completed round),
 # whether a round showed the key, and state from an unfinished round: a
 # stray round-4/quarantine.jsonl the ledger never appended, and a Guardrail 8
-# row whose round is 4, 0 or a string. That state never defers a key (round 3).
+# row whose round is 4, 0 or a string. That state never defers a key.
 deferred_space() {
 	local lib="$1" p="$2" tracking g8 pattern i r T S L key want cells=0 bad=0
 	local seen_keys want_all got_all stray_round
