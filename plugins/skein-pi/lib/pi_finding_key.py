@@ -52,3 +52,33 @@ def finding_key(file: object, line: object, category: object, summary: object):
     ]
     pre_image = b"\x1f".join(str(len(part)).encode() + b":" + part for part in parts)
     return hashlib.sha1(pre_image, usedforsecurity=False).hexdigest()
+
+
+def _holds_lone_high_surrogate(value: object) -> bool:
+    """Whether any string in ``value``, key or value at any depth, holds a
+    lone high surrogate. Iterative, so a deeply nested row cannot exhaust
+    the recursion limit."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if _HIGH_SURROGATES.search(item):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
+
+
+def row_key(row: object):
+    """``finding_key`` for one finding row, read as ``finding-key.sh`` reads
+    its JSONL line. jq rejects the whole line when any string in it holds a
+    lone high surrogate, ``line`` and ``evidence`` included, so such a row,
+    like a non-object, gets ``None``."""
+    if not isinstance(row, dict) or _holds_lone_high_surrogate(row):
+        return None
+    return finding_key(
+        row.get("file"), row.get("line"), row.get("category"), row.get("summary")
+    )

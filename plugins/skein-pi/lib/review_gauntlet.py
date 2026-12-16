@@ -406,12 +406,7 @@ def validate_fixer_result(
             finding.get("file"),
             _line_key(finding.get("line")),
             finding.get("category"),
-            pi_finding_key.finding_key(
-                finding.get("file"),
-                None,
-                finding.get("category"),
-                finding.get("summary"),
-            ),
+            pi_finding_key.row_key(finding),
         )
         for finding in expected_findings
     }
@@ -420,9 +415,7 @@ def validate_fixer_result(
             claim["file"],
             _line_key(claim["line"]),
             claim["category"],
-            pi_finding_key.finding_key(
-                claim["file"], None, claim["category"], claim["summary"]
-            ),
+            pi_finding_key.row_key(claim),
         )
         if key[3] is None or key not in expected:
             raise ValueError("fixer_claim_not_in_batch")

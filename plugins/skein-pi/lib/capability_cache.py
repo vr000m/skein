@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from pi_ledger import read_regular_text
+from pi_fileutil import read_regular_text
 
 SCHEMA_VERSION = 1
 STABLE_STATUS = "unavailable"

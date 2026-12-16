@@ -32,9 +32,7 @@ def shell_keys(rows):
 
 
 def py_key(row):
-    return pi_findings.finding_key(
-        row.get("file"), row.get("line"), row.get("category"), row.get("summary")
-    )
+    return pi_findings.row_key(row)
 
 
 def row(file="a.py", line=1, category="logic", summary="bug", **extra):
@@ -208,9 +206,7 @@ def test_shared_six_hex_prefix_gets_eight_hex_ids(monkeypatch):
         "two": "abcdef" + "2" * 34,
         "other": "123456" + "3" * 34,
     }
-    monkeypatch.setattr(
-        pi_findings, "finding_key", lambda f, ln, c, summary: keys[summary]
-    )
+    monkeypatch.setattr(pi_findings, "row_key", lambda r: keys[r["summary"]])
     report = pi_findings.derive_findings(
         ledger_of(outcome(gate([row(summary=s) for s in keys])))
     )
@@ -241,9 +237,7 @@ def shell_ids(keys):
 
 def py_ids(keys, monkeypatch):
     by_summary = {str(i): key for i, key in enumerate(keys)}
-    monkeypatch.setattr(
-        pi_findings, "finding_key", lambda f, ln, c, summary: by_summary[summary]
-    )
+    monkeypatch.setattr(pi_findings, "row_key", lambda r: by_summary[r["summary"]])
     report = pi_findings.derive_findings(
         ledger_of(outcome(gate([row(summary=s) for s in by_summary])))
     )
@@ -438,7 +432,7 @@ def test_write_findings_cli(tmp_path):
 
 @pytest.mark.parametrize("encoding", ["utf-8", "ascii"])
 @pytest.mark.parametrize(
-    "field", [{"summary": "x\udc00y"}, {"file": "a\udfff.py"}, {"line": "\ud800"}]
+    "field", [{"summary": "x\udc00y"}, {"file": "a\udfff.py"}, {"line": "\udc00"}]
 )
 def test_write_findings_cli_prints_table_for_lone_surrogates(tmp_path, field, encoding):
     path = tmp_path / "gauntlet.json"
@@ -586,6 +580,43 @@ def test_lone_high_surrogate_gets_no_key_like_shell(line):
         assert shell_keys_raw([line]) == []
 
 
+# A lone high surrogate outside file, category and summary: jq rejects the
+# whole JSONL line, so the shell keys nothing and Pi must agree.
+LONE_HIGH_SURROGATE_ELSEWHERE_JSON = [
+    r'{"file":"x.py","category":"Logic","summary":"Bug","line":"\ud800"}',
+    r'{"file":"x.py","category":"Logic","summary":"Bug","evidence":"e\udbff"}',
+    r'{"file":"x.py","category":"Logic","summary":"Bug","extra":[{"y":"\ud800"}]}',
+    r'{"file":"x.py","category":"Logic","summary":"Bug","\ud800":1}',
+]
+
+
+@pytest.mark.parametrize("line", LONE_HIGH_SURROGATE_ELSEWHERE_JSON)
+def test_lone_high_surrogate_anywhere_in_row_gets_no_key_like_shell(line):
+    assert py_key(json.loads(line)) is None
+    if jq_rejects_lone_surrogates():
+        assert shell_keys_raw([line]) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        r'{"file":"x.py","category":"Logic","summary":"Bug","line":"\udc00"}',
+        r'{"file":"x.py","category":"Logic","summary":"Bug","evidence":"\ud83d\ude00"}',
+    ],
+)
+def test_other_fields_without_lone_high_surrogate_key_like_shell(line):
+    expected = shell_keys_raw([line])
+    assert expected
+    assert py_key(json.loads(line)) == expected[0]
+
+
+def test_deeply_nested_row_keys_without_recursion_error():
+    nested: object = "leaf"
+    for _ in range(5_000):
+        nested = [nested]
+    assert py_key({"file": "x.py", "summary": "s", "extra": nested})
+
+
 @pytest.mark.parametrize("line", LONE_LOW_SURROGATE_JSON)
 def test_lone_low_surrogate_keys_like_shell(line):
     expected = shell_keys_raw([line])
@@ -726,11 +757,14 @@ def test_render_table_matches_shell_table(summary, file):
     assert pi_findings.render_table(report) == shell_table(report)
 
 
-def test_report_contract_skips_findings_when_no_ledger_exists(tmp_path):
+def test_report_contract_skips_findings_when_no_round_was_appended(tmp_path):
     skill = (REPO / "plugins/skein-pi/skills/review-gauntlet/SKILL.md").read_text()
     contract = skill.split("## Report contract", 1)[1]
-    assert "where the target's ledger file exists" in " ".join(contract.split())
-    assert "never creates a ledger" in contract
+    flat = " ".join(contract.split())
+    assert "after this invocation appended at least one round" in flat
+    assert "where the target's ledger file exists" not in flat
+    assert "even when an earlier run's ledger exists" in flat
+    assert "never creates a ledger" in flat
     step = " ".join(contract.split("A `zero_runnable_gates`", 1)[0].split())
     assert "`python3 -E -s <skill dir>/../../lib/pi_findings.py <ledger path>`" in step
     assert "this installed skill's directory" in step

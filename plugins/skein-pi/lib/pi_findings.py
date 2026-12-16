@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from pi_finding_key import finding_key
+from pi_finding_key import row_key
 from pi_ledger import PiLedger, _read_regular, _write
 
 FINDINGS_SCHEMA_VERSION = 1
@@ -64,12 +64,7 @@ def _round_keys(entries: object) -> dict[str, dict[str, object]]:
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        key = finding_key(
-            entry.get("file"),
-            entry.get("line"),
-            entry.get("category"),
-            entry.get("summary"),
-        )
+        key = row_key(entry)
         if key is not None:
             keyed.setdefault(key, entry)
     return keyed
@@ -92,12 +87,7 @@ def derive_findings(ledger: dict) -> dict:
                 if not isinstance(row, dict):
                     skipped += 1
                     continue
-                key = finding_key(
-                    row.get("file"),
-                    row.get("line"),
-                    row.get("category"),
-                    row.get("summary"),
-                )
+                key = row_key(row)
                 if key is None:
                     skipped += 1
                     continue
