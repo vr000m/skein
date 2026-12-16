@@ -873,3 +873,71 @@ def test_write_findings_writes_strict_json_or_refuses(tmp_path, source, field, k
         ["jq", "-e", "."], input=text.encode(), capture_output=True, check=False
     )
     assert probe.returncode == 0, probe.stderr
+
+
+def _proposal(claimed, patches):
+    return {
+        "schema_version": 1,
+        "status": "ok",
+        "summary": "done",
+        "claimed": claimed,
+        "patches": patches,
+        "blast_radius": "local",
+    }
+
+
+def _claim(file):
+    return row(file=file, root_cause="c", regression_test="t")
+
+
+def _patch(file):
+    return {"file": file, "old_text": "a", "new_text": "b"}
+
+
+# (claim files, patch files, verified files) -> claim files persisted.
+LANDED_CELLS = {
+    "no-patches": (["a.py"], [], ["a.py"], []),
+    "patch-applied": (["a.py"], ["a.py"], ["a.py"], ["a.py"]),
+    "patch-declined": (["a.py"], ["a.py"], [], []),
+    "other-file-verified": (["a.py", "b.py"], ["a.py"], ["a.py", "b.py"], ["a.py"]),
+    "one-of-two-verified": (["a.py", "b.py"], ["a.py", "b.py"], ["b.py"], ["b.py"]),
+    "both-verified": (
+        ["a.py", "b.py"],
+        ["a.py", "b.py"],
+        ["a.py", "b.py"],
+        ["a.py", "b.py"],
+    ),
+    "no-claims": ([], [], [], []),
+}
+
+
+@pytest.mark.parametrize(
+    ("claims", "patches", "verified", "landed"),
+    LANDED_CELLS.values(),
+    ids=list(LANDED_CELLS),
+)
+def test_only_landed_claims_reach_the_ledger(
+    tmp_path, claims, patches, verified, landed
+):
+    """A claim reaches the derived table as claimed only when a patch for its
+    file was applied and verified; any other claim leaves the finding open."""
+    import review_gauntlet
+
+    proposal = _proposal([_claim(f) for f in claims], [_patch(f) for f in patches])
+    persisted = review_gauntlet.landed_claims(proposal, verified)
+    assert [claim["file"] for claim in persisted] == landed
+    findings = [row(file=f) for f in claims] or [row(file="z.py")]
+    ledger = pi_ledger.PiLedger(tmp_path / "pi.json", "branch:x")
+    ledger.append(outcome(gate(findings), claimed=persisted))
+    records = pi_findings.derive_findings(ledger.read())["findings"]
+    assert sorted(r["file"] for r in records if r["status"] == "claimed") == landed
+
+
+def test_ledger_step_persists_only_landed_claims():
+    skill = (REPO / "plugins/skein-pi/skills/review-gauntlet/SKILL.md").read_text()
+    text = " ".join(skill.split())
+    assert (
+        "also pass `landed_claims(proposal, verified_files)` as the outcome's optional `claimed` key"
+        in text
+    )
+    assert "`validate_fixer_result`'s `claimed` list as the outcome's" not in text

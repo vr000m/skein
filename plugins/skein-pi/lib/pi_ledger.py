@@ -14,6 +14,18 @@ from pathlib import Path
 
 MAX_ROUNDS = 10
 TERMINAL = frozenset({"success", "partial", "degraded", "zero_runnable", "cap"})
+# The documented lists in docs/state-schema.md are drift-checked against these.
+ROUND_STATUSES = ("continue", "success", "partial", "degraded", "zero_runnable")
+GATE_STATUSES = ("passed", "findings", "skipped", "degraded")
+DECISIONS = (
+    "no-rounds",
+    "continue",
+    "success",
+    "partial",
+    "degraded",
+    "zero_runnable",
+    "cap",
+)
 
 
 def _guard(path: Path) -> None:
@@ -88,6 +100,8 @@ class PiLedger:
             if index < len(rounds) and outcome.get("status") in TERMINAL:
                 raise ValueError("round follows terminal Pi gauntlet decision")
         decision = value.get("decision")
+        if decision not in DECISIONS:
+            raise ValueError("invalid Pi gauntlet decision")
         if not rounds:
             if decision != "no-rounds":
                 raise ValueError("invalid empty Pi gauntlet decision")
@@ -122,13 +136,7 @@ class PiLedger:
     @staticmethod
     def _validate_round(outcome: dict[str, object]) -> None:
         status = outcome.get("status")
-        if status not in {
-            "continue",
-            "success",
-            "partial",
-            "degraded",
-            "zero_runnable",
-        }:
+        if status not in ROUND_STATUSES:
             raise ValueError("invalid Pi gauntlet round status")
         gates = outcome.get("gates")
         if not isinstance(gates, list) or not gates:
@@ -142,7 +150,7 @@ class PiLedger:
                 raise ValueError("duplicate Pi gauntlet gate")
             gate_names.add(gate["gate"])
             gate_status = gate.get("status")
-            if gate_status not in {"passed", "findings", "skipped", "degraded"}:
+            if gate_status not in GATE_STATUSES:
                 raise ValueError("invalid Pi gauntlet gate status")
             findings = gate.get("findings", [])
             if not isinstance(findings, list):

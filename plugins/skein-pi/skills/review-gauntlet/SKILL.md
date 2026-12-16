@@ -112,9 +112,12 @@ and stop on `zero_runnable`, `degraded`, `partial`, or other terminal states.
 Pass an outcome with only projected gates to `PiLedger.append`: sum their
 `findings_count` for the round count, never count advice. Preserve skipped and
 degraded gates in that outcome. When a fixer round produced a validated
-result, also pass `validate_fixer_result`'s `claimed` list as the outcome's
-optional `claimed` key (a list of finding objects). The ledger is state only:
-it does not replace gate reconciliation.
+result, also pass `landed_claims(proposal, verified_files)` as the outcome's
+optional `claimed` key (a list of finding objects), where `proposal` is what
+`validate_fixer_result` returned and `verified_files` names each file whose
+approved patches you applied and verified in the live diff. A claim with no
+patch for its file, or whose patch you declined or could not verify, is not
+persisted. The ledger is state only: it does not replace gate reconciliation.
 
 The fixer response must identify each claimed finding, its root cause, the
 regression test (or a one-line reason no test applies), and classify the blast

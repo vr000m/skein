@@ -441,3 +441,16 @@ def validate_fixer_result(
         ):
             raise ValueError("fixer_patch_invalid")
     return proposal
+
+
+def landed_claims(
+    proposal: Mapping[str, object], verified_files: Iterable[str]
+) -> list[dict[str, object]]:
+    """The validated claims a round may persist: those whose file has a patch
+    in ``proposal`` that the main session applied and verified, passed as
+    ``verified_files``. A claim alone is not evidence, so a claim with no
+    patch for its file, or whose patch was declined or failed verification,
+    is dropped."""
+    patched = {patch["file"] for patch in proposal["patches"]}
+    verified = set(verified_files) & patched
+    return [dict(claim) for claim in proposal["claimed"] if claim["file"] in verified]
