@@ -26,7 +26,8 @@
 #     <checkout-root> (only when a root is named). See the function.
 #   gauntlet_state_path_writable <path> <label> [file|directory] [<checkout-root>]
 #     The one safe-to-write predicate (round 3): the symlink guard, the type
-#     check and the trackedness query above, composed once. Exit 0 writable,
+#     check (a file must have one hard link) and the trackedness query above,
+#     composed once. Exit 0 writable,
 #     1 symlink refusal, 2 wrong type, 3 tracked, 4 indeterminate.
 #
 # Every function here gives the same verdict under bash 3.2, bash 5 and zsh.
@@ -440,21 +441,29 @@ gauntlet_path_is_untracked() {
 # assembles its own (round 3): gauntlet_assert_no_symlink, then the expected
 # type when the path exists, then gauntlet_path_is_untracked.
 #
-#   0  writable: absent or of the expected type (default `file`), no symlink,
-#      and untracked, or outside a named <checkout-root>
+#   0  writable: absent or of the expected type (default `file`, with a
+#      single link), no symlink, and untracked, or outside a named
+#      <checkout-root>
 #   1  refused by gauntlet_assert_no_symlink, whose diagnostic names <label>
-#   2  exists with another type, or the type word is unknown
+#   2  exists with another type, is a file with more than one hard link, or
+#      the type word is unknown
 #   3  tracked
 #   4  indeterminate
 #
 # Codes 2-4 print nothing; each caller words its own refusal.
 gauntlet_state_path_writable() {
-	local target="$1" label="${2:-state-path-guard}" kind="${3:-file}" root="${4:-}" rc=0
+	local target="$1" label="${2:-state-path-guard}" kind="${3:-file}" root="${4:-}" rc=0 probe links
 	case "$kind" in file | directory) ;; *) return 2 ;; esac
 	gauntlet_assert_no_symlink "$target" "$label" || return 1
 	if [[ -e "$target" || -L "$target" ]]; then
 		if [[ "$kind" == file ]]; then
 			[[ -f "$target" && ! -L "$target" ]] || return 2
+			# A second name for the inode can be a tracked file, and a
+			# redirection truncates the inode in place, changing that file.
+			probe="$target"
+			[[ "$probe" == /* ]] || probe="./$probe"
+			links="$(find "$probe" -prune -links +1 -print 2>/dev/null)" || return 4
+			[[ -z "$links" ]] || return 2
 		else
 			[[ -d "$target" && ! -L "$target" ]] || return 2
 		fi

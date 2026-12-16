@@ -500,6 +500,58 @@ run_suite() {
 	guardrail8_snapshot_space "$lib" "$p"
 	legacy_stamp_space "$lib" "$p"
 	guardrail8_temp_race "$lib" "$p"
+	reader_agreement_space "$lib" "$p"
+}
+
+# reader_agreement_space LIB PREFIX — findings-ledger.sh publishes a findings
+# file exactly for the ledgers the convergence reader (`--last-decision`)
+# accepts; a ledger the loop cannot read fails and leaves the prior file.
+# Cells cover each field the reader checks: root shape and version, root
+# integers and ids, and the last round's decision fields.
+reader_agreement_space() {
+	local lib="$1" p="$2" T L cell name ledger reader_rc before cells=0 bad=0 accepted=0
+	local good_round='{"count":0,"structural_tally":0,"local_tally":0,"pass_type":"full","quarantine_size":0,"unresolved_gates":0,"present_keys":[],"claimed_keys":[]}'
+	local -a space=(
+		"valid|{\"schema_version\":2,\"loop_counter\":1,\"rounds\":[$good_round]}"
+		"valid, no rounds|{\"schema_version\":2,\"loop_counter\":0,\"rounds\":[]}"
+		"valid, unstamped|{\"loop_counter\":1,\"rounds\":[$good_round]}"
+		"valid, empty earlier round|{\"schema_version\":2,\"loop_counter\":2,\"rounds\":[{},$good_round]}"
+		"empty last round, no loop_counter|{\"schema_version\":2,\"rounds\":[{}]}"
+		"empty last round|{\"schema_version\":2,\"loop_counter\":1,\"rounds\":[{}]}"
+		"no loop_counter|{\"schema_version\":2,\"rounds\":[$good_round]}"
+		"negative loop_counter|{\"schema_version\":2,\"loop_counter\":-1,\"rounds\":[$good_round]}"
+		"fractional cap|{\"schema_version\":2,\"loop_counter\":1,\"cap\":1.5,\"rounds\":[$good_round]}"
+		"string k|{\"schema_version\":2,\"loop_counter\":1,\"k\":\"2\",\"rounds\":[$good_round]}"
+		"bad run_id|{\"schema_version\":2,\"loop_counter\":1,\"run_id\":\"x\",\"rounds\":[$good_round]}"
+		"last round without pass_type|{\"schema_version\":2,\"loop_counter\":1,\"rounds\":[$(jq -c 'del(.pass_type)' <<<"$good_round")]}"
+		"last round fractional count|{\"schema_version\":2,\"loop_counter\":1,\"rounds\":[$(jq -c '.count = 0.5' <<<"$good_round")]}"
+		"last round string quarantine_size|{\"schema_version\":2,\"loop_counter\":1,\"rounds\":[$(jq -c '.quarantine_size = "0"' <<<"$good_round")]}"
+		"fractional schema_version|{\"schema_version\":1.5,\"loop_counter\":1,\"rounds\":[$good_round]}"
+		"rounds not an array|{\"schema_version\":2,\"loop_counter\":0,\"rounds\":{}}"
+	)
+	T="$(new_empty_checkout)"
+	L="$T/.gauntlet/ledger.json"
+	mkdir -p "${L%.json}/round-1" "${L%.json}/round-2"
+	for cell in "${space[@]}"; do
+		cells=$((cells + 1))
+		name="${cell%%|*}"
+		ledger="${cell#*|}"
+		jq -n '{schema_version: 2, loop_counter: 0, rounds: []}' >"$L"
+		run_findings "$lib" --ledger "$L"
+		before="$(shasum -a 256 "${L%.json}.findings.json")"
+		printf '%s\n' "$ledger" >"$L"
+		reader_rc=0
+		"$lib/convergence-ledger.sh" --last-decision --ledger "$L" >/dev/null 2>&1 || reader_rc=$?
+		run_findings "$lib" --ledger "$L"
+		if [[ "$reader_rc" -eq 0 || "$reader_rc" -eq 5 ]]; then
+			accepted=$((accepted + 1))
+			[[ "$RC" -eq 0 ]] || { bad=$((bad + 1)) && echo "  reader accepts, findings-ledger refused: $name ($ERR)"; }
+		elif [[ "$RC" -eq 0 || -n "$OUT" || "$(shasum -a 256 "${L%.json}.findings.json")" != "$before" ]]; then
+			bad=$((bad + 1)) && echo "  reader refuses (rc=$reader_rc), findings-ledger published: $name"
+		fi
+	done
+	assert_eq "$accepted" "4" "${p}the convergence reader accepts exactly the four valid ledger cells"
+	assert_eq "$bad" "0" "${p}findings-ledger.sh publishes only for ledgers the convergence reader accepts ($cells cells)"
 }
 
 # guardrail8_temp_race LIB PREFIX — --prepare-round's Guardrail 8 restore and

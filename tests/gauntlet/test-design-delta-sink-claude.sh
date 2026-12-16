@@ -733,10 +733,23 @@ done
 
 hardlink_mutant="$WORKDIR/hardlink-mutant.sh"
 sed 's/\[\[ "$links" == 1 \]\]/true/' "$SINK_FN" >"$hardlink_mutant"
+# The shared writable predicate also refuses a second hard link, so removing only the
+# sink's own check must stay safe; both layers have to go before the cell fails.
 if probe_private_temp_hardlink "$hardlink_mutant" .design-delta-items.; then
-	fail "mutation removing the single-link invariant survived the Claude items-temp hardlink cell"
+	pass "shared writable predicate still refuses the items-temp hardlink without the sink check"
 else
-	pass "Claude items-temp hardlink cell catches removal of the single-link invariant"
+	fail "removing only the sink single-link check let the items-temp hardlink through"
+fi
+nolink_lib="$WORKDIR/nolink-lib"
+mkdir -p "$nolink_lib"
+cp -R "$LIB"/. "$nolink_lib"/
+sed 's/\[\[ -z "$links" \]\] || return 2/true/' "$LIB/state-path-guard.sh" >"$nolink_lib/state-path-guard.sh"
+both_mutant="$WORKDIR/both-link-mutant.sh"
+sed "s#\"\${CLAUDE_PLUGIN_ROOT}\"/skills/review-gauntlet/lib/state-path-guard.sh#$nolink_lib/state-path-guard.sh#" "$hardlink_mutant" >"$both_mutant"
+if probe_private_temp_hardlink "$both_mutant" .design-delta-items.; then
+	fail "mutation removing both single-link checks survived the Claude items-temp hardlink cell"
+else
+	pass "Claude items-temp hardlink cell catches removal of both single-link checks"
 fi
 
 echo

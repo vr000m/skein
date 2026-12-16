@@ -2641,7 +2641,8 @@ assert_eq "$ut_copies" "plugins/skein-codex/skills/review-gauntlet/lib/state-pat
 
 # --- gauntlet_state_path_writable: one safe-to-write predicate (round 3) ----
 # Invariant: a gauntlet state write is allowed iff gauntlet_assert_no_symlink
-# passes, an existing path has the expected type, and the path is untracked
+# passes, an existing path has the expected type (a file with one hard link,
+# since a redirection truncates every name of the inode), and the path is untracked
 # (or outside a named root). The table crosses guard verdict x type x
 # trackedness x root mode, under bash and zsh, for both mirrors.
 UT_W="$UT_ROOT/w"
@@ -2651,9 +2652,14 @@ mkdir -p "$UT_W/.gauntlet/run" "$UT_W/.gauntlet/trackeddir" "$UT_W/real"
 printf 't\n' >"$UT_W/.gauntlet/tracked.json"
 printf 'u\n' >"$UT_W/.gauntlet/untracked.json"
 printf 't\n' >"$UT_W/.gauntlet/trackeddir/x.json"
-git -C "$UT_W" add -f -- .gauntlet/tracked.json .gauntlet/trackeddir/x.json
+printf 't\n' >"$UT_W/.gauntlet/tracked-linked.json"
+git -C "$UT_W" add -f -- .gauntlet/tracked.json .gauntlet/trackeddir/x.json .gauntlet/tracked-linked.json
 ln -s "$UT_W/.gauntlet/untracked.json" "$UT_W/.gauntlet/leaf-link.json"
 ln -s "$UT_W/real" "$UT_W/.gauntlet/dir-link"
+ln "$UT_W/.gauntlet/tracked-linked.json" "$UT_W/.gauntlet/hardlink.json"
+printf 'u\n' >"$UT_W/.gauntlet/untracked-twice.json"
+ln "$UT_W/.gauntlet/untracked-twice.json" "$UT_W/.gauntlet/untracked-twice-b.json"
+mkfifo "$UT_W/.gauntlet/fifo.json"
 # name|path|kind|root|expected (0 writable, 1 guard refusal, 2 type, 3 tracked, 4 indeterminate)
 UT_W_CELLS=(
 	"absent file|$UT_W/.gauntlet/new.json|file||0"
@@ -2666,6 +2672,10 @@ UT_W_CELLS=(
 	"file where a directory is expected|$UT_W/.gauntlet/untracked.json|directory||2"
 	"directory holding a tracked file|$UT_W/.gauntlet/trackeddir|directory||3"
 	"unknown type word|$UT_W/.gauntlet/new.json|fifo||2"
+	"untracked hard link to a tracked file|$UT_W/.gauntlet/hardlink.json|file||2"
+	"untracked hard link to a tracked file, root named|$UT_W/.gauntlet/hardlink.json|file|$UT_W|2"
+	"untracked file with a second link|$UT_W/.gauntlet/untracked-twice.json|file||2"
+	"fifo where a file is expected|$UT_W/.gauntlet/fifo.json|file||2"
 	"symlinked leaf|$UT_W/.gauntlet/leaf-link.json|file||1"
 	"symlinked parent|$UT_W/.gauntlet/dir-link/x.json|file||1"
 	"dot-dot component|$UT_W/.gauntlet/run/../new.json|file||1"

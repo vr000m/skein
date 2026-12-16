@@ -1680,6 +1680,11 @@ _CI_PARITY_EXTRAS = {
     "largest-finite-float": ("1e308", True),
     "valid-pair": ('"\\ud83d\\ude00"', True),
     "plain": ('"ok"', True),
+    # The stored report's share of the state file's 1 MiB read cap is 64 KiB
+    # as indented JSON; a compact array indents to several times its size.
+    "wide-array": ("[" + ",".join(["0"] * 180_000) + "]", False),
+    "long-string": ('"' + "a" * 70_000 + '"', False),
+    "string-within-share": ('"' + "a" * 30_000 + '"', True),
 }
 
 
