@@ -24,6 +24,7 @@ so the production write path is tested end-to-end.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -1662,6 +1663,111 @@ def test_ci_parity_malformed_result_file_handback(repo):
     )
     assert r.status == "schema_error"
     assert result_path.exists()  # malformed file is preserved for inspection
+
+
+# Extra report values, as raw JSON text, x whether conduct can store the report
+# whole: Python's parser accepts all of them, but strict JSON readers refuse
+# NaN, infinities and a lone surrogate escape (jq rejects a lone high one).
+_CI_PARITY_EXTRAS = {
+    "overflow-float": ("1e309", False),
+    "negative-overflow": ("-1e309", False),
+    "nan": ("NaN", False),
+    "infinity": ("Infinity", False),
+    "lone-high-surrogate": ('"\\ud800"', False),
+    "lone-low-surrogate": ('"\\udc00"', False),
+    "lone-surrogate-key": ('{"\\ud800": 1}', False),
+    "nested-overflow": ('[{"y": 1e309}]', False),
+    "largest-finite-float": ("1e308", True),
+    "valid-pair": ('"\\ud83d\\ude00"', True),
+    "plain": ('"ok"', True),
+}
+
+
+def _ci_parity_report_with(plan_id: str, written_at: float, raw_extra: str) -> str:
+    text = _ci_parity_report(plan_id, written_at, "passed")
+    return text.replace("}\n```", f', "x": {raw_extra}}}\n```')
+
+
+def _strict_state(repo: Path, plan: Path) -> dict:
+    def reject(token):
+        raise ValueError(f"non-strict token {token}")
+
+    text = _state_path(
+        ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
+    ).read_text()
+    assert not re.search(r"\\u[dD][89abAB][0-9a-fA-F]{2}(?!\\u[dD][c-fC-F])", text)
+    assert not re.search(r"(?<![0-9a-fA-F]{4})\\u[dD][c-fC-F][0-9a-fA-F]{2}", text)
+    return json.loads(text, parse_constant=reject)
+
+
+@pytest.mark.parametrize(
+    ("raw_extra", "storable"), _CI_PARITY_EXTRAS.values(), ids=list(_CI_PARITY_EXTRAS)
+)
+def test_ci_parity_result_file_conduct_cannot_store_is_malformed(
+    repo, raw_extra, storable
+):
+    """The resume returns a result and saves strict JSON; a report the state
+    file cannot carry is malformed and stays for inspection."""
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    written_at = time.time()
+    plan_id = _seed_awaiting_state(repo, plan, written_at)
+    result_path = _ci_parity_result_path(
+        ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: ""),
+        plan_id,
+    )
+    _write_ci_parity_result(
+        result_path, _ci_parity_report_with(plan_id, written_at, raw_extra)
+    )
+    opts = ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=StubSpawner(repo),
+        test_runner=StubTestRunner(),
+        ci_cmd="echo ci",
+        resume=True,
+    )
+    r = conduct(opts)
+    _strict_state(repo, plan)
+    if storable:
+        assert r.status == "complete"
+        assert not result_path.exists()
+    else:
+        assert r.status == "schema_error"
+        assert "malformed" in r.summary
+        assert result_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("raw_extra", "storable"), _CI_PARITY_EXTRAS.values(), ids=list(_CI_PARITY_EXTRAS)
+)
+def test_ci_parity_injected_report_conduct_cannot_store_is_schema_error(
+    repo, lock_counter, raw_extra, storable
+):
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+
+    def spawn(req: CIParitySpawnRequest) -> str:
+        text = _ci_parity_report_with(
+            req.plan_id, req.request_written_at_unix, raw_extra
+        )
+        return text.replace(
+            '"command_run": "echo ci"', f'"command_run": "{req.ci_cmd}"'
+        )
+
+    result = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing()]),
+            autonomous=True,
+            ci_cmd="echo ci",
+            ci_parity_spawn=spawn,
+        )
+    )
+    _strict_state(repo, plan)
+    assert result.status == ("complete" if storable else "schema_error")
 
 
 def test_ci_parity_result_file_symlink_is_schema_error(repo):

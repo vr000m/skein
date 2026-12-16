@@ -327,6 +327,73 @@ def test_record_completed_phase_keys_by_position_and_label(existing, expected_la
     assert state["phase_index"] == len(expected_labels)
 
 
+def _phases(*spec: tuple[str, str, bool]) -> list[Phase]:
+    return [
+        Phase(position, label, title, is_complete=done)
+        for position, (label, title, done) in enumerate(spec)
+    ]
+
+
+_DONE = ("1", "Done", True)
+_FIRST = ("2", "First", False)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    ["unchanged", "ticked-phase-removed", "ticked-phase-added", "two-added"],
+)
+@pytest.mark.parametrize(
+    "second",
+    [("2", "Second", False), ("2", "First", False), ("3", "Second", False)],
+    ids=["same-label", "same-label-and-title", "other-label"],
+)
+def test_next_phase_never_replaces_a_recorded_one(edit, second):
+    """A plan edit the resume window accepts may move a recorded phase; the
+    next phase's entry is appended and the recorded one survives intact."""
+    before = _phases(_DONE, _FIRST, second)
+    after = {
+        "unchanged": before,
+        "ticked-phase-removed": _phases(_FIRST, second),
+        "ticked-phase-added": _phases(("0", "Pre", True), _DONE, _FIRST, second),
+        "two-added": _phases(("a", "A", True), ("b", "B", True), _DONE, _FIRST, second),
+    }[edit]
+    first = before[1]
+    state: dict = {}
+    recorded = {
+        "index": first.position,
+        "label": first.label,
+        "title": first.title,
+        "commit_sha": "f" * 40,
+    }
+    conductor.record_completed_phase(state, dict(recorded), [])
+    window, error = conductor._phase_window(state, after)
+    assert error is None
+    conductor._rebind_completed_positions(state, window)
+    nxt = window[len(state["completed_phases"])]
+    assert (nxt.label, nxt.title) == second[:2]
+    conductor.record_completed_phase(
+        state,
+        {
+            "index": nxt.position,
+            "label": nxt.label,
+            "title": nxt.title,
+            "commit_sha": _SHA,
+        },
+        None,
+    )
+    entries = state["completed_phases"]
+    assert [(e["label"], e["title"], e["commit_sha"]) for e in entries] == [
+        (first.label, first.title, "f" * 40),
+        (nxt.label, nxt.title, _SHA),
+    ]
+    assert entries[0]["reviewer_findings"] == []
+    assert entries[0]["index"] == window[0].position
+    assert state["phase_index"] == 2
+    window, error = conductor._phase_window(state, after)
+    assert error is None
+    assert len(window) == len(entries)
+
+
 def _reviewer_report(**overrides) -> str:
     payload = {
         "role": "reviewer",
@@ -351,13 +418,29 @@ def _nested(depth: int) -> str:
     return "[" * depth + "]" * depth
 
 
+def _has_lone_surrogate(value) -> bool:
+    if isinstance(value, str):
+        return any("\ud800" <= ch <= "\udfff" for ch in value)
+    if isinstance(value, dict):
+        return any(
+            _has_lone_surrogate(k) or _has_lone_surrogate(v) for k, v in value.items()
+        )
+    if isinstance(value, list):
+        return any(_has_lone_surrogate(item) for item in value)
+    return False
+
+
 def _strict_loads(text: str):
-    """``json.loads`` that refuses the NaN and Infinity extensions."""
+    """``json.loads`` that refuses the NaN and Infinity extensions and a lone
+    surrogate escape, which jq rejects (``json.loads`` joins a valid pair)."""
 
     def reject(name: str):
         raise ValueError(f"non-standard JSON constant {name}")
 
-    return json.loads(text, parse_constant=reject)
+    value = json.loads(text, parse_constant=reject)
+    if _has_lone_surrogate(value):
+        raise ValueError("lone surrogate escape")
+    return value
 
 
 _DEPTH = conductor._MAX_REVIEWER_FINDINGS_DEPTH
@@ -451,7 +534,10 @@ _SURROGATE_ESCAPES = {
 @pytest.mark.parametrize(
     ("escape", "rendered"), _SURROGATE_ESCAPES.values(), ids=list(_SURROGATE_ESCAPES)
 )
-def test_accepted_finding_always_renders_as_utf8(field, escape, rendered):
+def test_finding_with_a_lone_surrogate_is_never_stored(field, escape, rendered):
+    """A lone surrogate is no validated review, since jq rejects its escape
+    in the saved file. Findings an older file already holds still render as
+    UTF-8 and are dropped on the next save."""
     row = {"category": "Bug", "severity": "Important", "finding": "x"}
     row_text = json.dumps(row)[:-1] + f', "{field}": "{escape}"}}'
     text = (
@@ -459,20 +545,46 @@ def test_accepted_finding_always_renders_as_utf8(field, escape, rendered):
         '{"role": "reviewer", "phase_position": 1, "phase_label": "2", '
         f'"findings": [{row_text}]}}\n```'
     )
-    findings = conductor.reviewer_findings_from_report(text, 1, "2")
-    assert findings is not None
     decoded = json.loads('"' + escape + '"')
-    assert findings[0][field] == decoded
+    lone = _has_lone_surrogate(decoded)
+    findings = conductor.reviewer_findings_from_report(text, 1, "2")
+    assert (findings is None) is lone
     state: dict = {}
     entry = {"index": 1, "label": "2" + decoded, "commit_sha": _SHA}
     conductor.record_completed_phase(state, entry, findings)
-    assert json.loads(conductor._state_text_within_read_cap(state)) == state
+    if lone:
+        assert "reviewer_findings" not in state["completed_phases"][0]
+        state["completed_phases"][0]["reviewer_findings"] = [row | {field: decoded}]
     table = conductor.render_reviewer_findings_table(state)
     table.encode("utf-8")
     row_line = table.splitlines()[2]
     assert row_line.startswith(f"| 2{rendered} |")
     if field in ("category", "severity"):
         assert rendered in row_line
+    saved = conductor._state_text_within_read_cap(state)
+    if lone:
+        assert "reviewer_findings" not in state["completed_phases"][0]
+    else:
+        assert _strict_loads(saved) == state
+
+
+_CONTROL_CHARS = [chr(c) for c in [*range(0x20), *range(0x7F, 0xA0)]]
+
+
+@pytest.mark.parametrize("field", ["label", "commit_sha", "category", "severity"])
+def test_reviewer_table_cells_carry_no_control_characters(field):
+    """Every C0 and C1 control character renders as a space."""
+    value = "a" + "".join(_CONTROL_CHARS) + "b"
+    finding = {"category": "Bug", "severity": "Minor", "finding": "x"}
+    phase = {"label": "1", "commit_sha": _SHA, "reviewer_findings": [finding]}
+    if field in ("label", "commit_sha"):
+        phase[field] = value
+    else:
+        finding[field] = value
+    table = conductor.render_reviewer_findings_table({"completed_phases": [phase]})
+    assert not [ch for ch in table if ch in _CONTROL_CHARS and ch != "\n"]
+    assert table.count("\n") == 2
+    assert "a b" in table
 
 
 _HOSTILE_VALUES = {
@@ -489,8 +601,11 @@ _HOSTILE_VALUES = {
 }
 # Values strict JSON cannot carry; no save may write one.
 _NON_STRICT = {"huge-int", "infinity", "negative-infinity", "nan"}
+# Values no stored reviewer finding may hold, preloaded or not: jq also
+# rejects a lone surrogate escape.
+_NOT_STORABLE = _NON_STRICT | {"lone-high-surrogate", "lone-low-surrogate"}
 # Values no accepted finding may hold, whatever field carries them.
-_UNSTORABLE = _NON_STRICT | {"deep-nesting", "big-string"}
+_UNSTORABLE = _NOT_STORABLE | {"deep-nesting", "big-string"}
 
 
 def _hostile_row(field: str, name: str, nested: bool) -> dict:
@@ -532,7 +647,7 @@ def test_accepted_findings_always_save_as_strict_json(
     conductor._persist_state(opts, state)
     loaded = _strict_loads(conductor._safe_read_state_text(conductor._state_path(opts)))
     stored = loaded["completed_phases"][0]
-    if accepted if route == "recorded" else name not in _NON_STRICT:
+    if accepted if route == "recorded" else name not in _NOT_STORABLE:
         assert stored["reviewer_findings"] == rows
     else:
         assert "reviewer_findings" not in stored
@@ -748,6 +863,29 @@ def test_saved_state_always_loads(tmp_path, monkeypatch, phases, pad_to, outcome
         "reviewer_findings" in entry for entry in loaded.get("completed_phases", [])
     ]
     assert has_findings == [outcome == "kept"] * phases
+
+
+@pytest.mark.parametrize("name_bytes", [1, 200, 242, 243, 250, 255])
+def test_atomic_write_saves_any_name_the_filesystem_accepts(tmp_path, name_bytes):
+    target = tmp_path / ("s" * name_bytes)
+    conductor.atomic_write_text(target, '{"status": "running"}')
+    assert _strict_loads(target.read_text()) == {"status": "running"}
+    assert [p.name for p in tmp_path.iterdir()] == [target.name]
+
+
+def test_state_save_fits_a_long_plan_stem(tmp_path, monkeypatch):
+    """The longest stem whose state and lock basenames fit 255 bytes."""
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    stem_bytes = 255 - len(".lock") - len("state-claude--123456789012.json")
+    opts = conductor.ConductOptions(
+        plan_path=tmp_path / ("p" * stem_bytes + ".md"),
+        repo_root=tmp_path,
+        spawn=lambda req: pytest.fail(f"unexpected spawn: {req.role}"),
+    )
+    conductor._persist_state(opts, {"status": "running"})
+    sp = conductor._state_path(opts)
+    assert len((sp.name + ".lock").encode()) == 255
+    assert _strict_loads(sp.read_text())["status"] == "running"
 
 
 def _fault_write(real, mode: str):
@@ -1246,6 +1384,61 @@ def test_repeated_phase_label_completes_every_phase(repo):
         (1, "1", "Second"),
     ]
     assert entries[0]["commit_sha"] != entries[1]["commit_sha"]
+
+
+def test_resume_after_an_earlier_phase_is_removed_keeps_the_recorded_phase(repo):
+    """Conduct wires the window rebind: the moved recorded phase survives."""
+    from marker import write_marker
+
+    done = "### Phase 1: Done\n\n- [x] done\n\n"
+    body = (
+        "# Scratch\n## Implementation Checklist\n\n"
+        f"{done}"
+        "### Phase 2: First\n\n**Test command:** `true`\n\n- [ ] a\n\n"
+        "### Phase 2: Second\n\n**Test command:** `true`\n\n- [ ] b\n"
+    )
+    plan = _scratch_plan(repo, body)
+    spawner = StubSpawner(repo)
+
+    def impl(req, r):
+        path = f"src/{req.phase_label}-{len(spawner.calls)}.py"
+        (r / "src").mkdir(exist_ok=True)
+        (r / path).write_text("v=1\n")
+        subprocess.run(["git", "add", path], cwd=r, check=True)
+        return _impl_report_for(req)
+
+    spawner.script("implementer", "2", 0, impl)
+    spawner.script("test-writer", "2", 0, lambda req, r: _test_report_for(req))
+
+    def run(resume: bool):
+        return conductor.conduct(
+            conductor.ConductOptions(
+                plan_path=plan,
+                repo_root=repo,
+                spawn=spawner,
+                test_runner=StubTestRunner(queue=[_passing()]),
+                resume=resume,
+                skip_ci_parity=True,
+            )
+        )
+
+    first = run(False)
+    first_entry = dict(first.state["completed_phases"][0])
+    assert (first_entry["title"], first_entry["index"]) == ("First", 1)
+    plan.write_text(plan.read_text().replace(done, "", 1))
+    write_marker(plan)
+    second = run(True)
+    entries = second.state["completed_phases"]
+    assert [(e["title"], e["commit_sha"]) for e in entries] == [
+        ("First", first_entry["commit_sha"]),
+        ("Second", entries[1]["commit_sha"]),
+    ]
+    assert [e["index"] for e in entries] == [0, 1]
+    opts = conductor.ConductOptions(
+        plan_path=plan, repo_root=repo, spawn=lambda req: pytest.fail("no spawn")
+    )
+    on_disk = json.loads(conductor._state_path(opts).read_text())
+    assert on_disk["completed_phases"] == entries
 
 
 def _impl_report_for(req) -> str:

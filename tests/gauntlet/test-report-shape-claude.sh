@@ -249,6 +249,10 @@ if [[ "$pm_line" -gt 0 && "$fr_line" -gt "$pm_line" ]]; then pass 'the OID write
 assert_eq "$(count_re "$GAUNTLET" '^if .*findings-ledger\.sh"? --ledger "\$ledger_path" &&$')" "1" 'exactly one terminal findings-ledger.sh write call'
 assert_eq "$(count_re "$GAUNTLET" 'findings_table="\$\(.*findings-ledger\.sh"? --table --ledger "\$ledger_path"\)"')" "1" 'the table is read from the persisted file in the same guarded call'
 has "$GAUNTLET" 'in place of the findings-fixed-per-round prose' 'the table replaces the findings-fixed-per-round prose'
+has "$GAUNTLET" 'So run the block below in one Bash call that first re-derives `ledger_path` exactly as in [Target and Resume Ledger](#target-and-resume-ledger)' 'the terminal findings block re-derives ledger_path in its own Bash call'
+guard_line="$(line_of "$GAUNTLET" '[[ -n "${ledger_path:-}" ]] ||')"
+call_line="$(line_of "$GAUNTLET" 'findings-ledger.sh --ledger "$ledger_path" &&')"
+if [[ "$guard_line" -gt 0 && "$call_line" -eq $((guard_line + 2)) ]]; then pass 'an unset ledger_path is named right before the findings-ledger call'; else fail "ordering: ledger_path guard ($guard_line) must sit right before the findings-ledger call ($call_line)"; fi
 has "$GAUNTLET" 'On every terminal ledger token, rebuild `<ledger-stem>.findings.json`' 'every terminal token rebuilds the findings file'
 has "$GAUNTLET" 'independent of `--report`' 'the table is independent of --report'
 has "$GAUNTLET" "Per-finding table unavailable. See the findings-ledger error." 'a failed rebuild falls back to the prose summary and names the error'

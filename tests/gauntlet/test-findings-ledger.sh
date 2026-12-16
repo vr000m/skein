@@ -495,6 +495,7 @@ run_suite() {
 	fixer_report_space "$lib" "$p"
 	table_footnote_space "$lib" "$p"
 	display_fallback "$lib" "$p"
+	display_type_space "$lib" "$p"
 	guardrail8_rerun_space "$lib" "$p"
 	guardrail8_snapshot_space "$lib" "$p"
 	legacy_stamp_space "$lib" "$p"
@@ -869,6 +870,55 @@ display_fallback() {
 	assert_eq "$(field_of "${L%.json}.findings.json" "$key" round_found)" "1" "${p}round_found stays the first round in the ledger"
 	assert_eq "$(field_of "${L%.json}.findings.json" "$key" file)" '"later-2.sh"' "${p}display fields fall back to the first later round with a row"
 	assert_eq "$(field_of "${L%.json}.findings.json" "$key" line)" "2" "${p}the fallback row supplies every display field"
+}
+
+# display_type_space LIB PREFIX — every findings file the writer publishes is
+# one --table renders: a present-findings.jsonl display field the key
+# producer would never key (non-string file, category or summary) fails the
+# rebuild and leaves the prior file; a string, null or absent one renders.
+display_type_space() {
+	local lib="$1" p="$2" T L S key field value row before cells=0 bad=0
+	T="$(new_empty_checkout)"
+	L="$T/.gauntlet/ledger.json"
+	S="$T/.gauntlet/ledger"
+	key="$(hex_key 201)"
+	mkdir -p "$S/round-1"
+	echo '{}' >"$S/round-1/reconciled.json"
+	jq -n --arg k "$key" '{schema_version: 2, target: "branch:display-type", cap: 10, k: 2, loop_counter: 1,
+		fixed_keys: [], pending_claims: [],
+		rounds: [{count: 1, structural_tally: 0, local_tally: 1, pass_type: "full",
+			quarantine_size: 0, unresolved_gates: 0, present_keys: [$k], claimed_keys: []}]}' >"$L"
+	for field in file category summary; do
+		for value in '"text"' null absent 7 true '[]' '{}' '"a|b"'; do
+			cells=$((cells + 1))
+			row="$(jq -cn --arg k "$key" '{key: $k, file: "f.sh", line: 1, category: "logic", summary: "s"}')"
+			if [[ "$value" == absent ]]; then
+				row="$(jq -c --arg f "$field" 'del(.[$f])' <<<"$row")"
+			else
+				row="$(jq -c --arg f "$field" --argjson v "$value" '.[$f] = $v' <<<"$row")"
+			fi
+			printf '{"key":"%s","file":"prior.sh","summary":"prior"}\n' "$key" >"$S/round-1/present-findings.jsonl"
+			run_findings "$lib" --ledger "$L"
+			before="$(shasum -a 256 "${L%.json}.findings.json")"
+			printf '%s\n' "$row" >"$S/round-1/present-findings.jsonl"
+			run_findings "$lib" --ledger "$L"
+			case "$value" in
+			'"text"' | null | absent | '"a|b"')
+				if [[ "$RC" -ne 0 ]]; then bad=$((bad + 1)) && echo "  accepted cell failed: $field=$value ($ERR)"; fi
+				run_findings "$lib" --table --ledger "$L"
+				if [[ "$RC" -ne 0 || "$(grep -c '^| F-' <<<"$OUT")" != 1 ]]; then bad=$((bad + 1)) && echo "  table failed: $field=$value ($ERR)"; fi
+				;;
+			*)
+				if [[ "$RC" -eq 0 || -n "$OUT" || "$(shasum -a 256 "${L%.json}.findings.json")" != "$before" ]]; then
+					bad=$((bad + 1)) && echo "  refused cell published: $field=$value"
+				fi
+				run_findings "$lib" --table --ledger "$L"
+				if [[ "$RC" -ne 0 ]]; then bad=$((bad + 1)) && echo "  prior file no longer renders: $field=$value"; fi
+				;;
+			esac
+		done
+	done
+	assert_eq "$bad" "0" "${p}every published findings file renders with --table over $cells display-field cells"
 }
 
 # new_empty_checkout — a git checkout with an empty .gauntlet/ directory.
