@@ -2629,7 +2629,7 @@ def test_start_blocks_when_completed_phase_window_has_an_unchecked_gap(repo):
         pytest.param(
             (), False, "blocked", "completed phase prefix", id="unchecked-gap"
         ),
-        pytest.param((), True, "complete", "ci-parity skipped", id="skip-gate"),
+        pytest.param((), True, "blocked", "completed phase prefix", id="skip-gate"),
     ],
 )
 def test_ci_parity_resume_checks_phase_window(

@@ -11,7 +11,7 @@ import subprocess
 import textwrap
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -1878,3 +1878,159 @@ def test_awaiting_ci_parity_rebinds_moved_recorded_phase(repo):
     )
     assert r.status == "awaiting_ci_parity"
     assert r.state["completed_phases"][0]["index"] == 1
+
+
+# The completion contract: a run ends ``complete`` (by consuming a passed
+# result, skipping the gate or never requesting it) only when the completed
+# phase prefix fits the plan and every phase in the window is recorded. A
+# prefix the plan no longer fits blocks before any status branch, whatever the
+# flags, and leaves a pending gate's state unsaved so a restored prefix
+# resumes that gate. A failed phase validation never records its phase. An
+# invocation without ``--resume`` against existing state that is not
+# awaiting_ci_parity only asks for a resume and runs no phase.
+_GATE_SPACE_STATUSES = ("awaiting_ci_parity", "ci_failed", "awaiting_user")
+
+
+def _gate_space_expected(window, resume, skip, status):
+    if window == "prefix-error":
+        return "blocked"
+    if status != "awaiting_ci_parity":
+        if not resume:
+            return "awaiting_user"
+        if window == "done":
+            return (
+                "complete"
+                if skip or status == "awaiting_user"
+                else ("awaiting_ci_parity")
+            )
+        return "awaiting_user"
+    if window == "done":
+        if skip:
+            return "complete"
+        return "awaiting_ci_parity" if resume else "blocked"
+    if resume or skip:
+        return "awaiting_user"
+    return "blocked"
+
+
+@pytest.mark.parametrize("validation", ["validation-ok", "validation-failed"])
+@pytest.mark.parametrize("status", _GATE_SPACE_STATUSES)
+@pytest.mark.parametrize("skip", [False, True], ids=["gate", "skip"])
+@pytest.mark.parametrize("resume", [False, True], ids=["fresh", "resume"])
+@pytest.mark.parametrize("window", ["prefix-error", "done", "unfinished"])
+def test_completion_contract_whole_space(
+    repo, window, resume, skip, status, validation
+):
+    body = _plan_with_phases(2).replace(
+        "- [ ] task 2", "**Validation cmd:** `check`\n\n- [ ] task 2"
+    )
+    plan = _plan_with_progress(
+        repo,
+        [
+            "- [x] Phase 1: Phase 1",
+            f"- [{'x' if window == 'done' else ' '}] Phase 2: Phase 2",
+        ],
+        body,
+    )
+    _seed_awaiting_state(repo, plan, time.time())
+    sp = _state_path(ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: ""))
+    seeded_state = json.loads(sp.read_text())
+    seeded_state["status"] = status
+    if window == "prefix-error":
+        seeded_state["completed_phases"][0]["title"] = "Renamed"
+    if status == "ci_failed":
+        seeded_state["ci_parity_dispatched"] = True
+        seeded_state["blocker"] = "ci-parity failed"
+    elif status == "awaiting_user":
+        seeded_state["ci_parity_request"] = None
+        seeded_state["ci_parity_request_written_at"] = None
+    sp.write_text(json.dumps(seeded_state))
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "2")
+    validation_result = _passing()
+    if validation == "validation-failed":
+        validation_result = replace(validation_result, returncode=1)
+    r = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing(), validation_result]),
+            ci_cmd="echo ci",
+            resume=resume,
+            skip_ci_parity=skip,
+        )
+    )
+    expected = _gate_space_expected(window, resume, skip, status)
+    ran_phase = window == "unfinished" and resume
+    if ran_phase and validation == "validation-failed":
+        assert "validation failed" in r.summary
+    assert r.status == expected, r.summary
+    recorded = r.state.get("completed_phases") or []
+    ran_phase_two = any(entry.get("label") == "2" for entry in recorded)
+    assert ran_phase_two == (ran_phase and validation == "validation-ok")
+    if r.status == "complete":
+        assert window == "done" or ran_phase_two
+    if window == "prefix-error":
+        assert not spawner.calls
+        saved = json.loads(sp.read_text())
+        if status in ("awaiting_ci_parity", "ci_failed"):
+            kept = ("status", "blocker", "ci_parity_request", "ci_parity_dispatched")
+            assert {k: saved.get(k) for k in kept} == {
+                k: seeded_state.get(k) for k in kept
+            }
+        else:
+            assert saved["status"] == "blocked"
+    else:
+        assert recorded[0]["index"] == 0
+
+
+def test_resume_does_not_rerun_a_finished_twin_heading(repo):
+    """Two Phase 1 headings differ only by parenthetical. Progress ticks the
+    API one; conduct finishes the CLI one; the resume runs Phase 2 next."""
+    body = (
+        _plan_with_phases(2)
+        .replace("### Phase 1: Phase 1", "### Phase 1: Verify (API)")
+        .replace(
+            "### Phase 2: Phase 2",
+            "### Phase 1: Verify (CLI)\n\n**Test command:** `true`\n\n"
+            "### Phase 2: Phase 2",
+        )
+    )
+    plan = _plan_with_progress(
+        repo,
+        [
+            "- [x] Phase 1: Verify (API)",
+            "- [ ] Phase 1: Verify (CLI)",
+            "- [ ] Phase 2: Phase 2",
+        ],
+        body,
+    )
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+    _wire_normal_phase(spawner, "2")
+
+    def run(resume: bool):
+        return conduct(
+            ConductOptions(
+                plan_path=plan,
+                repo_root=repo,
+                spawn=spawner,
+                test_runner=StubTestRunner(queue=[_passing()]),
+                resume=resume,
+            )
+        )
+
+    first = run(False)
+    assert first.status == "awaiting_user", first.summary
+    assert [e["index"] for e in first.state["completed_phases"]] == [1]
+    second = run(True)
+    assert second.status == "awaiting_user", second.summary
+    assert [(e["index"], e["label"]) for e in second.state["completed_phases"]] == [
+        (1, "1"),
+        (2, "2"),
+    ]
+    implementer_positions = [
+        req.phase_position for req in spawner.calls if req.role == "implementer"
+    ]
+    assert implementer_positions == [1, 2]

@@ -33,7 +33,8 @@
 # prints the directory on stdout. It never deletes anything. The ledger path
 # has one owner (`gc_ledger_path`); this mode only derives from it, so the
 # stem is exactly the basename of the ledger without `.json`. A ledger path not
-# ending in `.json` is a usage error (exit 2).
+# ending in `.json`, or ending in `.findings.json` (every mode), is a usage
+# error (exit 2).
 #
 # A fresh ledger has zero rounds, so any pre-existing `<ledger-stem>/` is a
 # prior run's stale round dir and would collide with the new run's `round-1/`.
@@ -452,6 +453,12 @@ read_present_keys_file() {
 validate_common_args() {
 	if [[ -z "$LEDGER_PATH" ]]; then
 		echo "convergence-ledger: --ledger <path> is required" >&2
+		exit 2
+	fi
+	# <stem>.findings.json is the derived file of ledger <stem>.json, which
+	# findings-ledger.sh replaces and --init removes, so no ledger may hold it.
+	if [[ "$LEDGER_PATH" == *.findings.json ]]; then
+		echo "convergence-ledger: a ledger path cannot end in .findings.json (the derived findings file of another ledger): $LEDGER_PATH" >&2
 		exit 2
 	fi
 	if ! is_nonneg_int "$CAP" || [[ "$CAP" -eq 0 ]]; then
