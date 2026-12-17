@@ -76,6 +76,10 @@ class PiLedger:
     def __init__(self, path: Path, target: str):
         if not target or "\x00" in target:
             raise ValueError("invalid ledger target")
+        # pi_findings replaces <stem>.findings.json beside ledger <stem>.json,
+        # so a ledger holding such a name would be overwritten.
+        if Path(path).name.endswith(".findings.json"):
+            raise ValueError("Pi gauntlet ledger path cannot end in .findings.json")
         self.path = path
         self.target = target
 

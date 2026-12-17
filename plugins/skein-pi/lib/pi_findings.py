@@ -167,7 +167,9 @@ def write_findings(ledger_path: Path) -> Path:
     return out
 
 
-_CNTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# C0 and C1 controls, and the bidi marks, embeddings, overrides and isolates
+# that would reorder how a reader sees untrusted finding text.
+_CNTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _MARKDOWN_SPECIAL = re.compile(r"[|`*_\[\]\\]")
 _SURROGATES = re.compile("[\ud800-\udfff]")
 

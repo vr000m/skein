@@ -417,6 +417,32 @@ def test_write_findings_beside_ledger(tmp_path):
     assert (written.stat().st_mode & 0o777) == 0o600
 
 
+@pytest.mark.parametrize("op", ["read", "init", "append", "write_findings"])
+def test_no_ledger_holds_a_findings_file_name(tmp_path, op):
+    """<stem>.findings.json is the derived file of ledger <stem>.json, so no
+    Pi ledger operation accepts it, and publishing <stem>.json's findings can
+    never replace a ledger."""
+    other = tmp_path / "gauntlet.findings.json"
+    other.write_text('{"schema_version":1,"target":"t","rounds":[]}\n')
+    before = other.read_bytes()
+    with pytest.raises(ValueError, match="findings.json"):
+        if op == "write_findings":
+            pi_findings.write_findings(other)
+        else:
+            ledger = pi_ledger.PiLedger(other, "t")
+            if op == "init":
+                ledger.init(fresh=True)
+            elif op == "append":
+                ledger.append(outcome(gate([row()])))
+            else:
+                ledger.read()
+    assert other.read_bytes() == before
+    path = tmp_path / "gauntlet.json"
+    pi_ledger.PiLedger(path, "t").append(outcome(gate([row()])))
+    assert pi_findings.write_findings(path) == other
+    assert "findings" in json.loads(other.read_text())
+
+
 def test_write_findings_cli(tmp_path):
     path = tmp_path / "gauntlet.json"
     pi_ledger.PiLedger(path, "t").append(outcome(gate([row()])))
@@ -672,9 +698,24 @@ CELL_FIXTURES = [
     "lone \udc00 low and \udfff end",
 ]
 
+BIDI_CHARS = [
+    chr(c) for c in [0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+]
+BIDI_NEIGHBOURS = [chr(c) for c in (0x200D, 0x2010, 0x2029, 0x202F, 0x2065, 0x206A)]
+
 
 def test_cell_matches_shell_cell():
     assert [pi_findings._cell(v) for v in CELL_FIXTURES] == shell_cell(CELL_FIXTURES)
+
+
+def test_cell_blanks_bidi_controls_like_shell_cell():
+    """Every bidi mark, embedding, override and isolate becomes a space in
+    both renderers; the code points beside those ranges pass through."""
+    values = [f"a{char}b" for char in BIDI_CHARS + BIDI_NEIGHBOURS]
+    cells = [pi_findings._cell(v) for v in values]
+    assert cells == shell_cell(values)
+    assert cells[: len(BIDI_CHARS)] == ["a b"] * len(BIDI_CHARS)
+    assert cells[len(BIDI_CHARS) :] == values[len(BIDI_CHARS) :]
 
 
 @pytest.mark.parametrize("point", [0xD800, 0xDA00, 0xDBFF, 0xDC00, 0xDE00, 0xDFFF])
