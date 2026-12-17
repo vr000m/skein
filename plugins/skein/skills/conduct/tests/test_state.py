@@ -394,6 +394,70 @@ def test_next_phase_never_replaces_a_recorded_one(edit, second):
     assert len(window) == len(entries)
 
 
+# Twin headings share label and title ("Verify"); only the parenthetical
+# differs. Positions: API 0, CLI 1, Last 2. (recorded indexes, ticked
+# headings) -> next phase. Every cell where a recorded twin follows an
+# unfinished one needs a tick removed after the record (conduct records in
+# window order); those bind the first twin, as an index made stale by an
+# accepted edit must.
+_TWIN_CELLS = {
+    ((), ()): "API",
+    ((), ("API",)): "CLI",
+    ((), ("CLI",)): "API",
+    ((), ("API", "CLI")): "Last",
+    ((0,), ()): "CLI",
+    ((0,), ("API",)): "CLI",
+    ((0,), ("CLI",)): "Last",
+    ((0,), ("API", "CLI")): "Last",
+    ((1,), ()): "CLI",
+    ((1,), ("API",)): "Last",
+    ((1,), ("CLI",)): "Last",
+    ((1,), ("API", "CLI")): "Last",
+    ((0, 1), ()): "Last",
+    ((0, 1), ("API",)): "Last",
+    ((0, 1), ("CLI",)): "Last",
+    ((0, 1), ("API", "CLI")): "Last",
+}
+
+
+@pytest.mark.parametrize(
+    ("recorded", "ticked", "expected"),
+    [(*cell, nxt) for cell, nxt in _TWIN_CELLS.items()],
+    ids=[f"rec{r}-tick{t}" for r, t in _TWIN_CELLS],
+)
+def test_window_binds_a_recorded_twin_heading_by_index(recorded, ticked, expected):
+    names = ("API", "CLI")
+    plan = (
+        "## Implementation Checklist\n\n"
+        "### Phase 1: Verify (API)\n\n**Test command:** `pytest`\n\n"
+        "### Phase 1: Verify (CLI)\n\n**Test command:** `pytest`\n\n"
+        "### Phase 2: Last\n\n**Test command:** `pytest`\n\n"
+        "<!-- reviewed: 2026-05-01 @ 0123456789abcdef0123456789abcdef01234567 -->\n\n"
+        "## Progress\n\n"
+        + "".join(
+            f"- [{'x' if name in ticked else ' '}] Phase 1: Verify ({name})\n"
+            for name in names
+        )
+        + "- [ ] Phase 2: Last\n"
+    )
+    phases = parse_phases(plan)
+    state = {
+        "completed_phases": [
+            {"index": i, "label": "1", "title": "Verify", "commit_sha": _SHA}
+            for i in recorded
+        ]
+    }
+    window, error = conductor._phase_window(state, phases)
+    assert error is None
+    nxt = window[len(recorded)]
+    assert {0: "API", 1: "CLI", 2: "Last"}[nxt.position] == expected
+    conductor._rebind_completed_positions(state, window)
+    bound = [e["index"] for e in state["completed_phases"]]
+    assert nxt.position not in bound
+    if (1,) == recorded and "API" in ticked:
+        assert bound == [1]
+
+
 def test_progress_tick_does_not_skip_a_same_label_phase():
     """A recorded, ticked ``Phase 1: First`` leaves an unticked ``Phase 1:
     Second`` as the next phase to run."""
@@ -613,6 +677,33 @@ def test_reviewer_table_cells_carry_no_control_characters(field):
     assert not [ch for ch in table if ch in _CONTROL_CHARS and ch != "\n"]
     assert table.count("\n") == 2
     assert "a b" in table
+
+
+_BIDI_CHARS = [
+    chr(c) for c in [0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+]
+# U+2029 and U+202F also border the ranges, but they are whitespace, which
+# the cell collapses anyway.
+_BIDI_NEIGHBOURS = [chr(c) for c in (0x200D, 0x2010, 0x2065, 0x206A)]
+
+
+@pytest.mark.parametrize("field", ["label", "commit_sha", "category", "severity"])
+@pytest.mark.parametrize("char", _BIDI_CHARS + _BIDI_NEIGHBOURS)
+def test_reviewer_table_cells_blank_bidi_controls(field, char):
+    """Each bidi mark, embedding, override and isolate renders as a space;
+    the code points next to those ranges pass through."""
+    finding = {"category": "Bug", "severity": "Minor", "finding": "x"}
+    phase = {"label": "1", "commit_sha": _SHA, "reviewer_findings": [finding]}
+    if field in ("label", "commit_sha"):
+        phase[field] = f"a{char}b"
+    else:
+        finding[field] = f"a{char}b"
+    table = conductor.render_reviewer_findings_table({"completed_phases": [phase]})
+    if char in _BIDI_CHARS:
+        assert char not in table
+        assert "a b" in table
+    else:
+        assert f"a{char}b" in table
 
 
 _HOSTILE_VALUES = {

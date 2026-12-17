@@ -495,6 +495,8 @@ run_suite() {
 	legacy_omitted_round "$lib" "$p"
 	display_ids "$lib" "$p"
 	tracked_outputs "$lib" "$p"
+	ledger_namespace_space "$lib" "$p"
+	table_bidi_space "$lib" "$p"
 	cdpath_invocations "$lib" "$p"
 	fixer_report_space "$lib" "$p"
 	table_footnote_space "$lib" "$p"
@@ -1440,6 +1442,74 @@ tracked_outputs() {
 	git -C "$T" add -f -- .gauntlet/ledger-tracked.report.html
 	(cd "$T" && "$lib/convergence-ledger.sh" --init --force --ledger "$L" --target "branch:tracked") >"$SINK" 2>&1 || true
 	if [[ -f "${L%.json}.report.html" ]]; then pass "${p}--init --force leaves a tracked <stem>.report.html in place"; else fail "${p}--init --force removed a tracked <stem>.report.html"; fi
+}
+
+# ledger_namespace_space LIB PREFIX — <stem>.findings.json is the output of
+# ledger <stem>.json, so no mode of either script accepts it as a ledger, and
+# neither publishing nor --init --force of <stem>.json can replace or remove a
+# ledger. Cells: {findings-ledger write, findings-ledger --table,
+# convergence-ledger --init, --append, --last-decision, --run-dir,
+# --bind-review-scope, --prepare-round} on a *.findings.json ledger, then the
+# publish and the forced init of the sibling ledger.
+ledger_namespace_space() {
+	local lib="$1" p="$2" T A B before rc args bad=0
+	T="$(new_empty_checkout)"
+	A="$T/.gauntlet/ledger-demo.json"
+	B="$T/.gauntlet/ledger-demo.findings.json"
+	(cd "$T" && "$lib/convergence-ledger.sh" --init --ledger "$A" --target "branch:a") >/dev/null
+	jq -n '{schema_version: 2, target: "branch:b", cap: 10, k: 2, loop_counter: 0, rounds: []}' >"$B"
+	before="$(shasum -a 256 "$B")"
+	run_findings "$lib" --ledger "$B"
+	[[ "$RC" -eq 2 && -z "$OUT" ]] || { bad=$((bad + 1)) && echo "  findings-ledger write accepted $B (rc=$RC)"; }
+	run_findings "$lib" --table --ledger "$B"
+	[[ "$RC" -eq 2 && -z "$OUT" ]] || { bad=$((bad + 1)) && echo "  findings-ledger --table accepted $B (rc=$RC)"; }
+	for args in "--init --force --target branch:b" "--target branch:b --count 0 --structural 0 --local 0 --pass-type full --quarantine 0 --unresolved 0" \
+		"--last-decision" "--run-dir" "--bind-review-scope --target branch:b --review-base a --review-head b --review-branch c" "--prepare-round 1"; do
+		rc=0
+		# shellcheck disable=SC2086  # $args is a fixed word list
+		(cd "$T" && "$lib/convergence-ledger.sh" $args --ledger "$B") >"$SINK" 2>&1 || rc=$?
+		if [[ "$rc" -ne 2 ]] || ! grep -qF 'cannot end in .findings.json' "$SINK"; then
+			bad=$((bad + 1)) && echo "  convergence-ledger ${args%% *} did not refuse $B by name (rc=$rc): $(cat "$SINK")"
+		fi
+	done
+	[[ ! -e "$T/.gauntlet/ledger-demo.findings" ]] || { bad=$((bad + 1)) && echo "  a refused mode created a run directory"; }
+	assert_eq "$bad" "0" "${p}every mode of both scripts refuses a *.findings.json ledger path"
+	assert_eq "$(shasum -a 256 "$B")" "$before" "${p}refused modes leave a *.findings.json file unchanged"
+	run_findings "$lib" --ledger "$A"
+	assert_eq "$RC:$(jq -c 'has("findings")' "$B")" "0:true" "${p}the publish for <stem>.json owns <stem>.findings.json"
+	(cd "$T" && "$lib/convergence-ledger.sh" --init --force --ledger "$A" --target "branch:a") >/dev/null
+	if [[ ! -e "$B" ]]; then pass "${p}--init --force removes its own <stem>.findings.json"; else fail "${p}--init --force left its own <stem>.findings.json"; fi
+}
+
+# table_bidi_space LIB PREFIX — every bidi mark, embedding, override and
+# isolate in each rendered field becomes a space; the code points beside those
+# ranges pass through.
+table_bidi_space() {
+	local lib="$1" p="$2" T L F point char field bad=0 cells=0
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	F="${L%.json}.findings.json"
+	run_findings "$lib" --ledger "$L"
+	# Decimal code points: U+200E, U+200F, U+202A-U+202E, U+2066-U+2069, then
+	# the neighbours U+200D, U+2010, U+2029, U+202F, U+2065, U+206A.
+	for point in 8206 8207 8234 8235 8236 8237 8238 8294 8295 8296 8297 8205 8208 8233 8239 8293 8298; do
+		char="$(jq -nr --argjson n "$point" '[$n] | implode')"
+		for field in id status file summary; do
+			cells=$((cells + 1))
+			jq --arg f "$field" --arg c "$char" '.findings[0][$f] = "a\($c)b"' "$F" >"$F.tmp" && mv "$F.tmp" "$F"
+			run_findings "$lib" --table --ledger "$L"
+			case "$point" in
+			8205 | 8208 | 8233 | 8239 | 8293 | 8298)
+				[[ "$RC" -eq 0 && "$OUT" == *"| a${char}b |"* ]] || { bad=$((bad + 1)) && echo "  code point $point in $field did not pass through"; }
+				;;
+			*)
+				[[ "$RC" -eq 0 && "$OUT" == *"| a b |"* && "$OUT" != *"$char"* ]] ||
+					{ bad=$((bad + 1)) && echo "  code point $point in $field survived the table"; }
+				;;
+			esac
+		done
+	done
+	assert_eq "$bad" "0" "${p}--table blanks every bidi control and keeps its neighbours over $cells cells"
 }
 
 run_suite claude "$CLAUDE_LIB"

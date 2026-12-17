@@ -1054,6 +1054,9 @@ def _state_text_within_read_cap(state: dict) -> str:
 
 
 _MAX_FINDING_LABEL_CHARS = 40
+_TABLE_CELL_BLANKED = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
 
 
 def render_reviewer_findings_table(state: dict) -> str:
@@ -1066,15 +1069,17 @@ def render_reviewer_findings_table(state: dict) -> str:
     an untrusted diff, so each renders at most
     ``_MAX_FINDING_LABEL_CHARS`` characters: longer text is cut and ends in
     an ellipsis. The cut is made before escaping, so it never splits an
-    entity. Each C0 or C1 control character (ESC, BEL and the like) becomes a
-    space, as in the gauntlet and Pi tables, so no cell carries a terminal
-    escape sequence."""
+    entity. Each C0 or C1 control character (ESC, BEL and the like) and each
+    bidi mark, embedding, override or isolate (U+200E, U+200F, U+202A to
+    U+202E, U+2066 to U+2069) becomes a space, as in the gauntlet and Pi
+    tables, so no cell carries a terminal escape sequence or reorders how a
+    reader sees the row."""
 
     def cell(value: object, limit: int | None = None) -> str:
         if not isinstance(value, str):
             return "-"
         text = re.sub("[\ud800-\udfff]", "�", value)
-        text = " ".join(re.sub("[\x00-\x1f\x7f-\x9f]", " ", text).split())
+        text = " ".join(_TABLE_CELL_BLANKED.sub(" ", text).split())
         if limit is not None and len(text) > limit:
             text = text[: limit - 1] + "…"
         return (
@@ -1311,7 +1316,17 @@ def _phase_window(state: dict, phases: list[Phase]) -> tuple[list[Phase], str | 
     phases with only Progress-complete phases between them. The window is the
     matched phases, then every later phase Progress does not mark complete,
     so its entry at the completed count is the first unfinished phase in
-    plan order."""
+    plan order.
+
+    Label and title can repeat: ``title`` drops a heading's trailing
+    parenthetical, so ``Verify (API)`` and ``Verify (CLI)`` share one. An
+    entry binds one of the same-named phases it reaches by skipping only
+    Progress-complete phases: the one at its recorded ``index`` (rebound on
+    every run) when that is among them, else the first. Binding the first
+    alone would give a phase conduct finished to a Progress-ticked twin
+    before it and run the finished phase again. An ``index`` an accepted plan
+    edit made stale cannot be told from a fresh one, so it falls back to the
+    first."""
     completed = state.get("completed_phases") or []
     matched: list[Phase] = []
     position = 0
@@ -1319,23 +1334,32 @@ def _phase_window(state: dict, phases: list[Phase]) -> tuple[list[Phase], str | 
         if not isinstance(entry, dict):
             return [], f"completed phase entry {idx + 1} is not an object"
         recorded = f"Phase {entry.get('label')}: {entry.get('title')}"
-        while position < len(phases):
-            phase = phases[position]
-            position += 1
+        candidates: list[Phase] = []
+        blocking: Phase | None = None
+        for phase in phases[position:]:
             if entry.get("label") == phase.label and entry.get("title") == phase.title:
-                matched.append(phase)
-                break
+                candidates.append(phase)
             if not phase.is_complete:
+                blocking = phase
+                break
+        if not candidates:
+            if blocking is not None:
                 return [], (
                     "completed phase prefix no longer matches reviewed plan at "
-                    f"position {position}: state has {recorded}; plan has "
-                    f"Phase {phase.label}: {phase.title}"
+                    f"position {blocking.position + 1}: state has {recorded}; "
+                    f"plan has Phase {blocking.label}: {blocking.title}"
                 )
-        else:
             return [], (
                 f"completed phase entry {idx + 1} ({recorded}) matches no "
-                f"parsed phase after position {position}"
+                f"parsed phase after position {len(phases)}"
             )
+        index = entry.get("index")
+        chosen = next(
+            (p for p in candidates if type(index) is int and p.position == index),
+            candidates[0],
+        )
+        matched.append(chosen)
+        position = chosen.position + 1
     rest = [p for p in phases[position:] if not p.is_complete]
     return [*matched, *rest], None
 
@@ -1350,16 +1374,26 @@ def _rebind_completed_positions(state: dict, window: list[Phase]) -> None:
         entry["index"] = phase.position
 
 
+_GATE_PENDING_STATUSES = ("awaiting_ci_parity", "ci_failed")
+
+
 def _phase_prefix_mismatch_result(
     opts: ConductOptions, state: dict, detail: str
 ) -> ConductResult:
-    state["status"] = "blocked"
-    state["blocker"] = "completed phase prefix no longer matches reviewed plan"
-    _persist_state(opts, state)
+    """Block on a completed-phase prefix the plan no longer fits.
+
+    State with a pending ci-parity gate is not saved: overwriting its status
+    would let a resume after the prefix is restored end ``complete`` without
+    the requested or failed gate running again."""
+    blocker = "completed phase prefix no longer matches reviewed plan"
+    if state.get("status") not in _GATE_PENDING_STATUSES:
+        state["status"] = "blocked"
+        state["blocker"] = blocker
+        _persist_state(opts, state)
     return ConductResult(
         status="blocked",
         state=state,
-        summary=state["blocker"],
+        summary=blocker,
         diagnostic=(
             f"{detail}\n"
             "A reviewed structural edit changed phases that were already marked "
@@ -1558,6 +1592,23 @@ def _withdraw_ci_parity_request(state: dict) -> None:
     state["blocker"] = None
 
 
+def _awaiting_ci_parity_needs_resume_result(state: dict) -> ConductResult:
+    """Non-resume invocation against awaiting_ci_parity state: hard-fail per
+    the lock-release-contention contract, saving nothing."""
+    return ConductResult(
+        status="blocked",
+        state=state,
+        summary=(
+            "state shows awaiting_ci_parity; use --resume to consume the "
+            "ci-parity result or --skip-ci-parity to abandon the gate"
+        ),
+        diagnostic=(
+            "state shows awaiting_ci_parity; use --resume to consume or "
+            "--skip-ci-parity to abandon"
+        ),
+    )
+
+
 def _preflight_ci_parity_resume(
     opts: ConductOptions,
     state: dict,
@@ -1587,21 +1638,8 @@ def _preflight_ci_parity_resume(
         or state.get("plan_id")
         or _compute_cross_runtime_plan_id(opts.plan_path)
     )
-    # Non-resume invocation against awaiting_ci_parity state: hard-fail per
-    # the lock-release-contention contract.
     if not opts.resume and not opts.skip_ci_parity:
-        return ConductResult(
-            status="blocked",
-            state=state,
-            summary=(
-                "state shows awaiting_ci_parity; use --resume to consume the "
-                "ci-parity result or --skip-ci-parity to abandon the gate"
-            ),
-            diagnostic=(
-                "state shows awaiting_ci_parity; use --resume to consume or "
-                "--skip-ci-parity to abandon"
-            ),
-        )
+        return _awaiting_ci_parity_needs_resume_result(state)
 
     # ``--skip-ci-parity`` from awaiting state: short-circuit to complete and
     # leave the request + any on-disk result file untouched (artifact preserve
@@ -2474,19 +2512,24 @@ def conduct(opts: ConductOptions) -> ConductResult:
         all_phases = parse_phases(plan_text)
         phases, prefix_error = _phase_window(state, all_phases)
 
+        if opts.resume and not _state_path_matches_plan(state, opts):
+            return ConductResult(
+                status="blocked",
+                state=state,
+                summary="conduct state belongs to a different plan",
+                diagnostic=(
+                    f"Stored plan_path: {state.get('plan_path')}\n"
+                    f"Current plan_path: {opts.plan_path}"
+                ),
+            )
+        # Every later branch can end the run ``complete``, consume or skip the
+        # ci-parity gate, run a phase or move a recorded index, and each one
+        # trusts the window. So a prefix the plan no longer fits blocks here,
+        # whatever the flags or stored status.
+        if prefix_error is not None:
+            return _phase_prefix_mismatch_result(opts, state, prefix_error)
+        _rebind_completed_positions(state, phases)
         if opts.resume:
-            if not _state_path_matches_plan(state, opts):
-                return ConductResult(
-                    status="blocked",
-                    state=state,
-                    summary="conduct state belongs to a different plan",
-                    diagnostic=(
-                        f"Stored plan_path: {state.get('plan_path')}\n"
-                        f"Current plan_path: {opts.plan_path}"
-                    ),
-                )
-            if prefix_error is not None:
-                return _phase_prefix_mismatch_result(opts, state, prefix_error)
             current_hash = compute_plan_hash(opts.plan_path)
             if state.get("plan_content_hash") != current_hash:
                 state["plan_content_hash"] = current_hash
@@ -2494,23 +2537,18 @@ def conduct(opts: ConductOptions) -> ConductResult:
 
         # A ci-parity request is made only when every phase is done, so it
         # stands only while the window still has no unfinished phase. A plan
-        # edit or an unticked Progress entry since then withdraws it: the
-        # phases run first and the gate is requested again at the end.
+        # edit or an unticked Progress entry since then withdraws it on a
+        # resume or a skip: the phases run first, and the gate is requested
+        # again at the end unless skipped. The result is consumed or the gate
+        # skipped only while the window is finished.
         if state.get("status") == "awaiting_ci_parity":
-            if prefix_error is None:
-                _rebind_completed_positions(state, phases)
-            unfinished = prefix_error is None and len(phases) > len(
-                state.get("completed_phases") or []
-            )
-            if not (unfinished and (opts.resume or opts.skip_ci_parity)):
+            if len(phases) <= len(state.get("completed_phases") or []):
                 return _preflight_ci_parity_resume(opts, state)
+            if not (opts.resume or opts.skip_ci_parity):
+                return _awaiting_ci_parity_needs_resume_result(state)
             _withdraw_ci_parity_request(state)
             if not opts.skip_ci_parity:
                 opts = replace(opts, run_ci_parity=True)
-
-        if prefix_error is not None:
-            return _phase_prefix_mismatch_result(opts, state, prefix_error)
-        _rebind_completed_positions(state, phases)
 
         # Legacy non-autonomous ci-parity dispatch: if all phases are already
         # complete from a prior run AND the gate has not yet fired, dispatch

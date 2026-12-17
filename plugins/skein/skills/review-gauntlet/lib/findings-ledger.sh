@@ -362,7 +362,9 @@ render_table() {
 	done
 	jq -er --argjson legacy_quarantine "$legacy_quarantine" --argjson rounds "$round_count" '
 		def cell:
-			gsub("[[:cntrl:]]"; " ")
+			# Bidi marks, embeddings, overrides and isolates in untrusted
+			# finding text would reorder how a reader sees the row.
+			gsub("[[:cntrl:]\u200e\u200f\u202a-\u202e\u2066-\u2069]"; " ")
 			| gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
 			| gsub("(?<char>[|`*_\\[\\]\\\\])"; "&#\(.char | explode[0]);");
 		def short: if length > 80 then .[0:79] + "…" else . end;
@@ -409,7 +411,10 @@ while (($# > 0)); do
 done
 ledger_name="${ledger_path##*/}"
 ledger_parent="${ledger_path%/*}"
-[[ -n "${ledger_name%.json}" && "$ledger_name" == *.json && "${ledger_parent##*/}" == .gauntlet ]] ||
+# A *.findings.json name is another ledger's output, never a ledger, so the
+# output below can never name a ledger (convergence-ledger.sh refuses it too).
+[[ -n "${ledger_name%.json}" && "$ledger_name" == *.json && "$ledger_name" != *.findings.json &&
+	"${ledger_parent##*/}" == .gauntlet ]] ||
 	invalid_usage
 [[ "$ledger_path" == /* ]] || ledger_path="$PWD/$ledger_path"
 run_dir="${ledger_path%.json}"
