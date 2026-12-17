@@ -46,6 +46,9 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `review-gauntlet`: the ledger readers accept an integer field only as canonical decimal of at most 15 digits, so `Infinity`, `1e400`, `1E+2` and `1.0` are refused rather than read as a version or passed to bash arithmetic; the writer's integer arguments follow the same rule. The design-delta sink's single-link check is the shared writable predicate's.
 - `review-gauntlet`: `findings-ledger.sh` skips a blank line in `present-findings.jsonl`, `quarantine.jsonl` and `open-guardrail8.jsonl`. A file written with `printf '%s\n' "$rows"` for an empty list used to fail the whole rebuild and hide every finding's status.
 - `skein-pi`: a finding row with a lone high surrogate in any field, `line` and `evidence` included, gets no key, as `finding-key.sh` skips it; `review-gauntlet` prints the per-finding table only after a run appended a round, so a preflight stop no longer prints an earlier run's findings.
+- `conduct` (Claude and Codex): a completed phase prefix the plan no longer fits blocks every invocation, so `--skip-ci-parity` can no longer complete a run whose recorded phases do not match the plan, and a block leaves an `awaiting_ci_parity` or `ci_failed` state unsaved so the gate is not dropped once the prefix is restored. A recorded phase whose heading shares its label and title with another (`Verify (API)`, `Verify (CLI)`) binds by its stored `index`, so a resume no longer reruns it.
+- `review-gauntlet` and `skein-pi`: no ledger may be named `*.findings.json`, so publishing a findings file or `--init --force` can no longer replace or delete another ledger.
+- `review-gauntlet`, `conduct` and `skein-pi`: findings tables turn Unicode bidi marks, embeddings, overrides and isolates into spaces, so finding text cannot reorder a printed row.
 
 ## [0.16.1] - 2026-12-10
 
