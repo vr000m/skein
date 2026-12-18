@@ -99,6 +99,10 @@ The commit `d93dd6e7` landed the edits before this plan existed. This plan and `
 - `bash tests/parity/test-spawn-tiers.sh` passes (213 of 213 at `d93dd6e7`).
 - `just ci` passes before any push.
 
+<!-- reviewed: YYYY-MM-DD @ <hash> -->
+
+<!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
+
 ## Progress
 
 - 2026-12-18: Phase 1 committed as `d93dd6e7`; spawn-tier census 213/213.
