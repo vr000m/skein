@@ -547,8 +547,18 @@ Links to the `docs/decisions/` records `/update-docs` promoted from this plan, o
 
 ## Issues & Solutions
 
-(none yet)
+- The first gauntlet run (rounds 1-6) ended `non-converge`. A second, fresh run (rounds 1-5, finding counts 14, 8, 13, 8, 12) also did not converge. Rounds 1-4 fixed every finding except the quarantined ones. Round 5 stopped at the seam tripwire: Codex found a twin-heading rebind case in `_phase_window`, a function round 4 had already redesigned. The user chose to fix four small round-5 items (the Arabic Letter Mark in table cells, the case-folded `*.findings.json` refusal, a finite ci-parity timestamp, and a Pi SKILL.md contradiction) and accept the rest as known limits.
+- Known limits left open on purpose:
+  - Inserting a completed phase before twin headings (`Verify (API)`, `Verify (CLI)`) can still bind a recorded commit to the wrong heading, because `completed_phases` stores the title without its parenthetical.
+  - One checked Progress tick completes every phase that has the same full heading.
+  - A phase handback after `ci_failed` does not carry the `--run-ci-parity` retry, so a later resume can reach `complete` without re-running the gate.
+  - The trackedness check is ASCII-only, so a tracked non-ledger file spelled with the U+FB01 or U+017F ligature can be removed on a case-insensitive filesystem. No ledger can be hit.
+  - A resume after a ci-parity `schema_error` reaches `complete` on the second resume with a null `ci_parity_result`.
+- The Phase 1-4 advisory items listed under Findings were fixed or superseded by the gauntlet rounds, with one exception: the `skipped_rows` (Pi) versus `skipped_rounds` (gauntlet) key split remains.
 
 ## Final Results
 
-[Fill this section when the work is complete]
+- Outcome: all five phases are implemented in the Claude, Codex and Pi mirrors. Local `just ci` passed on the final tree (117 passed, 0 failed). GitHub CI had not run on the later commits when this was written.
+- Not converged: neither gauntlet run reached `success`. Quarantined design conflicts: the Pi trackedness guard (Resolved decision 6), conduct keeping a stored `schema_version` above 3, `findings-ledger.sh` replaying the promotion rule, and the guarded-prose round state files.
+- Decision candidate: record the full heading title, parenthetical included, in `completed_phases`. That removes the twin-heading dependence on the stored index.
+- Status stays `In Review` and Completed stays unset until merge.
