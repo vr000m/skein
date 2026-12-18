@@ -35,7 +35,7 @@
 
 # shellcheck disable=SC2016  # jq programs in single quotes: $ is jq syntax, not a shell expansion
 
-_CI_REACH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+_CI_REACH_ROOT="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 _CI_REACH_SHFMT="${_CI_REACH_SHFMT:-}"
 _ci_reach_shfmt_checked=""
 _CI_REACH_MARK="__skein_recipe__"

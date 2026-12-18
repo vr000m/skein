@@ -1348,6 +1348,82 @@ def test_hook_retry_reuses_skipped_status_after_worker_adds_test_defaults(
     _assert_skipped_trailers(repo, plan)
 
 
+_REVIEW = [{"category": "Bug", "severity": "Important", "finding": "f"}]
+
+
+@pytest.mark.parametrize("hook_failures", [1, 2])
+@pytest.mark.parametrize("autonomous", [False, True], ids=["legacy", "autonomous"])
+def test_hook_retry_records_the_failed_commits_review(
+    repo, monkeypatch, hook_failures, autonomous
+):
+    """A boundary commit a pre-commit hook refuses keeps its Step 7 review:
+    the retry that commits the phase records the same findings."""
+    counter = repo / ".git" / "hook-failures-left"
+    counter.write_text(f"{hook_failures}\n")
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'n=$(cat "{counter}")\n'
+        'if [ "$n" -gt 0 ]; then\n'
+        f'  echo $((n - 1)) > "{counter}"\n'
+        '  echo "hook says no" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+    )
+    hook.chmod(0o755)
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    spawner = _phase_spawner(repo)
+
+    def fix(req, r):
+        assert "hook says no" in req.test_failures
+        _stage(r, "src/a.py", f"v={req.iteration}\n")
+        return _impl_report(req.iteration, ["src/a.py"])
+
+    for iteration in range(1, hook_failures + 1):
+        spawner.script("implementer", iteration, fix)
+
+    # The orchestrator holds a validated review when it first commits.
+    commit_phase = conductor._commit_phase
+    given = []
+
+    def commit_with_review(
+        opts, state, phase, base_sha, tests_status, warnings, reviewer_findings=None
+    ):
+        given.append(reviewer_findings)
+        return commit_phase(
+            opts,
+            state,
+            phase,
+            base_sha,
+            tests_status,
+            warnings,
+            _REVIEW if len(given) == 1 else reviewer_findings,
+        )
+
+    monkeypatch.setattr(conductor, "_commit_phase", commit_with_review)
+    opts = conductor.ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=spawner,
+        test_runner=StubTestRunner(queue=[_passing()] * (1 + hook_failures)),
+        autonomous=autonomous,
+        skip_ci_parity=True,
+    )
+    result = conductor.conduct(opts)
+
+    assert result.status == ("complete" if autonomous else "awaiting_user")
+    assert given == [None] + [_REVIEW] * hook_failures
+    (recorded,) = result.state["completed_phases"]
+    assert counter.read_text() == "0\n"
+    assert recorded["commit_sha"] == _git(["rev-parse", "HEAD"], repo).stdout.strip()
+    assert recorded["reviewer_findings"] == _REVIEW
+    on_disk = json.loads(conductor._state_path(opts).read_text())
+    assert on_disk["completed_phases"] == [recorded]
+    assert conductor.render_reviewer_findings_table(on_disk).splitlines()[2:] == [
+        f"| 1 | {recorded['commit_sha']} | 1 | Bug (Important) |"
+    ]
+
+
 def test_hook_retry_does_not_resolve_test_command():
     tree = ast.parse(Path(conductor.__file__).read_text())
     retry = next(
@@ -1800,6 +1876,8 @@ def test_pause_phase_stashes_and_marks_state(repo):
     assert result.status == "paused"
     state = json.loads(state_file.read_text())
     assert state["status"] == "paused"
+    assert state["schema_version"] == 3
+    assert "last_updated" in state
     assert state["paused_stash_rev"]
     stash = _git(["stash", "list"], repo).stdout
     assert "conduct-pause-phase" in stash
@@ -1813,7 +1891,7 @@ def test_resume_restores_paused_stash_before_continuing(repo):
     state_file.write_text(
         json.dumps(
             {
-                "schema_version": 2,
+                "schema_version": conductor.STATE_SCHEMA_VERSION,
                 "plan_path": str(plan),
                 "plan_content_hash": compute_plan_hash(plan),
                 "base_sha": _git(["rev-parse", "HEAD"], repo).stdout.strip(),
@@ -2361,7 +2439,9 @@ def test_completed_phase_window_accepts_codex_suffix_after_checked_claude_phases
         ]
     }
 
-    assert conductor._completed_phase_prefix_error(state, phases) is None
+    window, error = conductor._phase_window(state, phases)
+    assert error is None
+    assert window == phases[3:]
 
 
 def test_completed_phase_window_rejects_unchecked_gap_before_codex_suffix():
@@ -2377,14 +2457,15 @@ def test_completed_phase_window_rejects_unchecked_gap_before_codex_suffix():
         ]
     }
 
-    error = conductor._completed_phase_prefix_error(state, phases)
+    window, error = conductor._phase_window(state, phases)
 
+    assert window == []
     assert error is not None
-    assert "incomplete phase precedes" in error
+    assert "completed phase prefix no longer matches" in error
     assert "Phase 2: Claude two" in error
 
 
-def test_completed_phase_window_rejects_inserted_phase_before_stored_position():
+def test_completed_phase_window_accepts_inserted_complete_phase():
     phases = [
         conductor.Phase(position=0, label="1", title="Claude one", is_complete=True),
         conductor.Phase(position=1, label="2", title="Claude two", is_complete=True),
@@ -2398,11 +2479,176 @@ def test_completed_phase_window_rejects_inserted_phase_before_stored_position():
         ]
     }
 
-    error = conductor._completed_phase_prefix_error(state, phases)
+    window, error = conductor._phase_window(state, phases)
 
-    assert error is not None
-    assert "completed phase prefix no longer matches" in error
-    assert "position 4" in error
+    assert error is None
+    assert window == phases[4:]
+
+
+def _progress_plan(repo: Path, progress: list[str]) -> Path:
+    phases = "\n".join(
+        f"### Phase {label}: Phase {label}\n\n"
+        "**Test command:** `true`\n\n"
+        f"- [ ] task {label}\n"
+        for label in (1, 2, 3)
+    )
+    plan = _scratch_plan(repo, f"# Scratch\n## Implementation Checklist\n\n{phases}")
+    if progress:
+        with plan.open("a") as fh:
+            fh.write("\n## Progress\n\n" + "\n".join(progress) + "\n")
+    return plan
+
+
+def _seed_completed(opts, recorded: tuple[int, ...], *, status="awaiting_user") -> None:
+    base = _git(["rev-parse", "HEAD"], opts.repo_root).stdout.strip()
+    conductor._persist_state(
+        opts,
+        {
+            "plan_path": str(opts.plan_path),
+            "plan_content_hash": compute_plan_hash(opts.plan_path),
+            "base_sha": base,
+            "status": status,
+            "iteration_count": 0,
+            "completed_phases": [
+                {
+                    "index": position,
+                    "label": str(position + 1),
+                    "title": f"Phase {position + 1}",
+                    "commit_sha": base,
+                }
+                for position in recorded
+            ],
+        },
+    )
+
+
+class _Dispatched(Exception):
+    pass
+
+
+def _tick(labels: tuple[int, ...]) -> list[str]:
+    return [f"- [x] Phase {label}: Phase {label}" for label in labels]
+
+
+# A phase is done when it is recorded in completed_phases or ticked in
+# Progress. The next phase is the first one in plan order that is neither.
+# Recorded entries must follow plan order with only ticked phases between
+# them, else resume blocks. Progress is read by label as a set: line order, a
+# repeated line (last mark wins), an unticked line and an unknown label do not
+# move it. Recorded sets cover the prefix forms, a leading gap, a hole and a
+# reversed record.
+_PROGRESS_FORMS = {
+    **{
+        f"ticked-{''.join(map(str, ticks)) or 'none'}": _tick(ticks)
+        for ticks in ((), (1,), (2,), (3,), (1, 2), (1, 3), (2, 3), (1, 2, 3))
+    },
+    "reordered-21": _tick((2, 1)),
+    "duplicate-2-unticked-last": [*_tick((2,)), "- [ ] Phase 2: Phase 2"],
+    "duplicate-2-ticked-last": ["- [ ] Phase 2: Phase 2", *_tick((2,))],
+    "unknown-label": _tick((9,)),
+    "unticked-all": [f"- [ ] Phase {n}: Phase {n}" for n in (1, 2, 3)],
+}
+_PROGRESS_TICKED = {
+    "reordered-21": {1, 2},
+    "duplicate-2-unticked-last": set(),
+    "duplicate-2-ticked-last": {2},
+    "unknown-label": set(),
+    "unticked-all": set(),
+}
+_RECORDED = ((), (0,), (0, 1), (0, 1, 2), (1,), (2,), (0, 2), (1, 2), (1, 0))
+
+
+def _expected_next(form: str, recorded: tuple[int, ...]) -> int | str | None:
+    ticked = _PROGRESS_TICKED.get(form)
+    if ticked is None:
+        digits = form.removeprefix("ticked-")
+        ticked = set() if digits == "none" else {int(d) for d in digits}
+    if list(recorded) != sorted(recorded):
+        return "blocked"
+    last = max(recorded, default=-1)
+    gaps = [p for p in range(last) if p not in recorded]
+    if any(p + 1 not in ticked for p in gaps):
+        return "blocked"
+    for position in range(3):
+        if position not in recorded and position + 1 not in ticked:
+            return position
+    return None
+
+
+@pytest.mark.parametrize(
+    "recorded", _RECORDED, ids=["-".join(map(str, r)) or "none" for r in _RECORDED]
+)
+@pytest.mark.parametrize("form", list(_PROGRESS_FORMS))
+def test_resume_runs_the_first_unfinished_phase(repo, form, recorded):
+    plan = _progress_plan(repo, _PROGRESS_FORMS[form])
+    dispatched: list[int] = []
+
+    def spawn(req):
+        dispatched.append(req.phase_position)
+        raise _Dispatched
+
+    opts = ConductOptions(plan_path=plan, repo_root=repo, spawn=spawn, resume=True)
+    _seed_completed(opts, recorded)
+    expected = _expected_next(form, recorded)
+    if expected == "blocked":
+        result = conduct(opts)
+        assert result.status == "blocked", result.summary
+        assert "completed phase prefix" in result.summary
+        assert dispatched == []
+        return
+    if expected is None:
+        result = conduct(opts)
+        assert result.status == "complete", result.summary
+        assert dispatched == []
+        return
+    with pytest.raises(_Dispatched):
+        conduct(opts)
+    assert dispatched == [expected]
+
+
+def test_start_blocks_when_completed_phase_window_has_an_unchecked_gap(repo):
+    plan = _progress_plan(repo, _tick((1,)))
+    opts = ConductOptions(
+        plan_path=plan, repo_root=repo, spawn=lambda req: pytest.fail("spawn")
+    )
+    _seed_completed(opts, (0, 2))
+
+    result = conduct(opts)
+
+    assert result.status == "blocked"
+    assert "completed phase prefix" in result.summary
+    assert "position 2" in result.diagnostic
+
+
+@pytest.mark.parametrize(
+    ("ticked", "skip_ci_parity", "status", "summary"),
+    [
+        pytest.param(
+            (2,), False, "awaiting_ci_parity", "file absent", id="complete-gap"
+        ),
+        pytest.param(
+            (), False, "blocked", "completed phase prefix", id="unchecked-gap"
+        ),
+        pytest.param((), True, "blocked", "completed phase prefix", id="skip-gate"),
+    ],
+)
+def test_ci_parity_resume_checks_phase_window(
+    repo, ticked, skip_ci_parity, status, summary
+):
+    plan = _progress_plan(repo, _tick(ticked))
+    opts = ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=lambda req: pytest.fail("spawn"),
+        resume=True,
+        skip_ci_parity=skip_ci_parity,
+    )
+    _seed_completed(opts, (0, 2), status="awaiting_ci_parity")
+
+    result = conduct(opts)
+
+    assert result.status == status
+    assert summary in result.summary
 
 
 # ---------------------------------------------------------------------------
@@ -3039,9 +3285,38 @@ def test_state_file_includes_documented_contract_keys(repo):
         "blocker",
         "paused_stash_rev",
     }.issubset(state)
-    assert state["schema_version"] == 2
+    assert set(state) <= conductor.STATE_FIELDS
+    assert state["schema_version"] == 3
+    assert "last_updated" in state
+    assert "session_id" not in state
     assert state["plan_content_hash"] == compute_plan_hash(plan)
     assert state["last_summary"] == result.summary
+
+
+def test_status_constants_match_conductor_literals():
+    tree = ast.parse(Path(conductor.__file__).read_text())
+    persisted = set()
+    results = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Assign(
+                targets=[
+                    ast.Subscript(
+                        value=ast.Name(id="state"), slice=ast.Constant(value="status")
+                    )
+                ],
+                value=ast.Constant(value=status),
+            ):
+                persisted.add(status)
+            case ast.Call(func=ast.Name(id="ConductResult"), keywords=keywords):
+                results.update(
+                    kw.value.value
+                    for kw in keywords
+                    if kw.arg == "status" and isinstance(kw.value, ast.Constant)
+                )
+
+    assert persisted == conductor.PERSISTED_STATUSES
+    assert results - persisted == conductor.RESULT_ONLY_STATUSES
 
 
 def test_resume_migrates_legacy_state_file_without_schema_version(repo):
@@ -3095,7 +3370,7 @@ def test_resume_migrates_legacy_state_file_without_schema_version(repo):
     )
     assert result.status == "awaiting_user"
     migrated = json.loads(state_path.read_text())
-    assert migrated["schema_version"] == 2
+    assert migrated["schema_version"] == 3
     assert "paused_stash_rev" in migrated
 
 
@@ -3163,7 +3438,7 @@ def _phase1_opts(repo: Path, plan: Path, **overrides) -> ConductOptions:
 
 def _bound_state() -> dict:
     return {
-        "schema_version": 2,
+        "schema_version": conductor.STATE_SCHEMA_VERSION,
         "plan_path": "docs/dev_plans/example.md",
         "plan_content_hash": "a" * 40,
         "base_sha": "b" * 40,
@@ -3501,7 +3776,7 @@ def test_pre_phase_1_state_files_load_cleanly_under_new_loader(repo):
 
     migrated = conductor._normalize_loaded_state(conductor._migrate_loaded_state(state))
 
-    assert migrated["schema_version"] == conductor.STATE_SCHEMA_VERSION
+    assert migrated["schema_version"] == 1
     assert migrated["stall_signatures"] == []
     assert migrated["stall_count"] == 0
     assert migrated["state_author"] == "codex"
@@ -3517,7 +3792,7 @@ def test_incompatible_with_pre_vn_loader_hard_fails(marker):
 
 @pytest.mark.parametrize("marker", [False, 0, None])
 def test_false_or_zero_incompatible_marker_passes(marker):
-    state = _bound_state() | {"schema_version": 2, "incompatible_with_pre_vN": marker}
+    state = _bound_state() | {"incompatible_with_pre_vN": marker}
 
     migrated = conductor._normalize_loaded_state(conductor._migrate_loaded_state(state))
 
@@ -3533,7 +3808,7 @@ def test_unknown_schema_version_99_loader_warns_once(
 
     loaded = conductor._normalize_loaded_state(conductor._migrate_loaded_state(state))
 
-    assert loaded["schema_version"] == conductor.STATE_SCHEMA_VERSION
+    assert loaded["schema_version"] == 99
     assert (
         capsys.readouterr().err.count(
             "state file written by newer schema_version=99; reading known fields only"
@@ -3625,7 +3900,10 @@ def test_cross_runtime_schema_divergence_phases_1_2_both_load_each_other(repo):
         "plan_id": "abc123def456",
     }
 
-    for state_author, schema_version in [("claude", 1), ("codex", 2)]:
+    for state_author, schema_version in [
+        ("claude", 1),
+        ("codex", conductor.STATE_SCHEMA_VERSION),
+    ]:
         loaded = conductor._normalize_loaded_state(
             conductor._migrate_loaded_state(
                 base | {"state_author": state_author, "schema_version": schema_version}
@@ -3648,8 +3926,13 @@ def test_state_path_includes_runtime_author(repo):
     )
 
 
-def test_legacy_shared_state_does_not_skip_other_runtime(repo):
+@pytest.mark.parametrize("resume", [False, True], ids=["start", "resume"])
+@pytest.mark.parametrize("outcome", ["commit", "no-op", "rogue"])
+def test_legacy_shared_state_does_not_skip_other_runtime(repo, resume, outcome):
     plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    legacy_base = _git(["rev-parse", "HEAD"], repo).stdout.strip()
+    _git(["commit", "--allow-empty", "-qm", "user commit after legacy run"], repo)
+    phase_start = _git(["rev-parse", "HEAD"], repo).stdout.strip()
     legacy = _legacy_shared_state_file(repo, plan)
     legacy.parent.mkdir(parents=True, exist_ok=True)
     legacy.write_text(
@@ -3658,14 +3941,14 @@ def test_legacy_shared_state_does_not_skip_other_runtime(repo):
             | {
                 "plan_path": str(plan),
                 "plan_content_hash": compute_plan_hash(plan),
-                "base_sha": _git(["rev-parse", "HEAD"], repo).stdout.strip(),
+                "base_sha": legacy_base,
                 "current_phase_title": "Add a file",
                 "completed_phases": [
                     {
                         "index": 0,
                         "label": "1",
                         "title": "Add a file",
-                        "commit_sha": _git(["rev-parse", "HEAD"], repo).stdout.strip(),
+                        "commit_sha": legacy_base,
                         "tests": "passed",
                         "iterations": 0,
                     }
@@ -3676,14 +3959,16 @@ def test_legacy_shared_state_does_not_skip_other_runtime(repo):
         )
     )
     spawner = StubSpawner(repo)
-    spawner.script(
-        "implementer",
-        0,
-        lambda req, r: (
-            _stage(r, "src/a.py", "x = 1\n"),
-            _impl_report(0, ["src/a.py"]),
-        )[1],
-    )
+
+    def implement(req, root):
+        if outcome == "no-op":
+            return _impl_report(0, [])
+        _stage(root, "src/a.py", "x = 1\n")
+        if outcome == "rogue":
+            _git(["commit", "-qm", "rogue subagent commit"], root)
+        return _impl_report(0, ["src/a.py"])
+
+    spawner.script("implementer", 0, implement)
     spawner.script("test-writer", 0, lambda req, r: _test_report())
 
     result = conduct(
@@ -3692,10 +3977,29 @@ def test_legacy_shared_state_does_not_skip_other_runtime(repo):
             repo_root=repo,
             spawn=spawner,
             test_runner=StubTestRunner(queue=[_passing()]),
+            resume=resume,
         )
     )
 
     assert result.status == "awaiting_user"
+    (completed,) = result.state["completed_phases"]
+    head = _git(["rev-parse", "HEAD"], repo).stdout.strip()
+    if outcome == "rogue":
+        assert completed["tests"] == "passed-but-rogue"
+        assert completed["rogue_commit_sha"] == head
+        assert completed["commit_sha"] is None
+        assert (
+            _git(["log", "-1", "--format=%s"], repo).stdout.strip()
+            == "rogue subagent commit"
+        )
+    else:
+        assert completed["tests"] == "passed"
+        assert "rogue_commit_sha" not in completed
+        assert completed["commit_sha"] == head
+        assert (head == phase_start) is (outcome == "no-op")
+        assert "resume_base_sha" not in result.state
+    assert result.state["base_sha"] == legacy_base
+    assert spawner.calls[0].base_sha == phase_start
     assert [call.role for call in spawner.calls] == ["implementer", "test-writer"]
     assert legacy.exists()
     assert _state_file(repo, plan).exists()

@@ -87,6 +87,8 @@
 # falling back to a hand copy or a relative deep-review path).
 
 set -euo pipefail
+# An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
+unset CDPATH
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=plugins/skein/skills/review-gauntlet/lib/gauntlet-common.sh disable=SC1091

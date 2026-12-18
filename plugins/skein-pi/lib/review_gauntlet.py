@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 import capability_cache
+import pi_finding_key
 
 STABLE_UNAVAILABLE_REASONS = frozenset(
     {"gate_not_installed", "executable_missing", "skill_not_registered"}
@@ -140,10 +141,6 @@ def zero_runnable_stop(result: Coverage) -> str | None:
     if result.runnable == 0:
         return "zero_runnable_gates"
     return None
-
-
-def _summary_key(summary: object) -> str:
-    return " ".join(str(summary or "").split()).lower()
 
 
 def _line_key(line: object) -> str | None:
@@ -322,7 +319,10 @@ def fixer_request(
             "fixer batches when it names an `Excuse:` Documentation finding above "
             "Minor in this batch. "
             "Copy each claimed finding's file, line, category and summary from "
-            "the batch. A comment that "
+            "the batch. Each patch is an object with keys file, old_text, "
+            "new_text and claims: claims lists the zero-based indices in claimed "
+            "of the findings that patch fixes, each in the patch's file, so a "
+            "claim is recorded only when its own patches land. A comment that "
             "records a cross-file or long-lived decision stays in place. List it "
             "in summary as Decision candidate: <file:line> <why>; it is information "
             "for the operator, never a claim or a design delta. Add no report keys. "
@@ -406,7 +406,7 @@ def validate_fixer_result(
             finding.get("file"),
             _line_key(finding.get("line")),
             finding.get("category"),
-            _summary_key(finding.get("summary")),
+            pi_finding_key.row_key(finding),
         )
         for finding in expected_findings
     }
@@ -415,15 +415,17 @@ def validate_fixer_result(
             claim["file"],
             _line_key(claim["line"]),
             claim["category"],
-            _summary_key(claim["summary"]),
+            pi_finding_key.row_key(claim),
         )
-        if key not in expected:
+        if key[3] is None or key not in expected:
             raise ValueError("fixer_claim_not_in_batch")
+    claimed = proposal["claimed"]
     for patch in proposal["patches"]:
         if not isinstance(patch, dict) or set(patch) != {
             "file",
             "old_text",
             "new_text",
+            "claims",
         }:
             raise ValueError("fixer_patch_invalid")
         if (
@@ -436,4 +438,37 @@ def validate_fixer_result(
             or not isinstance(patch["new_text"], str)
         ):
             raise ValueError("fixer_patch_invalid")
+        links = patch["claims"]
+        if (
+            not isinstance(links, list)
+            or not links
+            or not all(type(index) is int for index in links)
+            or len(set(links)) != len(links)
+            or not all(
+                0 <= index < len(claimed) and claimed[index]["file"] == patch["file"]
+                for index in links
+            )
+        ):
+            raise ValueError("fixer_patch_invalid")
     return proposal
+
+
+def landed_claims(
+    proposal: Mapping[str, object], verified_patches: Iterable[int]
+) -> list[dict[str, object]]:
+    """The validated claims a round may persist. ``verified_patches`` holds
+    the indices in ``proposal["patches"]`` of each patch the main session
+    applied and verified. A claim lands only when at least one patch names it
+    in ``claims`` and every patch that names it is verified: a claim alone is
+    not evidence, and neither is another claim's patch in the same file, so a
+    claim with no patch, or with a declined or unverified patch, is dropped."""
+    verified = set(verified_patches)
+    naming: dict[int, list[int]] = {}
+    for position, patch in enumerate(proposal["patches"]):
+        for index in patch["claims"]:
+            naming.setdefault(index, []).append(position)
+    return [
+        dict(claim)
+        for index, claim in enumerate(proposal["claimed"])
+        if naming.get(index) and all(p in verified for p in naming[index])
+    ]

@@ -14,6 +14,8 @@
 # Exit: 0 covered, 1 a coverage failure (each named on stderr), 2 tool failure.
 # shellcheck disable=SC2016,SC1091  # jq program text; sourced libs are inputs of lint-scripts
 set -euo pipefail
+# An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
+unset CDPATH
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/ci-groups.sh

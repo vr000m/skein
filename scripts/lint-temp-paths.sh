@@ -36,6 +36,8 @@
 # Why a lint and not a test: the sites are inside the test suite itself, and a
 # test asserting a test's own temp-path construction is circular.
 set -euo pipefail
+# An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
+unset CDPATH
 
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

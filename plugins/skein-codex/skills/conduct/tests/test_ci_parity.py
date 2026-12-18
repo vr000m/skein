@@ -4,20 +4,27 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import textwrap
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from conduct import conductor
-from conduct.conductor import ConductOptions, SpawnRequest, _state_path, conduct
+from conduct.conductor import (
+    CIParitySpawnRequest,
+    ConductOptions,
+    SpawnRequest,
+    _state_path,
+    conduct,
+)
 from conduct.marker import compute_plan_hash, write_marker
 from conduct.runner import TestResult as _TestResult
 from conduct.tests._scaffold import StubTestRunner
@@ -195,7 +202,13 @@ def _write_result(path: Path, text: str) -> None:
     conductor._write_ci_parity_result(path, text)
 
 
-def _seed_awaiting_state(repo: Path, plan: Path, written_at: float) -> str:
+def _seed_awaiting_state(
+    repo: Path,
+    plan: Path,
+    written_at: float,
+    *,
+    schema_version: int = conductor.STATE_SCHEMA_VERSION,
+) -> str:
     plan_id = conductor._compute_cross_runtime_plan_id(plan)
     head = _git(["rev-parse", "HEAD"], repo).stdout.strip()
     opts = ConductOptions(
@@ -206,7 +219,7 @@ def _seed_awaiting_state(repo: Path, plan: Path, written_at: float) -> str:
     sp.write_text(
         json.dumps(
             {
-                "schema_version": conductor.STATE_SCHEMA_VERSION,
+                "schema_version": schema_version,
                 "plan_path": str(plan),
                 "plan_content_hash": compute_plan_hash(plan),
                 "base_sha": head,
@@ -1192,10 +1205,15 @@ def test_skip_ci_parity_shortcuts_and_preserves_awaiting_artifacts(repo) -> None
     assert result_path.exists()
 
 
-def test_ci_parity_result_file_present_valid_consumes_and_moves(repo) -> None:
+@pytest.mark.parametrize("schema_version", [2, conductor.STATE_SCHEMA_VERSION])
+def test_ci_parity_result_file_present_valid_consumes_and_moves(
+    repo, schema_version
+) -> None:
     plan = _scratch_plan(repo, _plan_with_phases(1))
     written_at = time.time()
-    plan_id = _seed_awaiting_state(repo, plan, written_at)
+    plan_id = _seed_awaiting_state(
+        repo, plan, written_at, schema_version=schema_version
+    )
     result_path = _result_path(repo, plan, plan_id)
     _write_result(result_path, _ci_parity_report(plan_id, written_at, "passed"))
 
@@ -1204,6 +1222,9 @@ def test_ci_parity_result_file_present_valid_consumes_and_moves(repo) -> None:
     assert result.status == "complete"
     assert result.state["ci_parity_result"]["status"] == "passed"
     assert result.state["ci_parity_missing_resume_count"] == 0
+    saved = json.loads(next(result_path.parent.glob("state-codex-*.json")).read_text())
+    assert saved["schema_version"] == 3
+    assert "last_updated" in saved
     assert not result_path.exists()
     assert list(result_path.parent.glob(f"ci-parity-result-{plan_id}.consumed-*.json"))
 
@@ -1309,6 +1330,213 @@ def test_ci_parity_malformed_result_file_handback_preserves_file(repo) -> None:
     assert "malformed" in ((result.summary or "") + (result.diagnostic or "")).lower()
     assert result_path.exists()
     assert result.state["ci_parity_missing_resume_count"] == 0
+
+
+# Extra report values, as raw JSON text, x whether conduct can store the report
+# whole. Python's parser and the strict state encoder can each refuse a value.
+_CI_PARITY_EXTRAS = {
+    "overflow-float": ("1e309", False),
+    "negative-overflow": ("-1e309", False),
+    "nan": ("NaN", False),
+    "infinity": ("Infinity", False),
+    "lone-high-surrogate": ('"\\ud800"', False),
+    "lone-low-surrogate": ('"\\udc00"', False),
+    "lone-surrogate-key": ('{"\\ud800": 1}', False),
+    "nested-overflow": ('[{"y": 1e309}]', False),
+    "largest-finite-float": ("1e308", True),
+    "valid-pair": ('"\\ud83d\\ude00"', True),
+    "plain": ('"ok"', True),
+    # The stored report's share of the state file's 1 MiB read cap is 64 KiB
+    # as indented JSON; a compact array indents to several times its size.
+    "wide-array": ("[" + ",".join(["0"] * 180_000) + "]", False),
+    "long-string": ('"' + "a" * 70_000 + '"', False),
+    "string-within-share": ('"' + "a" * 30_000 + '"', True),
+    # Python's decoder refuses these outside JSONDecodeError.
+    "over-long-integer": ("9" * 4_500, False),
+    "nesting-past-recursion-limit": ("[" * 20_000 + "]" * 20_000, False),
+}
+
+
+def _ci_parity_report_with(
+    plan_id: str, written_at: float, raw_extra: str, **extra: Any
+) -> str:
+    text = _ci_parity_report(plan_id, written_at, "passed", **extra)
+    return text.replace("}\n```", f', "x": {raw_extra}}}\n```')
+
+
+def _strict_state(repo: Path, plan: Path) -> dict:
+    def reject(token):
+        raise ValueError(f"non-strict token {token}")
+
+    text = _state_path(
+        ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
+    ).read_text()
+    assert not re.search(r"\\u[dD][89abAB][0-9a-fA-F]{2}(?!\\u[dD][c-fC-F])", text)
+    assert not re.search(r"(?<![0-9a-fA-F]{4})\\u[dD][c-fC-F][0-9a-fA-F]{2}", text)
+    return json.loads(text, parse_constant=reject)
+
+
+@pytest.mark.parametrize(
+    ("raw_extra", "storable"), _CI_PARITY_EXTRAS.values(), ids=list(_CI_PARITY_EXTRAS)
+)
+def test_ci_parity_result_file_conduct_cannot_store_is_malformed(
+    repo, raw_extra, storable
+):
+    """The resume returns a result and saves strict JSON; a report the state
+    file cannot carry is malformed and stays for inspection."""
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    written_at = time.time()
+    plan_id = _seed_awaiting_state(repo, plan, written_at)
+    result_path = _result_path(repo, plan, plan_id)
+    _write_result(result_path, _ci_parity_report_with(plan_id, written_at, raw_extra))
+    result = _resume_ci(repo, plan)
+    _strict_state(repo, plan)
+    if storable:
+        assert result.status == "complete"
+        assert not result_path.exists()
+    else:
+        assert result.status == "schema_error"
+        assert "malformed" in result.summary
+        assert result_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("raw_extra", "storable"), _CI_PARITY_EXTRAS.values(), ids=list(_CI_PARITY_EXTRAS)
+)
+def test_ci_parity_injected_report_conduct_cannot_store_is_schema_error(
+    repo, raw_extra, storable
+):
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+
+    def spawn(req: CIParitySpawnRequest) -> str:
+        return _ci_parity_report_with(
+            req.plan_id, req.request_written_at_unix, raw_extra, command_run=req.ci_cmd
+        )
+
+    result = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing()]),
+            autonomous=True,
+            ci_cmd="echo ci",
+            ci_parity_spawn=spawn,
+        )
+    )
+    _strict_state(repo, plan)
+    assert result.status == ("complete" if storable else "schema_error")
+
+
+# The request stores ``time.time()``; each value is the report's
+# ``request_written_at_unix`` as raw JSON text ("{w}" is the request's own
+# value), with the outcome a resume reaches: a value no finite float holds is
+# malformed, any other number binds by numeric equality.
+_WRITTEN_AT_SPACE = {
+    "huge-integer": ("1" + "0" * 309, "malformed"),
+    "negative-huge-integer": ("-1" + "0" * 309, "malformed"),
+    "overflow-float": ("1e309", "malformed"),
+    "nan": ("NaN", "malformed"),
+    "bool": ("true", "malformed"),
+    "nan-string": ('"NaN"', "malformed"),
+    "null": ("null", "malformed"),
+    "negative": ("-1.5", "stale"),
+    "largest-integer-a-float-holds": (str(int(1.7976931348623157e308)), "stale"),
+    "other-float": ("1.5", "stale"),
+    "exact": ("{w}", "complete"),
+}
+
+
+def _report_with_written_at(plan_id: str, raw: str, **extra: Any) -> str:
+    text = _ci_parity_report(plan_id, 0, "passed", **extra)
+    return text.replace(
+        '"request_written_at_unix": 0,', f'"request_written_at_unix": {raw},'
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "outcome"), _WRITTEN_AT_SPACE.values(), ids=list(_WRITTEN_AT_SPACE)
+)
+def test_ci_parity_result_file_written_at_space(repo, raw, outcome) -> None:
+    """No report timestamp makes a resume raise: one no finite float holds
+    is malformed and kept, any other number is consumed only when it equals
+    the request's, and a stale one stays stale on the next resume."""
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    written_at = time.time()
+    plan_id = _seed_awaiting_state(repo, plan, written_at)
+    result_path = _result_path(repo, plan, plan_id)
+    _write_result(
+        result_path,
+        _report_with_written_at(plan_id, raw.replace("{w}", repr(written_at))),
+    )
+    result = _resume_ci(repo, plan)
+    _strict_state(repo, plan)
+    if outcome == "malformed":
+        assert result.status == "schema_error"
+        assert "malformed" in result.summary
+        assert result_path.exists()
+    elif outcome == "stale":
+        assert result.status == "awaiting_ci_parity"
+        assert _resume_ci(repo, plan).status == "awaiting_ci_parity"
+        assert result_path.exists()
+    else:
+        assert result.status == "complete"
+        assert not result_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("raw", "outcome"), _WRITTEN_AT_SPACE.values(), ids=list(_WRITTEN_AT_SPACE)
+)
+def test_ci_parity_injected_report_written_at_space(repo, raw, outcome) -> None:
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+
+    def spawn(req: CIParitySpawnRequest) -> str:
+        return _report_with_written_at(
+            req.plan_id,
+            raw.replace("{w}", repr(req.request_written_at_unix)),
+            command_run=req.ci_cmd,
+        )
+
+    result = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing()]),
+            autonomous=True,
+            ci_cmd="echo ci",
+            ci_parity_spawn=spawn,
+        )
+    )
+    _strict_state(repo, plan)
+    assert result.status == ("complete" if outcome == "complete" else "schema_error")
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [10**309, -(10**309), True, "1.5"],
+    ids=["huge-integer", "negative-huge-integer", "bool", "string"],
+)
+def test_ci_parity_stored_request_written_at_space(repo, stored) -> None:
+    """A stored request timestamp the writer never produces matches no
+    report, so a resume treats the result as stale instead of raising."""
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    written_at = time.time()
+    plan_id = _seed_awaiting_state(repo, plan, written_at)
+    sp = _state_path(ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: ""))
+    state = json.loads(sp.read_text())
+    state["ci_parity_request"]["request_written_at_unix"] = stored
+    state["ci_parity_request_written_at"] = stored
+    sp.write_text(json.dumps(state))
+    result_path = _result_path(repo, plan, plan_id)
+    _write_result(result_path, _ci_parity_report(plan_id, written_at, "passed"))
+    result = _resume_ci(repo, plan)
+    assert result.status == "awaiting_ci_parity"
+    assert result_path.exists()
 
 
 def test_ci_parity_result_file_symlink_is_schema_error(repo) -> None:
@@ -1630,3 +1858,288 @@ def test_ci_parity_prompt_placeholder_rendering_if_prompt_exists() -> None:
         str(req.request_written_at_unix),
     ):
         assert value in rendered
+
+
+def _plan_with_progress(repo: Path, progress: list[str], body: str = "") -> Path:
+    """A reviewed plan whose ``## Progress`` sits below the marker."""
+    plan = _scratch_plan(repo, body or _plan_with_phases(2))
+    with plan.open("a") as handle:
+        handle.write("\n## Progress\n\n" + "".join(f"{line}\n" for line in progress))
+    return plan
+
+
+# (phase 2 unfinished, resume, skip) -> status. A ci-parity request stands
+# only while every phase is done. A resume withdraws it when a phase is
+# unfinished, and skipping the gate in that case still requires a resume.
+_AWAITING_WINDOW_CELLS = {
+    "done-resume": (False, True, False, "awaiting_ci_parity"),
+    "done-resume-skip": (False, True, True, "complete"),
+    "done-fresh": (False, False, False, "blocked"),
+    "done-fresh-skip": (False, False, True, "complete"),
+    "open-resume": (True, True, False, "awaiting_user"),
+    "open-resume-skip": (True, True, True, "awaiting_user"),
+    "open-fresh": (True, False, False, "blocked"),
+    "open-fresh-skip": (True, False, True, "resume_required"),
+}
+
+
+@pytest.mark.parametrize(
+    ("unfinished", "resume", "skip", "expected"),
+    _AWAITING_WINDOW_CELLS.values(),
+    ids=list(_AWAITING_WINDOW_CELLS),
+)
+def test_awaiting_ci_parity_never_completes_an_unfinished_phase(
+    repo, unfinished, resume, skip, expected
+):
+    plan = _plan_with_progress(
+        repo,
+        [
+            "- [x] Phase 1: Phase 1",
+            f"- [{' ' if unfinished else 'x'}] Phase 2: Phase 2",
+        ],
+    )
+    written_at = time.time()
+    _seed_awaiting_state(repo, plan, written_at)
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "2")
+    r = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing()]),
+            ci_cmd="echo ci",
+            resume=resume,
+            skip_ci_parity=skip,
+        )
+    )
+    if expected == "resume_required":
+        assert r.status == "awaiting_user"
+        assert r.state["status"] == "awaiting_ci_parity"
+        assert r.state["ci_parity_request_written_at"] == written_at
+        assert "Existing conduct state found" in r.summary
+        assert "--resume" in (r.next_command or "")
+    else:
+        assert r.status == expected
+    ran_phase_two = len(r.state.get("completed_phases") or []) == 2
+    assert ran_phase_two == (expected == "awaiting_user")
+    if ran_phase_two:
+        assert r.state["ci_parity_request"] is None
+        assert r.state["ci_parity_request_written_at"] is None
+        assert r.state["ci_parity_missing_resume_count"] == 0
+        assert r.state["ci_parity_dispatched"] is False
+        if not skip:
+            assert "--run-ci-parity" in (r.next_command or "")
+
+
+def test_awaiting_ci_parity_withdrawn_request_reruns_gate_for_new_head(repo):
+    """The withdrawn request's gate runs again, bound to the new HEAD, after
+    the unfinished phase commits."""
+    plan = _plan_with_progress(
+        repo, ["- [x] Phase 1: Phase 1", "- [ ] Phase 2: Phase 2"]
+    )
+    _seed_awaiting_state(repo, plan, time.time())
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "2")
+    spawn = _scripted_ci_spawn("passed")
+    r = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing()]),
+            autonomous=True,
+            ci_cmd="echo ci",
+            ci_parity_spawn=spawn,
+            resume=True,
+        )
+    )
+    assert r.status == "complete"
+    assert [p["label"] for p in r.state["completed_phases"]] == ["1", "2"]
+    assert len(spawn.captured) == 1
+    assert (
+        spawn.captured[0].head_sha == _git(["rev-parse", "HEAD"], repo).stdout.strip()
+    )
+
+
+def test_awaiting_ci_parity_rebinds_moved_recorded_phase(repo):
+    """A Progress-complete phase inserted before the recorded one moves it;
+    the resume records the recorded phase's new position."""
+    body = _plan_with_phases(2).replace(
+        "### Phase 1: Phase 1",
+        "### Phase 0: Setup\n\n**Test command:** `true`\n\n### Phase 1: Phase 1",
+    )
+    plan = _plan_with_progress(
+        repo,
+        ["- [x] Phase 0: Setup", "- [x] Phase 1: Phase 1", "- [x] Phase 2: Phase 2"],
+        body,
+    )
+    _seed_awaiting_state(repo, plan, time.time())
+    r = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=StubSpawner(repo),
+            test_runner=StubTestRunner(),
+            ci_cmd="echo ci",
+            resume=True,
+        )
+    )
+    assert r.status == "awaiting_ci_parity"
+    assert r.state["completed_phases"][0]["index"] == 1
+
+
+# The completion contract: a run ends ``complete`` (by consuming a passed
+# result, skipping the gate or never requesting it) only when the completed
+# phase prefix fits the plan and every phase in the window is recorded. A
+# prefix the plan no longer fits blocks before any status branch, whatever the
+# flags, and leaves a pending gate's state unsaved so a restored prefix
+# resumes that gate. A failed phase validation never records its phase. An
+# invocation without ``--resume`` against existing state that is not
+# awaiting_ci_parity only asks for a resume and runs no phase.
+_GATE_SPACE_STATUSES = ("awaiting_ci_parity", "ci_failed", "awaiting_user")
+
+
+def _gate_space_expected(window, resume, skip, status):
+    if window == "prefix-error":
+        return "blocked"
+    if status != "awaiting_ci_parity":
+        if not resume:
+            return "awaiting_user"
+        if window == "done":
+            return (
+                "complete"
+                if skip or status == "awaiting_user"
+                else ("awaiting_ci_parity")
+            )
+        return "awaiting_user"
+    if window == "done":
+        if skip:
+            return "complete"
+        return "awaiting_ci_parity" if resume else "blocked"
+    if resume or skip:
+        return "awaiting_user"
+    return "blocked"
+
+
+@pytest.mark.parametrize("validation", ["validation-ok", "validation-failed"])
+@pytest.mark.parametrize("status", _GATE_SPACE_STATUSES)
+@pytest.mark.parametrize("skip", [False, True], ids=["gate", "skip"])
+@pytest.mark.parametrize("resume", [False, True], ids=["fresh", "resume"])
+@pytest.mark.parametrize("window", ["prefix-error", "done", "unfinished"])
+def test_completion_contract_whole_space(
+    repo, window, resume, skip, status, validation
+):
+    body = _plan_with_phases(2).replace(
+        "- [ ] task 2", "**Validation cmd:** `check`\n\n- [ ] task 2"
+    )
+    plan = _plan_with_progress(
+        repo,
+        [
+            "- [x] Phase 1: Phase 1",
+            f"- [{'x' if window == 'done' else ' '}] Phase 2: Phase 2",
+        ],
+        body,
+    )
+    _seed_awaiting_state(repo, plan, time.time())
+    sp = _state_path(ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: ""))
+    seeded_state = json.loads(sp.read_text())
+    seeded_state["status"] = status
+    if window == "prefix-error":
+        seeded_state["completed_phases"][0]["title"] = "Renamed"
+    if status == "ci_failed":
+        seeded_state["ci_parity_dispatched"] = True
+        seeded_state["blocker"] = "ci-parity failed"
+    elif status == "awaiting_user":
+        seeded_state["ci_parity_request"] = None
+        seeded_state["ci_parity_request_written_at"] = None
+    sp.write_text(json.dumps(seeded_state))
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "2")
+    validation_result = _passing()
+    if validation == "validation-failed":
+        validation_result = replace(validation_result, returncode=1)
+    r = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing(), validation_result]),
+            ci_cmd="echo ci",
+            resume=resume,
+            skip_ci_parity=skip,
+        )
+    )
+    expected = _gate_space_expected(window, resume, skip, status)
+    ran_phase = window == "unfinished" and resume
+    if ran_phase and validation == "validation-failed":
+        assert "validation failed" in r.summary
+    assert r.status == expected, r.summary
+    recorded = r.state.get("completed_phases") or []
+    ran_phase_two = any(entry.get("label") == "2" for entry in recorded)
+    assert ran_phase_two == (ran_phase and validation == "validation-ok")
+    if r.status == "complete":
+        assert window == "done" or ran_phase_two
+    if window == "prefix-error":
+        assert not spawner.calls
+        saved = json.loads(sp.read_text())
+        if status in ("awaiting_ci_parity", "ci_failed"):
+            kept = ("status", "blocker", "ci_parity_request", "ci_parity_dispatched")
+            assert {k: saved.get(k) for k in kept} == {
+                k: seeded_state.get(k) for k in kept
+            }
+        else:
+            assert saved["status"] == "blocked"
+    else:
+        assert recorded[0]["index"] == 0
+
+
+def test_resume_does_not_rerun_a_finished_twin_heading(repo):
+    """Two Phase 1 headings differ only by parenthetical. Progress ticks the
+    API one; conduct finishes the CLI one; the resume runs Phase 2 next."""
+    body = (
+        _plan_with_phases(2)
+        .replace("### Phase 1: Phase 1", "### Phase 1: Verify (API)")
+        .replace(
+            "### Phase 2: Phase 2",
+            "### Phase 1: Verify (CLI)\n\n**Test command:** `true`\n\n"
+            "### Phase 2: Phase 2",
+        )
+    )
+    plan = _plan_with_progress(
+        repo,
+        [
+            "- [x] Phase 1: Verify (API)",
+            "- [ ] Phase 1: Verify (CLI)",
+            "- [ ] Phase 2: Phase 2",
+        ],
+        body,
+    )
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+    _wire_normal_phase(spawner, "2")
+
+    def run(resume: bool):
+        return conduct(
+            ConductOptions(
+                plan_path=plan,
+                repo_root=repo,
+                spawn=spawner,
+                test_runner=StubTestRunner(queue=[_passing()]),
+                resume=resume,
+            )
+        )
+
+    first = run(False)
+    assert first.status == "awaiting_user", first.summary
+    assert [e["index"] for e in first.state["completed_phases"]] == [1]
+    second = run(True)
+    assert second.status == "awaiting_user", second.summary
+    assert [(e["index"], e["label"]) for e in second.state["completed_phases"]] == [
+        (1, "1"),
+        (2, "2"),
+    ]
+    implementer_positions = [
+        req.phase_position for req in spawner.calls if req.role == "implementer"
+    ]
+    assert implementer_positions == [1, 2]

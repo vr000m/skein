@@ -726,7 +726,7 @@ printf 'keep completed\n' >"$RD_STEM/round-1/reconciled.json"
 printf 'stale\n' >"$RD_STEM/round-2/fixer-report.json"
 printf 'keep\n' >"$RD_STEM/notes.txt"
 (cd "$RD_BASE" && "$LEDGER_SCRIPT" --prepare-round 2 --ledger "$RD_L") >"$TMP_SINK"
-if [[ -d "$RD_STEM/round-2" ]] && [[ -z "$(find "$RD_STEM/round-2" -mindepth 1 -print -quit)" ]]; then
+if [[ -d "$RD_STEM/round-2" ]] && [[ -z "$(find "$RD_STEM/round-2" -mindepth 1 ! -name open-guardrail8.base.jsonl -print -quit)" ]]; then
 	pass "--prepare-round clears unfinished round artifacts"
 else
 	fail "--prepare-round left unfinished round artifacts"
@@ -745,11 +745,25 @@ for cmd in env git; do
 	printf '#!/bin/sh\nprintf "%%s\\n" "/fake-victim"\nexit 0\n' >"$RD_BASE/fake-bin/$cmd"
 done
 chmod +x "$RD_BASE/fake-bin/dirname" "$RD_BASE/fake-bin/env" "$RD_BASE/fake-bin/git"
-(cd "$RD_BASE/subdir" && PATH="$RD_BASE/fake-bin:$PATH" "$LEDGER_SCRIPT" --prepare-round 2 --ledger "$RD_L") >"$TMP_SINK"
+mkdir -p "$RD_BASE/fake-dirname-bin"
+cp "$RD_BASE/fake-bin/dirname" "$RD_BASE/fake-dirname-bin/dirname"
+(cd "$RD_BASE/subdir" && PATH="$RD_BASE/fake-dirname-bin:$PATH" "$LEDGER_SCRIPT" --prepare-round 2 --ledger "$RD_L") >"$TMP_SINK"
 if [[ -d "$RD_STEM/round-2" ]]; then
-	pass "--prepare-round ownership works from a checkout subdirectory without dirname/env/git"
+	pass "--prepare-round ownership works from a checkout subdirectory without dirname"
 else
 	fail "--prepare-round failed from a checkout subdirectory without external ownership commands"
+fi
+# The round directory's trackedness proof needs Git, so a spoofed env and git
+# make --prepare-round refuse; ownership still never follows the spoof.
+set +e
+(cd "$RD_BASE/subdir" && PATH="$RD_BASE/fake-bin:$PATH" "$LEDGER_SCRIPT" --prepare-round 2 --ledger "$RD_L") >"$TMP_SINK" 2>&1
+rd_spoof_rc=$?
+set -e
+assert_eq "$rd_spoof_rc" "1" "--prepare-round refuses when spoofed env/git cannot prove the round directory untracked"
+if [[ -d "$RD_STEM/round-2" && ! -e "$RD_BASE/fake-victim" ]]; then
+	pass "--prepare-round under spoofed dirname/env/git keeps the round directory and never touches the spoofed path"
+else
+	fail "--prepare-round under spoofed dirname/env/git removed the round directory or touched the spoofed path"
 fi
 set +e
 (cd "$RD_BASE" && "$LEDGER_SCRIPT" --prepare-round 1 --ledger "$RD_L") >"$TMP_SINK" 2>&1
@@ -1447,6 +1461,8 @@ fi
 # above. The run_id added later is injected from the fresh ledger because its
 # opaque value is intentionally different per initialization. The rest of the
 # golden JSON is constructed inline (via jq, not a checked-in fixture).
+# A fresh ledger is stamped schema_version 2 (the stamp is the only intended
+# difference from the pre-stamp golden shape).
 
 golden_flag_absent_round() {
 	local label="$1" count="$2" structural="$3" local_="$4" pass_type="$5" quarantine="$6" expected_json="$7"
@@ -1464,18 +1480,110 @@ golden_flag_absent_round() {
 }
 
 golden_flag_absent_round "clean-full-pass" 0 0 0 full 0 \
-	'{"target":"branch:golden-clean-full-pass","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":0,"structural_tally":0,"local_tally":0,"pass_type":"full","quarantine_size":0,"unresolved_gates":0}]}'
+	'{"schema_version":2,"target":"branch:golden-clean-full-pass","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":0,"structural_tally":0,"local_tally":0,"pass_type":"full","quarantine_size":0,"unresolved_gates":0}]}'
 
 golden_flag_absent_round "quarantine-success" 0 0 0 full 3 \
-	'{"target":"branch:golden-quarantine-success","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":0,"structural_tally":0,"local_tally":0,"pass_type":"full","quarantine_size":3,"unresolved_gates":0}]}'
+	'{"schema_version":2,"target":"branch:golden-quarantine-success","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":0,"structural_tally":0,"local_tally":0,"pass_type":"full","quarantine_size":3,"unresolved_gates":0}]}'
 
 golden_flag_absent_round "confirm-with-findings" 4 0 4 confirm 0 \
-	'{"target":"branch:golden-confirm-with-findings","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":4,"structural_tally":0,"local_tally":4,"pass_type":"confirm","quarantine_size":0,"unresolved_gates":0}]}'
+	'{"schema_version":2,"target":"branch:golden-confirm-with-findings","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":4,"structural_tally":0,"local_tally":4,"pass_type":"confirm","quarantine_size":0,"unresolved_gates":0}]}'
 
 # Decision tokens for the same three vectors must also be unchanged.
 L_golden_tok="$(new_ledger)"
 tok_golden="$(round "$L_golden_tok" 0 0 0 full 0)"
 assert_eq "$tok_golden" "success" "flag-absent decision token unchanged: clean full pass -> success"
+
+# --- 18b. Ledger schema_version: stamp on creation, reader rule ------------
+# Plan: docs/dev_plans/20261212-feature-ledger-state-schema.md, Resolved
+# decision 13. Every creation path writes 2; an absent field reads as 1 and is
+# never rewritten by a read or an append; a non-integer is an error; a future
+# value warns once per call and still reads known fields.
+
+SV_BASE="$(mktemp -d)"
+SV_BASE="$(cd "$SV_BASE" && pwd -P)"
+git init -q "$SV_BASE"
+TMP_DIRS+=("$SV_BASE")
+mkdir -p "$SV_BASE/.gauntlet"
+
+SV_INIT="$SV_BASE/.gauntlet/sv-init.json"
+"$LEDGER_SCRIPT" --init --ledger "$SV_INIT" --target "branch:sv" >/dev/null
+assert_eq "$(jq -r '.schema_version' "$SV_INIT")" "2" "schema_version: --init stamps 2"
+assert_eq "$(jq -c 'has("fixed_keys") or has("pending_claims")' "$SV_INIT")" "false" "schema_version: --init stays free of fixed_keys/pending_claims"
+"$LEDGER_SCRIPT" --init --force --ledger "$SV_INIT" --target "branch:sv" >/dev/null
+assert_eq "$(jq -r '.schema_version' "$SV_INIT")" "2" "schema_version: --init --force re-stamps 2"
+
+SV_FIRST="$SV_BASE/.gauntlet/sv-first.json"
+"$LEDGER_SCRIPT" --ledger "$SV_FIRST" --target "branch:sv" --count 1 --structural 0 --local 1 --pass-type confirm --quarantine 0 >/dev/null
+assert_eq "$(jq -r '.schema_version' "$SV_FIRST")" "2" "schema_version: the first append (no --init) stamps 2"
+
+SV_OLD="$SV_BASE/.gauntlet/sv-old.json"
+printf '{"target":"branch:sv","cap":10,"k":2,"loop_counter":1,"rounds":[{"count":3,"structural_tally":0,"local_tally":3,"pass_type":"confirm","quarantine_size":0,"unresolved_gates":0}]}\n' >"$SV_OLD"
+sv_before="$(cat "$SV_OLD")"
+sv_err="$("$LEDGER_SCRIPT" --last-decision --ledger "$SV_OLD" --target "branch:sv" 2>&1 >/dev/null || true)"
+assert_eq "$sv_err" "" "schema_version: an absent value reads as 1 with no warning"
+assert_eq "$(cat "$SV_OLD")" "$sv_before" "schema_version: a read never rewrites an unstamped ledger"
+"$LEDGER_SCRIPT" --ledger "$SV_OLD" --target "branch:sv" --count 2 --structural 0 --local 2 --pass-type confirm --quarantine 0 >/dev/null
+assert_eq "$(jq 'has("schema_version")' "$SV_OLD")" "false" "schema_version: an append onto an unstamped ledger leaves it unstamped"
+
+for sv_bad in '"two"' '1.5' 'null'; do
+	jq --argjson v "$sv_bad" '.schema_version = $v' "$SV_OLD" >"$SV_OLD.tmp" && mv "$SV_OLD.tmp" "$SV_OLD"
+	sv_snap="$(cat "$SV_OLD")"
+	assert_nonzero_exit "schema_version: $sv_bad is an error on append" \
+		"$LEDGER_SCRIPT" --ledger "$SV_OLD" --target "branch:sv" --count 1 --structural 0 --local 1 --pass-type confirm --quarantine 0
+	assert_nonzero_exit "schema_version: $sv_bad is an error on --last-decision" \
+		"$LEDGER_SCRIPT" --last-decision --ledger "$SV_OLD" --target "branch:sv"
+	assert_eq "$(cat "$SV_OLD")" "$sv_snap" "schema_version: $sv_bad error leaves the ledger untouched"
+done
+
+jq '.schema_version = 99' "$SV_OLD" >"$SV_OLD.tmp" && mv "$SV_OLD.tmp" "$SV_OLD"
+sv_err="$("$LEDGER_SCRIPT" --ledger "$SV_OLD" --target "branch:sv" --count 1 --structural 0 --local 1 --pass-type confirm --quarantine 0 2>&1 >/dev/null)"
+assert_eq "$(printf '%s\n' "$sv_err" | grep -c 'warning')" "1" "schema_version: a future value warns once per call"
+assert_eq "$(jq -r '.schema_version' "$SV_OLD")" "99" "schema_version: a future value is never rewritten"
+
+# Every numeric ledger field the reader takes as an integer, across literal
+# forms jq parses: only canonical decimal of at most 15 digits is one, since
+# jq prints the literal back and bash compares that text. Each field is tried
+# on a zero-round ledger (version and root fields, read before the no-rounds
+# short-circuit) and on a one-round ledger (last-round fields).
+sv_cell_ledger() {
+	local field="$1" token="$2" rounds='[]'
+	local version=2 loop=1 count=3
+	case "$field" in
+	schema_version) version="$token" ;;
+	loop_counter) loop="$token" ;;
+	count)
+		count="$token"
+		rounds='[{"count":COUNT,"structural_tally":0,"local_tally":3,"pass_type":"confirm","quarantine_size":0,"unresolved_gates":0}]'
+		;;
+	esac
+	rounds="${rounds/COUNT/$count}"
+	printf '{"schema_version":%s,"target":"branch:sv","cap":10,"k":2,"loop_counter":%s,"rounds":%s}\n' \
+		"$version" "$loop" "$rounds" >"$SV_CELL"
+}
+SV_CELL="$SV_BASE/.gauntlet/sv-cell.json"
+for sv_field in schema_version loop_counter count; do
+	for sv_token in Infinity -Infinity NaN 1e400 1E+2 1.0 1000000000000000 100000000000000000000; do
+		sv_cell_ledger "$sv_field" "$sv_token"
+		set +e
+		"$LEDGER_SCRIPT" --last-decision --ledger "$SV_CELL" --target "branch:sv" >/dev/null 2>&1
+		sv_rc=$?
+		set -e
+		assert_eq "$sv_rc" "2" "ledger integer: $sv_field $sv_token is not an integer"
+	done
+	sv_cell_ledger "$sv_field" 2
+	set +e
+	"$LEDGER_SCRIPT" --last-decision --ledger "$SV_CELL" --target "branch:sv" >/dev/null 2>&1
+	sv_rc=$?
+	set -e
+	assert_ne "$sv_rc" "2" "ledger integer: $sv_field 2 is an integer"
+done
+sv_cell_ledger schema_version 999999999999999
+sv_err="$("$LEDGER_SCRIPT" --last-decision --ledger "$SV_CELL" --target "branch:sv" 2>&1 >/dev/null || true)"
+assert_eq "$(printf '%s\n' "$sv_err" | grep -c 'exceeds supported version')" "1" "ledger integer: a 15-digit future schema_version still warns and reads"
+for sv_arg in 1000000000000000 08 -1 1e2; do
+	assert_nonzero_exit "ledger integer: --count $sv_arg is a usage error" \
+		"$LEDGER_SCRIPT" --ledger "$SV_CELL.args" --target "branch:sv" --count "$sv_arg" --structural 0 --local 0 --pass-type confirm --quarantine 0
+done
 
 # --- 19. Backward compat: --resume (append + --last-decision) on a
 #         pre-change ledger file lacking the new fields (no fixed_keys key
@@ -1798,11 +1906,13 @@ fi
 # on this host even though it is the real Linux-CI regression. Assert the
 # mechanism structurally as well: every `mktemp` in the ledger must be given
 # an IN-DIRECTORY template derived from the ledger's own path, so the
-# subsequent `mv` is always a same-filesystem rename(2).
+# subsequent `mv` is always a same-filesystem rename(2). The Guardrail 8 copy
+# temps use the round directory (the ledger path without .json, plus
+# round-N) so a crash leaves a name round_dir_is_runtime_owned accepts.
 g8_bare="$(awk '
 	{ line = $0; sub(/^[[:space:]]+/, "", line) }
 	line ~ /^#/ { next }
-	/mktemp/ && !/dirname/ { printf "%d:%s\n", NR, line }
+	/mktemp/ && !/dirname/ && !/mktemp "\$round_dir\// { printf "%d:%s\n", NR, line }
 ' "$LEDGER_SCRIPT")"
 if [[ -n "$g8_bare" ]]; then
 	fail "G8(c): convergence-ledger.sh has a mktemp with no in-directory template (mv would be cross-filesystem): $g8_bare"
@@ -2418,6 +2528,429 @@ if cmp -s "$PROMOTE_JQ" "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/li
 else
 	fail "R12-F9i: ledger-promote.jq differs between plugins/skein and plugins/skein-codex"
 fi
+
+# --- gauntlet_path_is_untracked: one trackedness predicate -------------------
+# Invariant: every `.gauntlet/` writer and cleanup asks state-path-guard.sh's
+# gauntlet_path_is_untracked, which classifies the PHYSICAL path, so a relative
+# or symlinked-prefix spelling of a path gets the verdict of its physical twin.
+# The table covers path kind x spelling x (no root | named root); the CLI cells
+# below cover the convergence-ledger and findings-ledger callers.
+UT_ROOT="$(mktemp -d)"
+TMP_DIRS+=("$UT_ROOT")
+UT_ROOT="$(cd "$UT_ROOT" && pwd -P)"
+UT_REPO="$UT_ROOT/real/repo"
+UT_ALIAS="$UT_ROOT/alias"
+mkdir -p "$UT_REPO/sub" "$UT_REPO/trackeddir" "$UT_REPO/cleandir" "$UT_ROOT/outside" "$UT_ROOT/nogit"
+ln -s "$UT_ROOT/real" "$UT_ALIAS"
+ln -s "$UT_ROOT/missing" "$UT_REPO/dangle"
+git init -q "$UT_REPO"
+printf 't\n' >"$UT_REPO/T.txt"
+printf 'u\n' >"$UT_REPO/U.txt"
+printf 't\n' >"$UT_REPO/sub/tracked.json"
+printf 'u\n' >"$UT_REPO/sub/untracked.json"
+printf 'f\n' >"$UT_REPO/sub/file"
+printf 'g\n' >"$UT_REPO/sub/gone.json"
+printf 't\n' >"$UT_REPO/trackeddir/x.jsonl"
+printf 'u\n' >"$UT_REPO/cleandir/x.jsonl"
+printf 'i\n' >"$UT_REPO/sub/ita.json"
+git -C "$UT_REPO" add -f -- T.txt sub/tracked.json sub/gone.json trackeddir/x.jsonl
+git -C "$UT_REPO" add -N -- sub/ita.json
+git -C "$UT_REPO" update-index --add --cacheinfo "160000,$(printf '%040d' 1),gitlink"
+mkdir -p "$UT_REPO/gitlink" "$UT_REPO/nested"
+git init -q "$UT_REPO/nested"
+printf 't\n' >"$UT_REPO/nested/inner.json"
+git -C "$UT_REPO/nested" add -- inner.json
+rm -f "$UT_REPO/sub/gone.json"
+ln -s "$(command -v env)" "$UT_ROOT/nogit/env"
+# A case-insensitive volume (the macOS default) resolves a wrong-case
+# spelling to the checkout itself; a case-sensitive one names nothing there.
+if [[ -d "$UT_ROOT/REAL/REPO" ]]; then UT_CI=1; else UT_CI=0; fi
+ut_ci() { if [[ "$UT_CI" == 1 ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+
+# ut_verdict SHELL LIB CWD PATH [ROOT] [ENV-ASSIGNMENT] — exit status of the
+# predicate sourced into SHELL (bash or zsh).
+ut_verdict() {
+	local shell="$1" lib="$2" cwd="$3" target="$4" root="${5:-}" assign="${6:-}" rc=0
+	# shellcheck disable=SC2016  # expanded by the inner shell
+	(
+		cd "$cwd" || exit 9
+		[[ -z "$assign" ]] || export "${assign?}"
+		"$shell" -c '. "$1/state-path-guard.sh"
+			if [[ -n "$3" ]]; then gauntlet_path_is_untracked "$2" "$3"; else gauntlet_path_is_untracked "$2"; fi' \
+			ut "$lib" "$target" "$root"
+	) || rc=$?
+	printf '%s' "$rc"
+}
+
+# name|cwd|path|root|env|expected (0 untracked, 1 tracked, 2 indeterminate, 3 outside root)
+UT_CELLS=(
+	"tracked file|/|$UT_REPO/sub/tracked.json|||1"
+	"tracked file, root named|/|$UT_REPO/sub/tracked.json|$UT_REPO||1"
+	"case-variant tracked file|/|$UT_REPO/sub/TRACKED.json|||1"
+	"untracked file|/|$UT_REPO/sub/untracked.json|||0"
+	"untracked file, root named|/|$UT_REPO/sub/untracked.json|$UT_REPO||0"
+	"absent file in an existing dir|/|$UT_REPO/sub/new.json|||0"
+	"absent file under absent dirs|/|$UT_REPO/new1/new2/x.json|||0"
+	"absent file under absent dirs, root named|/|$UT_REPO/new1/new2/x.json|$UT_REPO||0"
+	"tracked file deleted from the worktree|/|$UT_REPO/sub/gone.json|||1"
+	"directory holding a tracked file|/|$UT_REPO/trackeddir|||1"
+	"directory holding only untracked files|/|$UT_REPO/cleandir|||0"
+	"relative tracked file|$UT_REPO|sub/tracked.json|||1"
+	"relative untracked file|$UT_REPO|sub/untracked.json|||0"
+	"relative untracked file with ./ components|$UT_REPO|./sub/./untracked.json|||0"
+	"relative path from a subdirectory|$UT_REPO/sub|tracked.json|||1"
+	"symlinked-prefix tracked file|/|$UT_ALIAS/repo/sub/tracked.json|||1"
+	"symlinked-prefix untracked file|/|$UT_ALIAS/repo/sub/untracked.json|||0"
+	"symlinked-prefix tracked file, physical root named|/|$UT_ALIAS/repo/sub/tracked.json|$UT_REPO||1"
+	"symlinked-prefix untracked file, physical root named|/|$UT_ALIAS/repo/sub/untracked.json|$UT_REPO||0"
+	"physical tracked file, symlinked-prefix root named|/|$UT_REPO/sub/tracked.json|$UT_ALIAS/repo||1"
+	"repo-root tracked file|/|$UT_REPO/T.txt|||1"
+	"repo-root case-variant tracked file|/|$UT_REPO/t.TXT|||1"
+	"repo-root untracked file|/|$UT_REPO/U.txt|||0"
+	"outside any checkout|/|$UT_ROOT/outside/x.json|||2"
+	"outside the named root|/|$UT_ROOT/outside/x.json|$UT_REPO||3"
+	"dot-dot component|/|$UT_REPO/sub/../sub/untracked.json|||2"
+	"ancestor is a regular file|/|$UT_REPO/sub/file/x.json|||2"
+	"ancestor is a dangling symlink|/|$UT_REPO/dangle/x.json|||2"
+	"named root is not a top level|/|$UT_REPO/sub/untracked.json|$UT_REPO/sub||2"
+	"empty path|/||||2"
+	"hostile GIT_INDEX_FILE|/|$UT_REPO/sub/tracked.json||GIT_INDEX_FILE=/nonexistent|1"
+	"hostile GIT_DIR|/|$UT_REPO/sub/tracked.json||GIT_DIR=/nonexistent|1"
+	"hostile GIT_WORK_TREE|/|$UT_REPO/sub/tracked.json||GIT_WORK_TREE=$UT_ROOT|1"
+	"git absent from PATH|/|$UT_REPO/sub/untracked.json||PATH=$UT_ROOT/nogit|2"
+	"intent-to-add file|/|$UT_REPO/sub/ita.json|||1"
+	"case-variant intent-to-add file|/|$UT_REPO/SUB/ITA.json|||1"
+	"tracked gitlink|/|$UT_REPO/gitlink|||1"
+	"path below a tracked gitlink|/|$UT_REPO/gitlink/x.json|||0"
+	"inside the .git directory|/|$UT_REPO/.git/x.json|||2"
+	"inside the .git directory, root named|/|$UT_REPO/.git/x.json|$UT_REPO||2"
+	"nested checkout tracked file|/|$UT_REPO/nested/inner.json|||1"
+	"nested checkout untracked file, outer root named|/|$UT_REPO/nested/other.json|$UT_REPO||0"
+	"wrong-case checkout spelling, tracked file|/|$UT_ROOT/real/REPO/sub/tracked.json|||$(ut_ci 1 2)"
+	"wrong-case checkout spelling, untracked file|/|$UT_ROOT/real/REPO/sub/untracked.json|||$(ut_ci 0 2)"
+	"wrong-case path, correct-case root named|/|$UT_ROOT/real/REPO/sub/untracked.json|$UT_REPO||$(ut_ci 0 3)"
+	"correct-case path, wrong-case root named|/|$UT_REPO/sub/untracked.json|$UT_ROOT/real/REPO||$(ut_ci 0 2)"
+	"wrong-case cwd, relative tracked file|$(ut_ci "$UT_ROOT/REAL/REPO" "$UT_REPO")|sub/tracked.json|||1"
+	"wrong-case cwd, relative absent file under absent dirs|$(ut_ci "$UT_ROOT/REAL/REPO" "$UT_REPO")|new1/x.json|||0"
+)
+# Every Git pathspec mode a caller can export must leave the verdict alone,
+# on every path kind the table covers (GIT_LITERAL_PATHSPECS, for one, makes
+# the `:(icase,literal)` prefix filename text, so tracked paths would read as
+# untracked). The same holds for a config override that would redirect Git.
+for ut_assign in GIT_LITERAL_PATHSPECS=1 GIT_GLOB_PATHSPECS=1 GIT_NOGLOB_PATHSPECS=1 GIT_ICASE_PATHSPECS=1 \
+	GIT_CONFIG_PARAMETERS="'core.worktree'='$UT_ROOT'" GIT_CEILING_DIRECTORIES="$UT_REPO"; do
+	for ut_cell in \
+		"tracked file|/|$UT_REPO/sub/tracked.json||1" \
+		"case-variant tracked file|/|$UT_REPO/sub/TRACKED.json||1" \
+		"directory holding a tracked file|/|$UT_REPO/trackeddir||1" \
+		"tracked file deleted from the worktree|/|$UT_REPO/sub/gone.json||1" \
+		"intent-to-add file|/|$UT_REPO/sub/ita.json||1" \
+		"tracked gitlink|/|$UT_REPO/gitlink||1" \
+		"tracked file, root named|/|$UT_REPO/sub/tracked.json|$UT_REPO|1" \
+		"directory holding a tracked file, root named|/|$UT_REPO/trackeddir/|$UT_REPO|1" \
+		"untracked file|/|$UT_REPO/sub/untracked.json||0"; do
+		IFS='|' read -r ut_name ut_cwd ut_path ut_root ut_want <<<"$ut_cell"
+		UT_CELLS+=("$ut_name under $ut_assign|$ut_cwd|$ut_path|$ut_root|$ut_assign|$ut_want")
+	done
+done
+# The SKILL.md fences and the lib scripts may run under the operator's zsh as
+# well as bash, so the whole table runs under each shell present. CI hosts
+# without zsh still run bash.
+UT_SHELLS=("$BASH")
+if command -v zsh >/dev/null 2>&1; then UT_SHELLS+=("$(command -v zsh)"); else echo "note: zsh not found; the predicate table runs under bash only" >&2; fi
+for ut_lib in "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib" "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib"; do
+	ut_label="claude"
+	[[ "$ut_lib" == */skein-codex/* ]] && ut_label="codex"
+	for ut_shell in "${UT_SHELLS[@]}"; do
+		ut_bad=0
+		for ut_cell in "${UT_CELLS[@]}"; do
+			IFS='|' read -r ut_name ut_cwd ut_path ut_root ut_env ut_want <<<"$ut_cell"
+			ut_got="$(ut_verdict "$ut_shell" "$ut_lib" "$ut_cwd" "$ut_path" "$ut_root" "$ut_env")"
+			if [[ "$ut_got" != "$ut_want" ]]; then
+				ut_bad=$((ut_bad + 1))
+				echo "  $ut_label $ut_shell untracked predicate: $ut_name expected $ut_want got $ut_got" >&2
+			fi
+		done
+		assert_eq "$ut_bad" "0" "R2-UT-$ut_label: under ${ut_shell##*/}, gauntlet_path_is_untracked gives every path kind, spelling, root mode and Git environment its physical verdict (${#UT_CELLS[@]} cells)"
+	done
+done
+
+# One copy: no lib script and no Claude SKILL.md fence carries its own query.
+ut_copies="$(grep -l 'ls-files -- ":(icase,literal)' \
+	"$ROOT_DIR"/plugins/skein/skills/review-gauntlet/lib/*.sh \
+	"$ROOT_DIR"/plugins/skein-codex/skills/review-gauntlet/lib/*.sh \
+	"$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md" \
+	"$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md" 2>/dev/null | sed "s#^$ROOT_DIR/##" | sort | tr '\n' ' ')"
+assert_eq "$ut_copies" "plugins/skein-codex/skills/review-gauntlet/lib/state-path-guard.sh plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh " \
+	"R2-UT-one-copy: the scrubbed-Git trackedness query lives only in state-path-guard.sh"
+
+# --- gauntlet_state_path_writable: one safe-to-write predicate --------------
+# Invariant: a gauntlet state write is allowed iff gauntlet_assert_no_symlink
+# passes, an existing path has the expected type (a file with one hard link,
+# since a redirection truncates every name of the inode), and the path is untracked
+# (or outside a named root). The table crosses guard verdict x type x
+# trackedness x root mode, under bash and zsh, for both mirrors.
+UT_W="$UT_ROOT/w"
+mkdir -p "$UT_W"
+git init -q "$UT_W"
+mkdir -p "$UT_W/.gauntlet/run" "$UT_W/.gauntlet/trackeddir" "$UT_W/real"
+printf 't\n' >"$UT_W/.gauntlet/tracked.json"
+printf 'u\n' >"$UT_W/.gauntlet/untracked.json"
+printf 't\n' >"$UT_W/.gauntlet/trackeddir/x.json"
+printf 't\n' >"$UT_W/.gauntlet/tracked-linked.json"
+git -C "$UT_W" add -f -- .gauntlet/tracked.json .gauntlet/trackeddir/x.json .gauntlet/tracked-linked.json
+ln -s "$UT_W/.gauntlet/untracked.json" "$UT_W/.gauntlet/leaf-link.json"
+ln -s "$UT_W/real" "$UT_W/.gauntlet/dir-link"
+ln "$UT_W/.gauntlet/tracked-linked.json" "$UT_W/.gauntlet/hardlink.json"
+printf 'u\n' >"$UT_W/.gauntlet/untracked-twice.json"
+ln "$UT_W/.gauntlet/untracked-twice.json" "$UT_W/.gauntlet/untracked-twice-b.json"
+mkfifo "$UT_W/.gauntlet/fifo.json"
+# name|path|kind|root|expected (0 writable, 1 guard refusal, 2 type, 3 tracked, 4 indeterminate)
+UT_W_CELLS=(
+	"absent file|$UT_W/.gauntlet/new.json|file||0"
+	"untracked regular file|$UT_W/.gauntlet/untracked.json|file||0"
+	"tracked file|$UT_W/.gauntlet/tracked.json|file||3"
+	"case-variant tracked file|$UT_W/.gauntlet/TRACKED.json|file||3"
+	"directory where a file is expected|$UT_W/.gauntlet/run|file||2"
+	"untracked directory|$UT_W/.gauntlet/run|directory||0"
+	"absent directory|$UT_W/.gauntlet/newdir|directory||0"
+	"file where a directory is expected|$UT_W/.gauntlet/untracked.json|directory||2"
+	"directory holding a tracked file|$UT_W/.gauntlet/trackeddir|directory||3"
+	"unknown type word|$UT_W/.gauntlet/new.json|fifo||2"
+	"untracked hard link to a tracked file|$UT_W/.gauntlet/hardlink.json|file||2"
+	"untracked hard link to a tracked file, root named|$UT_W/.gauntlet/hardlink.json|file|$UT_W|2"
+	"untracked file with a second link|$UT_W/.gauntlet/untracked-twice.json|file||2"
+	"fifo where a file is expected|$UT_W/.gauntlet/fifo.json|file||2"
+	"symlinked leaf|$UT_W/.gauntlet/leaf-link.json|file||1"
+	"symlinked parent|$UT_W/.gauntlet/dir-link/x.json|file||1"
+	"dot-dot component|$UT_W/.gauntlet/run/../new.json|file||1"
+	"outside any checkout|$UT_ROOT/outside/w.json|file||4"
+	"untracked file, root named|$UT_W/.gauntlet/untracked.json|file|$UT_W|0"
+	"tracked file, root named|$UT_W/.gauntlet/tracked.json|file|$UT_W|3"
+	"outside the named root|$UT_ROOT/outside/w.json|file|$UT_W|0"
+	"named root is not a top level|$UT_W/.gauntlet/new.json|file|$UT_W/.gauntlet|4"
+)
+for ut_lib in "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib" "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib"; do
+	ut_label="claude"
+	[[ "$ut_lib" == */skein-codex/* ]] && ut_label="codex"
+	for ut_shell in "${UT_SHELLS[@]}"; do
+		ut_bad=0
+		for ut_cell in "${UT_W_CELLS[@]}"; do
+			IFS='|' read -r ut_name ut_path ut_kind ut_root ut_want <<<"$ut_cell"
+			ut_got=0
+			# shellcheck disable=SC2016  # expanded by the inner shell
+			"$ut_shell" -c '. "$1/state-path-guard.sh"
+				gauntlet_state_path_writable "$2" probe "$3" "$4"' ut "$ut_lib" "$ut_path" "$ut_kind" "$ut_root" 2>/dev/null || ut_got=$?
+			if [[ "$ut_got" != "$ut_want" ]]; then
+				ut_bad=$((ut_bad + 1))
+				echo "  $ut_label $ut_shell writable predicate: $ut_name expected $ut_want got $ut_got" >&2
+			fi
+		done
+		assert_eq "$ut_bad" "0" "R3-W-$ut_label: under ${ut_shell##*/}, gauntlet_state_path_writable composes guard, type and trackedness (${#UT_W_CELLS[@]} cells)"
+	done
+done
+
+# One composition: outside state-path-guard.sh only convergence-ledger.sh
+# calls the trackedness query directly, to classify existing entries it is
+# about to delete; every write site goes through gauntlet_state_path_writable.
+ut_direct="$(grep -l 'gauntlet_path_is_untracked "' \
+	"$ROOT_DIR"/plugins/skein/skills/review-gauntlet/lib/*.sh \
+	"$ROOT_DIR"/plugins/skein-codex/skills/review-gauntlet/lib/*.sh \
+	"$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md" \
+	"$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md" 2>/dev/null |
+	grep -v '/state-path-guard\.sh$' | sed "s#^$ROOT_DIR/##" | sort | tr '\n' ' ')"
+assert_eq "$ut_direct" "plugins/skein-codex/skills/review-gauntlet/lib/convergence-ledger.sh plugins/skein/skills/review-gauntlet/lib/convergence-ledger.sh " \
+	"R3-W-one-composition: no write site assembles the safe-to-write predicate itself"
+
+# Every documented write of state read back after its round names the
+# predicate in the same prose paragraph or fenced block. The grep above only
+# sees a site that calls the trackedness query directly; a site that skips
+# trackedness altogether (an oids.json write without it, say) passes it.
+ut_skill_unit() {
+	awk -v anchor="$2" '
+		function flush() {
+			if (hit) printf "%s", unit
+			unit = ""
+			hit = 0
+		}
+		/^[[:space:]]*```/ {
+			if (!fenced) {
+				flush()
+				fenced = 1
+				unit = $0 "\n"
+				next
+			}
+			unit = unit $0 "\n"
+			fenced = 0
+			flush()
+			next
+		}
+		fenced {
+			unit = unit $0 "\n"
+			if (index($0, anchor)) hit = 1
+			next
+		}
+		/^[[:space:]]*$/ {
+			flush()
+			next
+		}
+		{
+			unit = unit $0 "\n"
+			if (index($0, anchor)) hit = 1
+		}
+		END { flush() }
+	' "$1"
+}
+# shellcheck disable=SC2016  # literal SKILL.md text
+UT_WRITE_ANCHORS=(
+	'**Round OIDs.**'
+	"fixer's JSON report verbatim"
+	'quarantine.tmp.tool-out.json'
+	'Persist each such open finding'
+	'present-findings.tmp.tool-out.json'
+	'seam_tripwire_tmp="$run_dir/.seam-tripwire.tmp"'
+	'> "$present_keys_file"'
+	'> "$claimed_findings_file"'
+	'> "$claimed_keys_file"'
+	'`--prepare-round` also copies `open-guardrail8.jsonl`'
+)
+for ut_skill in "$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md" "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"; do
+	ut_label="claude"
+	[[ "$ut_skill" == */skein-codex/* ]] && ut_label="codex"
+	ut_missing=""
+	for ut_anchor in "${UT_WRITE_ANCHORS[@]}"; do
+		ut_unit="$(ut_skill_unit "$ut_skill" "$ut_anchor")"
+		if [[ -z "$ut_unit" ]]; then
+			ut_missing+=" [no write step: $ut_anchor]"
+		elif [[ "$ut_unit" != *gauntlet_state_path_writable* ]]; then
+			ut_missing+=" [no predicate: $ut_anchor]"
+		fi
+	done
+	assert_eq "$ut_missing" "" \
+		"R4-W-every-write-$ut_label: each documented state write step names gauntlet_state_path_writable (${#UT_WRITE_ANCHORS[@]} steps)"
+done
+
+# ut_cli_repo — a fresh physical checkout under UT_ROOT.
+ut_cli_repo() {
+	local d
+	d="$(mktemp -d "$UT_ROOT/cli.XXXXXX")"
+	git init -q "$d"
+	mkdir -p "$d/.gauntlet"
+	printf '%s\n' "$d"
+}
+
+for ut_script in "$LEDGER_SCRIPT" "$CODEX_LEDGER_SCRIPT"; do
+	ut_label="claude"
+	[[ "$ut_script" == */skein-codex/* ]] && ut_label="codex"
+	ut_findings="${ut_script%/*}/findings-ledger.sh"
+
+	# A relative --ledger spelling clears the untracked siblings and keeps a tracked one.
+	ut_repo="$(ut_cli_repo)"
+	printf 'old\n' >"$ut_repo/.gauntlet/ledger-rel.findings.json"
+	printf 'old\n' >"$ut_repo/.gauntlet/ledger-rel.report.html"
+	printf '{"target":"old"}\n' >"$ut_repo/.gauntlet/ledger-rel.json"
+	(cd "$ut_repo" && "$ut_script" --init --force --ledger .gauntlet/ledger-rel.json --target fresh) >"$TMP_SINK" 2>&1 || true
+	if [[ ! -e "$ut_repo/.gauntlet/ledger-rel.findings.json" && ! -e "$ut_repo/.gauntlet/ledger-rel.report.html" ]]; then
+		pass "R2-UT-$ut_label: a relative --ledger fresh run removes the untracked findings and report siblings"
+	else
+		fail "R2-UT-$ut_label: a relative --ledger fresh run left a stale untracked sibling in place"
+	fi
+	printf 'tracked\n' >"$ut_repo/.gauntlet/ledger-rel.findings.json"
+	git -C "$ut_repo" add -f -- .gauntlet/ledger-rel.findings.json
+	(cd "$ut_repo" && "$ut_script" --init --force --ledger .gauntlet/ledger-rel.json --target fresh) >"$TMP_SINK" 2>&1 || true
+	assert_eq "$(cat "$ut_repo/.gauntlet/ledger-rel.findings.json")" "tracked" \
+		"R2-UT-$ut_label: a relative --ledger fresh run keeps a tracked findings sibling"
+
+	# Round directories need the same proof: tracked content survives --init
+	# --force and stops --prepare-round; untracked content is still cleared.
+	for ut_mode in init prepare; do
+		ut_repo="$(ut_cli_repo)"
+		ut_ledger="$ut_repo/.gauntlet/ledger-rd.json"
+		(cd "$ut_repo" && "$ut_script" --init --ledger "$ut_ledger" --target "branch:rd") >/dev/null 2>&1
+		mkdir -p "$ut_repo/.gauntlet/ledger-rd/round-1"
+		printf 'tracked\n' >"$ut_repo/.gauntlet/ledger-rd/round-1/present-findings.jsonl"
+		printf '{}\n' >"$ut_repo/.gauntlet/ledger-rd/round-1/reconciled.json"
+		git -C "$ut_repo" add -f -- .gauntlet/ledger-rd/round-1/present-findings.jsonl
+		ut_rc=0
+		if [[ "$ut_mode" == init ]]; then
+			(cd "$ut_repo" && "$ut_script" --init --force --ledger "$ut_ledger" --target "branch:rd") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		else
+			(cd "$ut_repo" && "$ut_script" --ledger "$ut_ledger" --target "branch:rd" --prepare-round 1) >"$TMP_SINK" 2>&1 || ut_rc=$?
+		fi
+		if [[ "$(cat "$ut_repo/.gauntlet/ledger-rd/round-1/present-findings.jsonl" 2>/dev/null)" == tracked && -f "$ut_repo/.gauntlet/ledger-rd/round-1/reconciled.json" ]]; then
+			pass "R2-UT-$ut_label: --$ut_mode keeps a round directory holding a tracked file"
+		else
+			fail "R2-UT-$ut_label: --$ut_mode deleted a round directory holding a tracked file"
+		fi
+		if [[ "$ut_mode" == init ]]; then
+			assert_eq "$ut_rc" "0" "R2-UT-$ut_label: --init --force still succeeds and warns about the kept round directory"
+		else
+			assert_eq "$ut_rc" "1" "R2-UT-$ut_label: --prepare-round refuses a round directory holding a tracked file"
+		fi
+		git -C "$ut_repo" rm -q --cached -- .gauntlet/ledger-rd/round-1/present-findings.jsonl
+		ut_rc=0
+		if [[ "$ut_mode" == init ]]; then
+			(cd "$ut_repo" && "$ut_script" --init --force --ledger "$ut_ledger" --target "branch:rd") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		else
+			(cd "$ut_repo" && "$ut_script" --ledger "$ut_ledger" --target "branch:rd" --prepare-round 1) >"$TMP_SINK" 2>&1 || ut_rc=$?
+		fi
+		if [[ "$ut_rc" -eq 0 && ! -e "$ut_repo/.gauntlet/ledger-rd/round-1/present-findings.jsonl" ]]; then
+			pass "R2-UT-$ut_label: --$ut_mode clears an untracked round directory"
+		else
+			fail "R2-UT-$ut_label: --$ut_mode did not clear an untracked round directory (rc=$ut_rc)"
+		fi
+	done
+
+	# An index entry below round-N whose file is missing: every later write
+	# into the round would recreate a tracked file, so --prepare-round refuses
+	# whether the round directory is absent or empty.
+	for ut_dir_state in absent empty; do
+		ut_repo="$(ut_cli_repo)"
+		ut_ledger="$ut_repo/.gauntlet/ledger-ix.json"
+		(cd "$ut_repo" && "$ut_script" --init --ledger "$ut_ledger" --target "branch:ix") >/dev/null 2>&1
+		mkdir -p "$ut_repo/.gauntlet/ledger-ix/round-1"
+		printf '{"start_oid":"x"}\n' >"$ut_repo/.gauntlet/ledger-ix/round-1/oids.json"
+		git -C "$ut_repo" add -f -- .gauntlet/ledger-ix/round-1/oids.json
+		rm -f "$ut_repo/.gauntlet/ledger-ix/round-1/oids.json"
+		[[ "$ut_dir_state" == empty ]] || rmdir "$ut_repo/.gauntlet/ledger-ix/round-1"
+		ut_rc=0
+		(cd "$ut_repo" && "$ut_script" --prepare-round 1 --ledger "$ut_ledger") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		assert_eq "$ut_rc" "1" "R4-UT-$ut_label: --prepare-round refuses an $ut_dir_state round directory with an index entry whose file is missing"
+		if [[ -z "$(find "$ut_repo/.gauntlet/ledger-ix" -path '*/round-1/*' -print 2>/dev/null)" ]]; then
+			pass "R4-UT-$ut_label: the refused $ut_dir_state round directory gains no file"
+		else
+			fail "R4-UT-$ut_label: the refused $ut_dir_state round directory gained a file"
+		fi
+	done
+
+	# findings-ledger.sh: a relative and a symlinked-prefix ledger spelling
+	# write the untracked output; a tracked output is refused under both.
+	ut_repo="$(ut_cli_repo)"
+	(cd "$ut_repo" && "$ut_script" --init --ledger "$ut_repo/.gauntlet/ledger.json" --target "branch:fl") >/dev/null 2>&1
+	mkdir -p "$ut_repo/.gauntlet/ledger"
+	ln -s "$ut_repo" "$UT_ROOT/alias-${ut_repo##*/}"
+	for ut_spelling in relative alias; do
+		if [[ "$ut_spelling" == relative ]]; then ut_arg=.gauntlet/ledger.json; else ut_arg="$UT_ROOT/alias-${ut_repo##*/}/.gauntlet/ledger.json"; fi
+		rm -f "$ut_repo/.gauntlet/ledger.findings.json"
+		ut_rc=0
+		(cd "$ut_repo" && "$ut_findings" --ledger "$ut_arg") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		if [[ "$ut_rc" -eq 0 && -f "$ut_repo/.gauntlet/ledger.findings.json" ]]; then
+			pass "R2-UT-$ut_label: findings-ledger writes an untracked output through a $ut_spelling ledger path"
+		else
+			fail "R2-UT-$ut_label: findings-ledger refused an untracked output through a $ut_spelling ledger path (rc=$ut_rc)"
+		fi
+		printf '{"tracked":true}\n' >"$ut_repo/.gauntlet/ledger.findings.json"
+		git -C "$ut_repo" add -f -- .gauntlet/ledger.findings.json
+		ut_rc=0
+		(cd "$ut_repo" && "$ut_findings" --ledger "$ut_arg") >"$TMP_SINK" 2>&1 || ut_rc=$?
+		if [[ "$ut_rc" -ne 0 && "$(cat "$ut_repo/.gauntlet/ledger.findings.json")" == '{"tracked":true}' ]]; then
+			pass "R2-UT-$ut_label: findings-ledger refuses a tracked output through a $ut_spelling ledger path"
+		else
+			fail "R2-UT-$ut_label: findings-ledger replaced a tracked output through a $ut_spelling ledger path"
+		fi
+		git -C "$ut_repo" rm -q --cached -- .gauntlet/ledger.findings.json
+	done
+done
 
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"

@@ -5,6 +5,8 @@
 # This script does not edit files and does not apply fixes.
 
 set -euo pipefail
+# An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
+unset CDPATH
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ALLOWLIST_PATH="$ROOT_DIR/scripts/auto-fix-allowlist.json"

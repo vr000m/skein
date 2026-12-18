@@ -127,6 +127,7 @@ gauntlet-tests-b:
     bash tests/gauntlet/test-regression-stop.sh
     bash tests/gauntlet/test-finding-key.sh
     bash tests/gauntlet/test-claimed-findings.sh
+    bash tests/gauntlet/test-findings-ledger.sh
     bash tests/gauntlet/test-status-row.sh
     bash tests/gauntlet/test-render-report.sh
     bash tests/gauntlet/test-report-shape-claude.sh
@@ -217,6 +218,8 @@ plugin-tests:
     bash scripts/lint-plan-checklist.sh
     bash tests/plugin/test-lint-plan-index.sh
     bash tests/plugin/test-lint-plan-checklist.sh
+    bash tests/plugin/test-state-schema-doc.sh
+    bash tests/plugin/test-scripts-cdpath.sh
 
 # Diagnostic, NOT a suite member. noqa-probe.sh asserts that
 # ~/.claude/hooks/format-on-edit.sh does not strip `# noqa` comments -- but

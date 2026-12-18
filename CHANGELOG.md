@@ -4,6 +4,55 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-18
+
+### Added
+- `review-gauntlet` (Claude and Codex): a per-finding ledger. `lib/findings-ledger.sh` derives `.gauntlet/<stem>.findings.json` read-only from the convergence ledger and the per-round files (id, status `fixed`/`claimed`/`deferred`/`open`/`regressed`, file, summary, rounds found, claimed and fixed, and `found_at_oid`/`fix_oid`), and the terminal summary prints it as a table in place of the prose per-round list. The conductor writes `oids.json`, `quarantine.jsonl` and `present-findings.jsonl` per round, and the fixer output gains a `quarantined` list.
+- `conduct` (Claude and Codex): the mid-phase reviewer's findings are stored per phase as `completed_phases[].reviewer_findings` and printed in an end-of-run table attributed to each phase's `commit_sha`.
+- `skein-pi`: `review-gauntlet` derives the same per-finding table and `<stem>.findings.json` from the Pi ledger (statuses `claimed` and `open` only), and a Pi ledger round gains an optional `claimed` list (the ledger `schema_version` stays 1).
+- `docs/state-schema.md`: the contract for outside tools that read skein state. It documents the review-gauntlet ledger, the derived `findings.json`, the conduct state file and the Pi ledger and findings file, with field tables, version history, statuses, the forward-compat rule per reader and what is not promised. `tests/plugin/test-state-schema-doc.sh` (in `just plugin-tests`) fails when its field and status lists drift from the code.
+- `skein-pi`: `pi_findings.py` exports `FINDINGS_TOP_FIELDS` and `FINDINGS_STATUSES` beside `FINDING_FIELDS`, the code-side source for the schema page's Pi lists.
+
+### Changed
+- The review-gauntlet ledger carries `schema_version: 2` on every new ledger; a ledger without the field reads as 1 and is never rewritten by a read. A version above 2 warns once per call and reads known fields.
+- Conduct state is `schema_version` 3 in both runtimes, stamped on every save, with `last_updated` and (Claude only, when `CLAUDE_CODE_SESSION_ID` is set) `session_id`. Old state files load unchanged. Both conductors export `PERSISTED_STATUSES`, `RESULT_ONLY_STATUSES` and `STATE_FIELDS`, and the conduct SKILL.md status union lists every status the code emits.
+- `conduct` (Claude and Codex): state saves are atomic. A save writes a temporary file in the same directory, fsyncs it and renames it over the state file, so a failed or short write leaves the old file intact. State and legacy files are read and written as strict JSON through one safe-open helper in `fileutil.py` that refuses symlinks, FIFOs and devices.
+- `conduct` (Claude and Codex): `--resume` checks the recorded phases as an ordered match against the plan. Only phases ticked in `## Progress` may sit before or between recorded entries, and the next phase is the first that is neither recorded nor ticked. A mismatch also blocks a run without `--resume`.
+- `conduct`: legacy state is migrated only when it is not proven foreign (Claude); a recorded `plan_path` that resolves through a symlink loop blocks instead of discarding progress. Codex bootstrap still resets phase progress and takes only the legacy `base_sha`, now as the baseline only when it matches `HEAD`.
+- `review-gauntlet`: `--prepare-round` snapshots and restores `open-guardrail8.jsonl` per round; `findings-ledger.sh` reads that snapshot only through `gauntlet_state_path_writable`. The lib scripts ignore an inherited `CDPATH`.
+- `skein-pi`: the derived `<stem>.findings.json` is strict JSON. A lone surrogate becomes U+FFFD and a NaN or infinite number refuses the write.
+- `conduct` (Claude and Codex): state files are saved with mode 0600, replacing a wider mode such as 0644, because every save goes through a same-directory temporary file. `STATE_FIELDS` lists only keys the writer emits (Claude drops the never-written `_internal`; Codex keeps its read-only names out of the export).
+- `review-gauntlet`: an unusable `fixer-report.json` makes `findings-ledger.sh` print a stderr warning naming the round and keep deriving. It used to fail the whole derivation, which hid every finding's status.
+
+### Fixed
+- `conduct` (Claude and Codex): the completion table caps each reviewer finding's category and severity at 40 characters, so reviewer text cannot flood the final handback.
+- `conduct` (Claude and Codex): a phase committed after a pre-commit hook retry keeps its reviewer findings.
+- `conduct` (Claude and Codex): a state save no longer relabels a file with a newer `schema_version` as 3, so the newer-version warning keeps firing.
+- `review-gauntlet`: `findings-ledger.sh --table` no longer prints the "Key tracking was unavailable" footnote for a fresh ledger or a run with no findings.
+- The shared `scripts/` and their bundled copies ignore an inherited `CDPATH`; `tests/plugin/test-scripts-cdpath.sh` covers them.
+- `conduct` (Claude and Codex): a reviewer finding or a ci-parity report holding a lone surrogate is no longer stored, so jq can always read the state file. A ci-parity report with NaN or an infinite number is a `schema_error` instead of making every later save fail.
+- `conduct` (Claude and Codex): after a resume accepts a plan edit that moved a recorded phase, the next phase is appended instead of replacing the recorded one.
+- `conduct` (Claude and Codex): the completion table turns control characters such as ESC and BEL into spaces.
+- `conduct` (Claude and Codex): an atomic save works for any state file name the filesystem accepts; the temporary file no longer adds 13 bytes to a long plan stem.
+- `review-gauntlet`: `findings-ledger.sh` refuses a `present-findings.jsonl` row with a non-string `file`, `category` or `summary`, so it never publishes a findings file `--table` cannot render. The terminal findings step re-derives `ledger_path` in its own Bash call.
+- `skein-pi`: `review-gauntlet` persists only the claims whose patches it applied and verified (`landed_claims`), so a declined or failed patch no longer prints `claimed`. `pi_ledger.py` exports its round statuses, gate statuses and decisions, and the schema page's Pi ledger lists are drift-checked.
+- `conduct` (Claude and Codex): a ci-parity report larger than 64 KiB as indented state JSON is a `schema_error` with the result file kept, instead of a report that passes validation and then fails every state save.
+- `conduct` (Claude and Codex): when two phase headings share a label, a `## Progress` tick completes only the phase whose title it names, so a resume no longer skips the other one.
+- `review-gauntlet`: `gauntlet_state_path_writable` refuses an existing file with more than one hard link, so a redirected state write cannot truncate a tracked file through an untracked second name. `findings-ledger.sh` refuses a ledger `convergence-ledger.sh --last-decision` refuses, so a malformed ledger no longer replaces a valid findings file with an empty one.
+- `skein-pi`: each fixer patch names the claims it fixes (`claims`), and `landed_claims` takes the verified patch indices, so a claim lands only when its own patches were verified, not when any patch in the same file was. The ledger, findings and capability-cache readers open state only as a regular file without blocking, so a FIFO at a state path no longer hangs them.
+- `review-gauntlet` (Codex): quick mode no longer writes `oids.json` for the round it prepares but never appends; `findings-ledger.sh` reads oids only for appended rounds, so nothing read it.
+- `conduct` (Claude and Codex): a `## Progress` tick for a shared label matches a heading's full title, parenthetical included, before the title without it, so `Verify (API)` no longer completes `Verify (CLI)`, and a title that is only a parenthetical, such as `(setup)`, can be ticked.
+- `conduct` (Claude and Codex): every state save writes JSON jq can read; a lone surrogate in any field fails the save and keeps the previous file, as NaN already did.
+- `conduct` (Claude and Codex): a worker or ci-parity report with an integer past Python's digit limit or nesting past the recursion limit is a `schema_error` instead of aborting the run.
+- `conduct` (Claude and Codex): a ci-parity report whose `request_written_at_unix` is a bool or an integer too large for a float is a `schema_error` with the result file kept, instead of an `OverflowError` on every later resume.
+- `conduct` (Claude and Codex): a resume of an outstanding ci-parity request whose plan now has an unfinished phase withdraws the request, runs the phase, and requests the gate again for the new HEAD, instead of completing on the old result. A stored `schema_version` counts as a version only up to 15 digits.
+- `review-gauntlet`: the ledger readers accept an integer field only as canonical decimal of at most 15 digits, so `Infinity`, `1e400`, `1E+2` and `1.0` are refused rather than read as a version or passed to bash arithmetic; the writer's integer arguments follow the same rule. The design-delta sink's single-link check is the shared writable predicate's.
+- `review-gauntlet`: `findings-ledger.sh` skips a blank line in `present-findings.jsonl`, `quarantine.jsonl` and `open-guardrail8.jsonl`. A file written with `printf '%s\n' "$rows"` for an empty list used to fail the whole rebuild and hide every finding's status.
+- `skein-pi`: a finding row with a lone high surrogate in any field, `line` and `evidence` included, gets no key, as `finding-key.sh` skips it; `review-gauntlet` prints the per-finding table only after a run appended a round, so a preflight stop no longer prints an earlier run's findings.
+- `conduct` (Claude and Codex): a completed phase prefix the plan no longer fits blocks every invocation, so `--skip-ci-parity` can no longer complete a run whose recorded phases do not match the plan, and a block leaves an `awaiting_ci_parity` or `ci_failed` state unsaved so the gate is not dropped once the prefix is restored. A recorded phase whose heading shares its label and title with another (`Verify (API)`, `Verify (CLI)`) binds by its stored `index`, so a resume no longer reruns it.
+- `review-gauntlet` and `skein-pi`: no ledger may be named `*.findings.json` in any letter case (`X.FINDINGS.json` aliases `X.findings.json` on a case-insensitive volume), so publishing a findings file or `--init --force` can no longer replace or delete another ledger.
+- `review-gauntlet`, `conduct` and `skein-pi`: findings tables turn Unicode bidi marks (the Arabic Letter Mark, U+061C, included), embeddings, overrides and isolates into spaces, so finding text cannot reorder a printed row.
+
 ## [0.16.1] - 2026-12-10
 
 ### Added
@@ -426,7 +475,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.16.1...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/vr000m/skein/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/vr000m/skein/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/vr000m/skein/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/vr000m/skein/compare/v0.14.0...v0.15.0

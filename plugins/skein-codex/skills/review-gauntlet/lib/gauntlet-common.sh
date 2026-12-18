@@ -28,6 +28,13 @@
 #                                        defaulting absent keys to null/"".
 #   gc_ledger_path <target> <author>  — echo a target-keyed ledger path under
 #                                        the current repo's .gauntlet/ dir.
+#   GC_JQ_LEDGER_INT                  — jq `def ledger_int`, the integer rule
+#                                        for every numeric ledger field.
+#   gc_is_ledger_uint <string>        — the same rule for a non-negative
+#                                        integer argument.
+#   GC_JQ_FINDINGS_NAME               — jq `def findings_name`, true for a
+#                                        name that folds to `*.findings.json`.
+#   gc_is_findings_name <name>        — 0 unless that def says false.
 #
 # Dependencies: bash + jq + shasum|sha1sum. jq is required — the gauntlet's
 # finding schema is JSON throughout, matching the reconciler and appliers this
@@ -62,7 +69,7 @@ gc_sha1() {
 # GC_LIB_DIR — this file's own directory, used only as the last-resort
 # derivation base when SKILL_DIR is unset (e.g. direct script
 # invocation during development/testing outside the installed plugin tree).
-GC_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GC_LIB_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly GC_LIB_DIR
 
 gc_bundled_scripts_dir() {
@@ -74,7 +81,7 @@ gc_bundled_scripts_dir() {
 		# the bundled shared pipeline lives in the sibling scripts/ dir. If it is
 		# not present yet (pre-bundle dev tree), the command substitution yields
 		# an empty string and the -d guard below aborts.
-		dir="$(cd "$GC_LIB_DIR/../scripts" && pwd)"
+		dir="$(CDPATH='' cd -- "$GC_LIB_DIR/../scripts" && pwd)"
 	fi
 	if [[ ! -d "$dir" ]]; then
 		echo "gauntlet: bundled scripts dir not found at $dir — never falling back to a hand copy or ../../deep-review/scripts" >&2
@@ -93,6 +100,30 @@ gc_bundled_script() {
 		return 3
 	fi
 	printf '%s\n' "$path"
+}
+
+# A ledger integer is canonical decimal of at most 15 digits, checked on the
+# text jq prints, which is the text bash compares. Infinity (printed as
+# 1.7976931348623157e+308), 1E+2, 1.0 and values past 64-bit arithmetic all
+# pass a floor test yet are not plain integers to bash.
+# shellcheck disable=SC2034 # read by the ledger scripts that source this file
+GC_JQ_LEDGER_INT='def ledger_int: type == "number" and (tostring | test("^-?(0|[1-9][0-9]{0,14})$"));'
+
+gc_is_ledger_uint() {
+	[[ "$1" =~ ^(0|[1-9][0-9]{0,14})$ ]]
+}
+
+# `<stem>.findings.json` is the derived file of ledger `<stem>.json`, and a
+# case-insensitive volume such as APFS opens one file for every name equal to
+# it under case folding: ASCII case, plus U+FB01 for "fi" and U+017F for "s",
+# the only other code points whose folding lands in the suffix. Matching that
+# folding keeps the findings file and the ledger names apart on such a volume.
+GC_JQ_FINDINGS_NAME='def findings_name: ascii_downcase | gsub("\ufb01"; "fi") | gsub("\u017f"; "s") | endswith(".findings.json");'
+
+# Anything but jq's `false` counts as a findings name, so a jq failure refuses.
+gc_is_findings_name() {
+	gc_have_jq
+	[[ "$(jq -nr --arg n "$1" "$GC_JQ_FINDINGS_NAME"' $n | findings_name' 2>/dev/null)" != false ]]
 }
 
 gc_normalize_finding() {

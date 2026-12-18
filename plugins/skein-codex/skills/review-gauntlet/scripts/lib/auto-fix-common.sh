@@ -64,7 +64,7 @@ set -euo pipefail
 # AF_ALLOWLIST_PATH — derived from this file's location. The allowlist lives
 # next to the lib regardless of where the applier is invoked from. Callers do
 # NOT override this; the lib owns the allowlist source-of-truth.
-AF_LIB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+AF_LIB_ROOT="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 AF_ALLOWLIST_PATH="$AF_LIB_ROOT/scripts/auto-fix-allowlist.json"
 readonly AF_LIB_ROOT AF_ALLOWLIST_PATH
 
@@ -127,7 +127,7 @@ af_assert_no_symlink() {
 	fi
 	local root_canon=""
 	if [[ -n "$root" ]]; then
-		root_canon="$(cd "$root" 2>/dev/null && pwd -P)" || root_canon=""
+		root_canon="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd -P)" || root_canon=""
 	fi
 	# A symlinked parent dir is equally dangerous — git hash-object dereferences.
 	local parent parent_canon next
@@ -144,7 +144,7 @@ af_assert_no_symlink() {
 			return 6
 		fi
 		if [[ -n "$root_canon" ]]; then
-			parent_canon="$(cd "$parent" 2>/dev/null && pwd -P)" || parent_canon=""
+			parent_canon="$(CDPATH='' cd -- "$parent" 2>/dev/null && pwd -P)" || parent_canon=""
 			if [[ "$parent_canon" == "$root_canon" ]]; then
 				break
 			fi
@@ -340,9 +340,9 @@ af_canonical_existing_path() {
 	local dir base canon root_canon
 	dir="$(dirname "$path")"
 	base="$(basename "$path")"
-	dir="$(cd "$dir" 2>/dev/null && pwd -P)" || return 1
+	dir="$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd -P)" || return 1
 	canon="$dir/$base"
-	root_canon="$(cd "$root" 2>/dev/null && pwd -P)" || return 1
+	root_canon="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd -P)" || return 1
 	case "$canon" in
 	"$root_canon" | "$root_canon"/*) printf '%s\n' "$canon" ;;
 	*) return 1 ;;

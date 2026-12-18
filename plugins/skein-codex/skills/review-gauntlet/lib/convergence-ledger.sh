@@ -33,19 +33,20 @@
 # prints the directory on stdout. It never deletes anything. The ledger path
 # has one owner (`gc_ledger_path`); this mode only derives from it, so the
 # stem is exactly the basename of the ledger without `.json`. A ledger path not
-# ending in `.json` is a usage error (exit 2).
+# ending in `.json`, or ending in `.findings.json` in any letter case (every
+# mode, see `gc_is_findings_name`), is a usage error (exit 2).
 #
 # A fresh ledger has zero rounds, so any pre-existing `<ledger-stem>/` is a
 # prior run's stale round dir and would collide with the new run's `round-1/`.
 # Both `--init` and `--init --force` therefore remove it, including the
 # writer-owned `open-guardrail8.jsonl`, `seam-tripwire.json`, and
-# `.seam-tripwire.tmp` files, and remove the stale sibling
-# `<ledger-stem>.report.html`, after the ledger-path guards pass and right
+# `.seam-tripwire.tmp` files, and remove the stale siblings
+# `<ledger-stem>.report.html` and `<ledger-stem>.findings.json`, after the ledger-path guards pass and right
 # before they write the fresh ledger — but only when the ledger's parent dir is
 # named `.gauntlet`. Recognized owned entries are removed individually; unknown
 # files and directories are preserved with a warning. A symlink or wrong-type
-# owned entry refuses initialization. The report is removed only when it is a
-# regular non-symlink file. `--init`
+# owned entry refuses initialization. A sibling is removed only when it is an
+# untracked regular non-symlink file. `--init`
 # refused (exit 6, or a guard refusal) touches nothing.
 # Target/run-keyed `design-deltas-*.scope.json` files sit beside the ledger,
 # are small immutable sink evidence, and are intentionally retained.
@@ -71,6 +72,8 @@
 # --last-decision is read-only. It recomputes the token implied by the current
 # on-disk ledger and exits 5 for terminal tokens so the conductor can refuse
 # resume deterministically.
+# New ledgers carry schema_version 2. Unstamped ledgers read as version 1
+# and keep their on-disk shape when appended to. Future versions warn once.
 #
 # --present-keys <file> and --claimed-keys <file> (both optional) feed the
 # regression-loop stop condition with DEFERRED (next-full-pass) promotion
@@ -143,6 +146,8 @@
 # Dependencies: bash + jq + shasum|sha1sum (via gauntlet-common.sh).
 
 set -euo pipefail
+# An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
+unset CDPATH
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=plugins/skein/skills/review-gauntlet/lib/gauntlet-common.sh disable=SC1091
@@ -154,6 +159,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # exact atomic-write temp name. Keep every writer-owned file in one list so
 # cleanup validation and guarding cannot drift onto different hardcoded sets.
 RUN_DIR_OWNED_FILES=("open-guardrail8.jsonl" "seam-tripwire.json" ".seam-tripwire.tmp")
+# open-guardrail8.jsonl as it stood when round N began, kept in round-N/.
+# findings-ledger.sh reads the same name.
+GUARDRAIL8_BASE="open-guardrail8.base.jsonl"
+GUARDRAIL8_TMP_PREFIX=".open-guardrail8.tmp"
+LEDGER_SCHEMA_VERSION=2
 
 usage() {
 	cat >&2 <<'EOF'
@@ -394,7 +404,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 is_nonneg_int() {
-	[[ "$1" =~ ^[0-9]+$ ]]
+	gc_is_ledger_uint "$1"
 }
 
 # read_claimed_keys_file <path> — echo a JSON array of newline-separated keys
@@ -443,6 +453,12 @@ read_present_keys_file() {
 validate_common_args() {
 	if [[ -z "$LEDGER_PATH" ]]; then
 		echo "convergence-ledger: --ledger <path> is required" >&2
+		exit 2
+	fi
+	# <stem>.findings.json is the derived file of ledger <stem>.json, which
+	# findings-ledger.sh replaces and --init removes, so no ledger may hold it.
+	if gc_is_findings_name "${LEDGER_PATH##*/}"; then
+		echo "convergence-ledger: a ledger path cannot end in .findings.json in any letter case (the derived findings file of another ledger): $LEDGER_PATH" >&2
 		exit 2
 	fi
 	if ! is_nonneg_int "$CAP" || [[ "$CAP" -eq 0 ]]; then
@@ -500,10 +516,29 @@ validate_append_args() {
 
 validate_ledger_shape() {
 	local ledger_path="$1"
-	if ! jq -e 'has("loop_counter") and (.loop_counter | type == "number") and has("rounds") and (.rounds | type == "array")' "$ledger_path" >/dev/null 2>&1; then
+	local version_state
+	if ! version_state="$(jq -ers --argjson max "$LEDGER_SCHEMA_VERSION" "$GC_JQ_LEDGER_INT"'
+		select(length == 1) | .[0]
+		| select(type == "object" and (.loop_counter | type == "number") and (.rounds | type == "array"))
+		| (if has("schema_version") then .schema_version else 1 end)
+		| if (ledger_int | not) then "invalid"
+		  elif . > $max then "future \(.)"
+		  else "known" end
+	' "$ledger_path" 2>/dev/null)"; then
 		echo "convergence-ledger: ledger at $ledger_path is not a valid gauntlet ledger (expected {loop_counter, rounds})" >&2
 		exit 2
 	fi
+	case "$version_state" in
+	invalid)
+		echo "convergence-ledger: ledger at $ledger_path has a non-integer schema_version" >&2
+		exit 2
+		;;
+	future\ *)
+		if [[ "${2:-}" != quiet ]]; then
+			echo "convergence-ledger: warning: schema_version ${version_state#future } exceeds supported version $LEDGER_SCHEMA_VERSION; reading known fields" >&2
+		fi
+		;;
+	esac
 }
 
 # validate_ledger_fields guards decision_from_ledger's bash arithmetic
@@ -539,8 +574,8 @@ validate_ledger_fields() {
 	# here too — it was previously unvalidated and reached the arithmetic
 	# unguarded — but it stays OPTIONAL (absent defaults to 0, per the
 	# decoder's `// 0`), so only a PRESENT non-integral value is rejected.
-	if ! jq -e '
-		def is_int: type == "number" and (. | floor) == .;
+	if ! jq -e "$GC_JQ_LEDGER_INT"'
+		def is_int: ledger_int;
 		.rounds[-1] as $r
 		| ($r.count | is_int)
 		and ($r.structural_tally | is_int)
@@ -581,8 +616,8 @@ validate_ledger_fields() {
 # rejected — the same OPTIONAL-but-checked shape `unresolved_gates` uses.
 validate_ledger_root_fields() {
 	local ledger_path="$1"
-	if ! jq -e '
-		def is_int: type == "number" and (. | floor) == . and . >= 0;
+	if ! jq -e "$GC_JQ_LEDGER_INT"'
+		def is_int: ledger_int and . >= 0;
 		def control_free: type == "string" and (explode | all(. >= 32 and . != 127));
 		. as $root
 		| ($root.loop_counter | is_int)
@@ -692,8 +727,10 @@ ledger_in_current_checkout() {
 }
 
 # A round directory is removable only when its direct children are regular
-# files produced by the orchestrator. Unknown names, nested directories,
-# symlinks, and special files are treated as user data and preserved.
+# files produced by the orchestrator and Git proves none of them tracked.
+# Unknown names, nested directories, symlinks, special files and tracked or
+# indeterminate content are treated as user data and preserved: a writer
+# refuses a tracked file, so `rm -rf` must not delete one either.
 round_dir_is_runtime_owned() {
 	local dir="$1" entry name
 	local -a entries=()
@@ -707,11 +744,58 @@ round_dir_is_runtime_owned() {
 		[[ -f "$entry" && ! -L "$entry" ]] || return 1
 		name="${entry##*/}"
 		case "$name" in
-		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json) ;;
+		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | "$GUARDRAIL8_BASE" | "$GUARDRAIL8_TMP_PREFIX".??????) ;;
 		*) return 1 ;;
 		esac
 	done
-	return 0
+	# An empty directory holds nothing Git could track; it needs no Git call.
+	[[ "${#entries[@]}" -eq 0 ]] || runtime_path_is_untracked "$dir"
+}
+
+# The conductor replaces and removes open-guardrail8.jsonl rows during a
+# round, before that round's ledger append. An attempt that never reaches the
+# append must not keep those edits, because a replaced or removed row from a
+# completed round cannot be recovered from the file itself. --prepare-round
+# therefore restores the copy an earlier attempt at the same round took, then
+# takes a fresh copy for this attempt.
+restore_guardrail8_base() {
+	local run_dir="$1" round_dir="$2" base live rc=0
+	base="$round_dir/$GUARDRAIL8_BASE"
+	live="$run_dir/open-guardrail8.jsonl"
+	[[ -e "$base" ]] || return 0
+	gauntlet_state_path_writable "$live" convergence-ledger file || rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		[[ "$rc" -eq 1 ]] || echo "convergence-ledger: refusing to restore unsafe, tracked or indeterminate $live" >&2
+		return 1
+	fi
+	guardrail8_copy "$round_dir" "$base" "$live"
+}
+
+snapshot_guardrail8_base() {
+	local run_dir="$1" round_dir="$2" live
+	live="$run_dir/open-guardrail8.jsonl"
+	ledger_assert_no_symlink "$live" || return 1
+	if [[ -e "$live" && ! -f "$live" ]]; then
+		echo "convergence-ledger: open Guardrail 8 state is not a regular file: $live" >&2
+		return 1
+	fi
+	guardrail8_copy "$round_dir" "$live" "$round_dir/$GUARDRAIL8_BASE"
+}
+
+# guardrail8_copy <round-dir> <source> <destination> — replace <destination>
+# with <source>, or with an empty file when <source> is absent, through an
+# exclusively created temp in <round-dir> that round_dir_is_runtime_owned
+# accepts, so a crash leaves nothing that blocks the next --prepare-round.
+guardrail8_copy() {
+	local round_dir="$1" source="$2" destination="$3" tmp
+	tmp="$(mktemp "$round_dir/$GUARDRAIL8_TMP_PREFIX.XXXXXX")" || return 1
+	if { [[ ! -e "$source" ]] || cat -- "$source" >"$tmp"; } &&
+		ledger_assert_no_symlink "$tmp" && [[ -f "$tmp" ]] &&
+		mv -f -- "$tmp" "$destination"; then
+		return 0
+	fi
+	rm -f -- "$tmp"
+	return 1
 }
 
 run_dir_owned_file_name() {
@@ -723,21 +807,7 @@ run_dir_owned_file_name() {
 }
 
 runtime_path_is_untracked() {
-	local path="$1" repo_root rel git_bin env_bin tracked_output
-	git_bin="$(command -v git || true)"
-	env_bin="$(command -v env || true)"
-	[[ -n "$git_bin" && -x "$git_bin" && -n "$env_bin" && -x "$env_bin" ]] || return 1
-	repo_root="$($env_bin -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-		-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-		"$git_bin" -C "$(dirname "$path")" rev-parse --show-toplevel 2>/dev/null)" || return 1
-	case "$path" in
-	"$repo_root"/*) rel="${path#"$repo_root"/}" ;;
-	*) return 1 ;;
-	esac
-	tracked_output="$($env_bin -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-		-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-		"$git_bin" -C "$repo_root" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" || return 1
-	[[ -z "$tracked_output" ]]
+	gauntlet_path_is_untracked "$1"
 }
 
 clear_run_dir_owned_entries() {
@@ -800,7 +870,7 @@ clear_run_dir_owned_entries() {
 }
 
 # clear_stale_run_dir <ledger-path> — remove a prior run's artifacts beside the
-# ledger: the round dir `<ledger-stem>/` and the report `<ledger-stem>.report.html`.
+# ledger: `<ledger-stem>/`, `<ledger-stem>.report.html` and `<ledger-stem>.findings.json`.
 # Called only when a fresh ledger is about to be written (i.e. any existing
 # round dir is stale by construction), and only AFTER the ledger path itself
 # passed every guard.
@@ -810,11 +880,11 @@ clear_run_dir_owned_entries() {
 # otherwise `--ledger .gauntlet/cache.json` could delete `cache/`). The round
 # recognized writer-owned entries are removed individually. Unknown regular
 # files and directories are kept with a warning. A symlink or wrong-type owned
-# entry is refused (exit 1, nothing removed). The report is removed only
-# when the guard accepts it and it is a regular file; otherwise it is left in
-# place with a warning.
+# entry is refused (exit 1, nothing removed). A sibling is removed only
+# when the guard accepts it, it is a regular file and Git proves it untracked;
+# otherwise it is left in place with a warning.
 clear_stale_run_dir() {
-	local run_dir report ledger_name owned_name owned_path
+	local run_dir sibling ledger_name owned_name owned_path
 	run_dir="$(ledger_run_dir "$1")" || return 0
 	ledger_in_gauntlet_dir "$1" || return 0
 	ledger_name="${1##*/}"
@@ -836,14 +906,17 @@ clear_stale_run_dir() {
 			return 1
 		fi
 	fi
-	report="$run_dir.report.html"
-	if [[ -e "$report" || -L "$report" ]]; then
-		if ledger_assert_no_symlink "$report" && [[ -f "$report" ]]; then
-			rm -f -- "$report"
-		else
-			echo "convergence-ledger: warning: leaving $report in place (not a regular file)" >&2
+	for sibling in "$run_dir.report.html" "$run_dir.findings.json"; do
+		if [[ -e "$sibling" || -L "$sibling" ]]; then
+			if ! ledger_assert_no_symlink "$sibling" || [[ ! -f "$sibling" ]]; then
+				echo "convergence-ledger: warning: leaving $sibling in place (not a regular file)" >&2
+			elif ! runtime_path_is_untracked "$sibling"; then
+				echo "convergence-ledger: warning: leaving $sibling in place (tracked or indeterminate)" >&2
+			else
+				rm -f -- "$sibling"
+			fi
 		fi
-	fi
+	done
 }
 
 # assert_fresh_ledger_path <ledger-path> — every guard write_fresh_ledger runs,
@@ -891,15 +964,15 @@ write_fresh_ledger() {
 	# fields are added lazily, only once a round actually supplies one of
 	# those flags — see the append-mode handler below.
 	if [[ "$REVIEW_SCOPE_ARG_COUNT" -eq 3 && -n "$target" ]]; then
-		jq -n --arg target "$target" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
+		jq -n --argjson version "$LEDGER_SCHEMA_VERSION" --arg target "$target" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
 			--arg base_oid "$review_base" --arg head_oid "$review_head" --arg branch "$review_branch" \
-			'{target: $target, run_id: $run_id, review_scope: {base_oid: $base_oid, head_oid: $head_oid, branch: $branch}, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
+			'{schema_version: $version, target: $target, run_id: $run_id, review_scope: {base_oid: $base_oid, head_oid: $head_oid, branch: $branch}, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
 	elif [[ -n "$target" ]]; then
-		jq -n --arg target "$target" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
-			'{target: $target, run_id: $run_id, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
+		jq -n --argjson version "$LEDGER_SCHEMA_VERSION" --arg target "$target" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
+			'{schema_version: $version, target: $target, run_id: $run_id, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
 	else
-		jq -n --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
-			'{run_id: $run_id, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
+		jq -n --argjson version "$LEDGER_SCHEMA_VERSION" --arg run_id "$run_id" --argjson cap "$cap" --argjson k "$k" \
+			'{schema_version: $version, run_id: $run_id, cap: $cap, k: $k, loop_counter: 0, rounds: []}' >"$tmp"
 	fi
 	mv "$tmp" "$ledger_path"
 }
@@ -1100,7 +1173,7 @@ bind_review_scope() {
 		echo "convergence-ledger: cannot bind reviewed scope" >&2
 		exit 2
 	fi
-	validate_ledger_shape "$tmp"
+	validate_ledger_shape "$tmp" quiet
 	validate_ledger_root_fields "$tmp"
 	assert_fresh_ledger_path "$LEDGER_PATH"
 	mv -- "$tmp" "$LEDGER_PATH"
@@ -1195,16 +1268,27 @@ prepare-round)
 		exit 2
 	fi
 	ledger_assert_no_symlink "$run_dir" || exit 1
-	ledger_assert_no_symlink "$run_dir/round-$PREPARE_ROUND" || exit 1
-	if [[ -e "$run_dir/round-$PREPARE_ROUND" ]]; then
-		if round_dir_is_runtime_owned "$run_dir/round-$PREPARE_ROUND"; then
-			rm -rf -- "$run_dir/round-$PREPARE_ROUND"
+	round_dir="$run_dir/round-$PREPARE_ROUND"
+	# An index entry below round-N whose file is missing passes every type
+	# check, and each later write into the round would recreate it as a
+	# tracked file. Prove the whole directory untracked, present or not.
+	prepare_rc=0
+	gauntlet_state_path_writable "$round_dir" convergence-ledger directory || prepare_rc=$?
+	if [[ "$prepare_rc" -ne 0 ]]; then
+		[[ "$prepare_rc" -eq 1 ]] || echo "convergence-ledger: refusing round directory that is not an untracked directory: $round_dir" >&2
+		exit 1
+	fi
+	if [[ -e "$round_dir" ]]; then
+		if round_dir_is_runtime_owned "$round_dir"; then
+			restore_guardrail8_base "$run_dir" "$round_dir" || exit 1
+			rm -rf -- "$round_dir"
 		else
 			echo "convergence-ledger: refusing to clear round directory containing non-runtime content" >&2
 			exit 1
 		fi
 	fi
-	mkdir -p -- "$run_dir/round-$PREPARE_ROUND"
+	mkdir -p -- "$round_dir"
+	snapshot_guardrail8_base "$run_dir" "$round_dir" || exit 1
 	;;
 last-decision)
 	if [[ "$FORCE" -eq 1 ]]; then
@@ -1309,7 +1393,15 @@ append)
 		--argjson keys_active "$keys_active" \
 		--argjson present_supplied "$present_supplied" \
 		-f "$SCRIPT_DIR/ledger-promote.jq" \
-		"$LEDGER_PATH" >"$tmp_ledger"
+		"$LEDGER_PATH" | {
+		# An omitted input and a supplied empty file both serialize as [].
+		# Preserve the distinction on rounds that could evaluate claims.
+		if [[ "$keys_active" == true && "$present_supplied" == false && "$PASS_TYPE" == full && "$UNRESOLVED" -eq 0 ]]; then
+			jq '.rounds[-1].present_supplied = false'
+		else
+			cat
+		fi
+	} >"$tmp_ledger"
 	mv "$tmp_ledger" "$LEDGER_PATH"
 
 	decision_from_ledger "$LEDGER_PATH" "$CAP" "$K"

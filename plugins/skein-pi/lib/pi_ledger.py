@@ -12,8 +12,22 @@ import os
 import tempfile
 from pathlib import Path
 
+from pi_fileutil import read_regular_text
+
 MAX_ROUNDS = 10
 TERMINAL = frozenset({"success", "partial", "degraded", "zero_runnable", "cap"})
+# The documented lists in docs/state-schema.md are drift-checked against these.
+ROUND_STATUSES = ("continue", "success", "partial", "degraded", "zero_runnable")
+GATE_STATUSES = ("passed", "findings", "skipped", "degraded")
+DECISIONS = (
+    "no-rounds",
+    "continue",
+    "success",
+    "partial",
+    "degraded",
+    "zero_runnable",
+    "cap",
+)
 
 
 def _guard(path: Path) -> None:
@@ -27,7 +41,12 @@ def _guard(path: Path) -> None:
             raise ValueError("symlink in Pi gauntlet ledger path")
 
 
-def _write(path: Path, value: dict[str, object]) -> None:
+def _read_regular(path: Path) -> str:
+    _guard(path)
+    return read_regular_text(path)
+
+
+def _write(path: Path, value: dict[str, object], *, allow_nan: bool = True) -> None:
     _guard(path.parent)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _guard(path)
@@ -35,7 +54,13 @@ def _write(path: Path, value: dict[str, object]) -> None:
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as stream:
-            json.dump(value, stream, sort_keys=True, separators=(",", ":"))
+            json.dump(
+                value,
+                stream,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=allow_nan,
+            )
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
@@ -51,13 +76,18 @@ class PiLedger:
     def __init__(self, path: Path, target: str):
         if not target or "\x00" in target:
             raise ValueError("invalid ledger target")
+        # pi_findings replaces <stem>.findings.json beside ledger <stem>.json,
+        # so a ledger holding such a name would be overwritten. A
+        # case-insensitive volume opens one file for every name equal under
+        # case folding, so the check folds too, as the gauntlet's does.
+        if Path(path).name.casefold().endswith(".findings.json"):
+            raise ValueError("Pi gauntlet ledger path cannot end in .findings.json")
         self.path = path
         self.target = target
 
     def read(self) -> dict[str, object] | None:
-        _guard(self.path)
         try:
-            value = json.loads(self.path.read_text())
+            value = json.loads(_read_regular(self.path))
         except FileNotFoundError:
             return None
         if (
@@ -82,6 +112,8 @@ class PiLedger:
             if index < len(rounds) and outcome.get("status") in TERMINAL:
                 raise ValueError("round follows terminal Pi gauntlet decision")
         decision = value.get("decision")
+        if decision not in DECISIONS:
+            raise ValueError("invalid Pi gauntlet decision")
         if not rounds:
             if decision != "no-rounds":
                 raise ValueError("invalid empty Pi gauntlet decision")
@@ -116,13 +148,7 @@ class PiLedger:
     @staticmethod
     def _validate_round(outcome: dict[str, object]) -> None:
         status = outcome.get("status")
-        if status not in {
-            "continue",
-            "success",
-            "partial",
-            "degraded",
-            "zero_runnable",
-        }:
+        if status not in ROUND_STATUSES:
             raise ValueError("invalid Pi gauntlet round status")
         gates = outcome.get("gates")
         if not isinstance(gates, list) or not gates:
@@ -136,7 +162,7 @@ class PiLedger:
                 raise ValueError("duplicate Pi gauntlet gate")
             gate_names.add(gate["gate"])
             gate_status = gate.get("status")
-            if gate_status not in {"passed", "findings", "skipped", "degraded"}:
+            if gate_status not in GATE_STATUSES:
                 raise ValueError("invalid Pi gauntlet gate status")
             findings = gate.get("findings", [])
             if not isinstance(findings, list):
@@ -148,6 +174,11 @@ class PiLedger:
             if gate_status == "findings" and not findings:
                 raise ValueError("findings gate has no findings")
             finding_count += len(findings)
+        claimed = outcome.get("claimed", [])
+        if not isinstance(claimed, list) or any(
+            not isinstance(claim, dict) for claim in claimed
+        ):
+            raise ValueError("invalid Pi gauntlet claimed list")
         if type(outcome.get("findings_count", finding_count)) is not int:
             raise ValueError("invalid Pi gauntlet finding count")
         if outcome.get("findings_count", finding_count) != finding_count:

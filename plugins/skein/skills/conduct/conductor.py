@@ -25,15 +25,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -42,7 +46,9 @@ from fileutil import (
     atomic_write_result_file as _atomic_write_result_file,
 )
 from fileutil import (
+    atomic_write_text,
     ensure_under_directory,
+    open_regular_file,
     read_result_file,
     validate_plan_id,
 )
@@ -73,6 +79,7 @@ from schema import SchemaError, parse_report
 # author field on every state write is the diagnostics counterpart to this
 # filename prefix.
 _RUNTIME_AUTHOR = "claude"
+_KNOWN_RUNTIME_AUTHORS = frozenset({"claude", "codex"})
 
 
 # Module-level flag: emit the unknown-schema_version warning exactly once per
@@ -80,56 +87,67 @@ _RUNTIME_AUTHOR = "claude"
 _UNKNOWN_SCHEMA_VERSION_WARNED: bool = False
 
 
-# Tolerated-extras field set for the v2 "known subset" forward-compat contract.
-# Future versions add only optional fields or fields with documented safe
-# defaults; required-semantics fields require an ``incompatible_with_pre_vN:
-# true`` marker that older loaders hard-fail on.
-_V1_KNOWN_FIELDS = frozenset(
+# Current state schema version, stamped on every save by ``_persist_state``
+# unless the file already carries a newer integer version, which is kept.
+# Versions 1 and 2 (and an absent version) load unchanged; a newer version
+# loads the known subset with a one-shot warning.
+_STATE_SCHEMA_VERSION = 3
+
+# The largest stored ``schema_version`` read as a version: at most 15 digits,
+# the bound the gauntlet ledger readers apply, so jq and bash still read it
+# exactly. A larger integer is not a version, like a non-integer.
+_MAX_SCHEMA_VERSION = 10**15 - 1
+
+# Statuses a state file can carry on disk.
+PERSISTED_STATUSES = frozenset(
     {
-        "plan_path",
-        "plan_content_hash",
+        "awaiting_ci_parity",
+        "awaiting_user",
+        "blocked",
+        "ci_failed",
+        "complete",
+        "paused",
+        "running",
+        "schema_error",
+    }
+)
+
+# Statuses only a ConductResult can carry; never written to state.
+RESULT_ONLY_STATUSES = frozenset({"aborted", "preflight_fail"})
+
+# Exactly the top-level keys this conductor assigns, plus the nested
+# completed_phases[].reviewer_findings entry-key. Future versions add only
+# optional fields or fields with documented safe defaults; required-semantics
+# fields need ``incompatible_with_pre_vN: true``, which older loaders
+# hard-fail on.
+STATE_FIELDS = frozenset(
+    {
         "base_sha",
-        "resume_base_sha",
-        "phase_index",
-        "current_phase_title",
-        "completed_phases",
-        "last_summary",
-        "iteration_count",
-        "status",
         "blocker",
-        "_internal",
-        # Tolerated extras introduced in Phase 1 (still schema_version=1):
-        "stall_signatures",
-        "stall_count",
+        "ci_parity_dispatched",
+        "ci_parity_missing_resume_count",
+        "ci_parity_request",
+        "ci_parity_request_written_at",
+        "ci_parity_result",
+        "completed_phases",
+        "completed_phases[].reviewer_findings",
+        "current_phase_title",
+        "iteration_count",
+        "last_summary",
+        "last_updated",
+        "phase_index",
+        "plan_content_hash",
         "plan_id",
-        "state_author",
+        "plan_path",
+        "resume_base_sha",
         "schema_version",
-        # Phase 3 (schema_version=2) additions:
-        "ci_parity_request",
-        "ci_parity_request_written_at",
-        "ci_parity_result",
-        "ci_parity_dispatched",
-        "ci_parity_missing_resume_count",
+        "session_id",
+        "stall_count",
+        "stall_signatures",
+        "state_author",
+        "status",
     }
 )
-
-
-# Phase 3 fields whose presence on a state write triggers a v2 serialization.
-# When any of these are set, ``_persist_state`` stamps ``schema_version: 2``.
-_PHASE_3_STATE_FIELDS = frozenset(
-    {
-        "ci_parity_request",
-        "ci_parity_request_written_at",
-        "ci_parity_result",
-        "ci_parity_dispatched",
-        "ci_parity_missing_resume_count",
-    }
-)
-
-
-# Current state schema version this runtime knows how to write fully. Loader
-# tolerates older / newer files per the forward-compat contract.
-_STATE_SCHEMA_VERSION = 2
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +267,7 @@ class ConductOptions:
 
 @dataclass
 class ConductResult:
-    status: str  # 'awaiting_user' | 'blocked' | 'schema_error' | 'complete' | 'preflight_fail' | 'awaiting_ci_parity'
+    status: str  # PERSISTED_STATUSES | RESULT_ONLY_STATUSES
     state: dict
     summary: str
     next_command: str | None = None
@@ -530,6 +548,10 @@ class UnsafeConductPathError(RuntimeError):
     pass
 
 
+class LegacyStateMigrationError(RuntimeError):
+    """A legacy state file this runtime would carry over cannot be migrated."""
+
+
 # Cap on legacy state-file size during migration. Bounds attacker-supplied
 # JSON: a planted multi-GB file in `.conduct/` would otherwise OOM the load.
 _MAX_LEGACY_STATE_BYTES = 1 * 1024 * 1024  # 1 MiB
@@ -564,28 +586,33 @@ def _ensure_safe_fs_path(path: Path, *, expect_dir: bool | None = None) -> None:
 
 
 def _safe_write_text(path: Path, text: str) -> None:
+    """Replace the state file at ``path`` with ``text`` through
+    ``atomic_write_text``, so a failed save raises and leaves the previous
+    file whole. Refuses a symlink, directory, FIFO or device at ``path``:
+    the replace would otherwise swap it for a regular file."""
     _ensure_safe_fs_path(path, expect_dir=False)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(path), flags, 0o644)
     try:
-        os.write(fd, text.encode())
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        st = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"not a regular file: {path}")
+    atomic_write_text(path, text)
 
 
 def _safe_read_state_text(path: Path) -> str:
-    """Open the main state file refusing to follow symlinks, capped at
+    """Read the main state file through ``open_regular_file``, capped at
     ``_MAX_LEGACY_STATE_BYTES``. Defence-in-depth against a symlink swapped in
     between the pre-lock ``_ensure_safe_fs_path`` check and the read: even
     though the state-lock window narrows the race, a TOCTOU swap inside it
     would otherwise let an attacker redirect the read to an arbitrary file.
-    Raises ``RuntimeError`` on symlink/OS failure or size cap; the caller is
-    expected to surface the error rather than fall through to ``json.loads``
-    on bytes from an unrelated file."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    The pre-lock check passes a FIFO, which must not hang the read either.
+    Raises ``RuntimeError`` on a non-regular file, OS failure or size cap; the
+    caller is expected to surface the error rather than fall through to
+    ``json.loads`` on bytes from an unrelated file."""
     try:
-        fd = os.open(str(path), flags)
+        fd = open_regular_file(path)
     except OSError as exc:
         raise RuntimeError(f"refusing to read state file at {path}: {exc}") from exc
     try:
@@ -600,19 +627,35 @@ def _safe_read_state_text(path: Path) -> str:
 
 
 def _safe_read_legacy_state(path: Path) -> bytes | None:
-    """Open the legacy state file refusing to follow symlinks, capped at
-    `_MAX_LEGACY_STATE_BYTES`. Returns None if the file is missing, a symlink,
-    or exceeds the cap — all of which mean migration must abort silently."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    """Read the legacy state file without following a symlink, capped at
+    `_MAX_LEGACY_STATE_BYTES`. Returns None only when nothing is at ``path``.
+
+    Raises ``LegacyStateMigrationError`` for anything else that cannot be read
+    in full: a symlink, a non-regular file, an open or read failure, or a file
+    past the cap. Ownership is unknown until the file parses, so the file may
+    hold this plan's completed phases and skipping it would restart them."""
+
+    def unreadable(reason: object) -> LegacyStateMigrationError:
+        return LegacyStateMigrationError(
+            f"legacy conduct state {path} cannot be read: {reason}"
+        )
+
     try:
-        fd = os.open(str(path), flags)
-    except (FileNotFoundError, OSError):
+        fd = open_regular_file(path)
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise unreadable(exc) from exc
     try:
-        st = os.fstat(fd)
-        if st.st_size > _MAX_LEGACY_STATE_BYTES:
-            return None
-        return os.read(fd, _MAX_LEGACY_STATE_BYTES)
+        if os.fstat(fd).st_size > _MAX_LEGACY_STATE_BYTES:
+            raise LegacyStateMigrationError(
+                f"legacy conduct state {path} exceeds the "
+                f"{_MAX_LEGACY_STATE_BYTES}-byte read cap"
+            )
+        try:
+            return os.read(fd, _MAX_LEGACY_STATE_BYTES)
+        except OSError as exc:
+            raise unreadable(exc) from exc
     finally:
         os.close(fd)
 
@@ -657,39 +700,88 @@ def _pre_partition_state_path(opts: ConductOptions) -> Path:
     return opts.repo_root / ".conduct" / f"state-{opts.plan_path.stem}-{digest}.json"
 
 
-def _bootstrap_from_legacy_state(opts: ConductOptions) -> dict | None:
+def _bootstrap_from_legacy_state(opts: ConductOptions) -> tuple[Path, dict] | None:
     """Non-destructively load a legacy state file as bootstrap input.
 
     Tries the pre-runtime-partition path first, then the pre-digest path.
-    Returns the parsed state dict if a legacy file exists, parses, has a
-    matching (or absent) `plan_path`, and a `state_author` matching this
-    runtime (or absent). Returns None otherwise.
+    A path is skipped only when nothing is there, or when it parses as a JSON
+    object ``_legacy_state_owner`` proves belongs to another plan or runtime.
+    The first other entry is returned with its parsed state dict; if it
+    cannot be read, parsed as a JSON object or attributed to this plan and
+    runtime, ``LegacyStateMigrationError`` is raised, because its owner is
+    unknown.
 
     The legacy file is NEVER renamed or deleted: the *other* runtime may
     still bootstrap from the same file. Each runtime persists its own
     runtime-specific state via `_persist_state` after bootstrap.
     """
     for legacy in (_pre_partition_state_path(opts), _legacy_state_path(opts)):
-        if not legacy.exists() or legacy.is_symlink():
-            continue
         raw = _safe_read_legacy_state(legacy)
         if raw is None:
             continue
         try:
             parsed = json.loads(raw.decode("utf-8", errors="strict"))
-        except (UnicodeDecodeError, ValueError):
-            continue
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise LegacyStateMigrationError(
+                f"legacy conduct state {legacy} is not valid JSON: {exc}"
+            ) from exc
         if not isinstance(parsed, dict):
+            raise LegacyStateMigrationError(
+                f"legacy conduct state {legacy} is not a JSON object"
+            )
+        owner = _legacy_state_owner(parsed, opts)
+        if owner == "foreign":
             continue
-        recorded = parsed.get("plan_path")
-        if recorded and Path(recorded).resolve() != opts.plan_path.resolve():
-            continue
-        author = parsed.get("state_author")
-        if author is not None and author != _RUNTIME_AUTHOR:
-            # The other runtime owns this legacy snapshot; do not consume.
-            continue
-        return parsed
+        if owner != "this":
+            raise LegacyStateMigrationError(
+                f"legacy conduct state {legacy} cannot be attributed: {owner}"
+            )
+        return legacy, parsed
     return None
+
+
+def _legacy_state_owner(parsed: dict, opts: ConductOptions) -> str:
+    """Return "foreign", "this" or why the legacy snapshot cannot be
+    attributed.
+
+    "foreign" needs proof: a ``state_author`` naming the other known runtime,
+    or a ``plan_path`` that ``_resolve_recorded_plan`` resolves to another
+    plan. An absent, null or empty value carries no owner, as in files
+    written before the field existed. Anything else (a non-string value, an
+    unknown author, a ``plan_path`` whose resolution raises) is
+    unattributable, because the file may still hold this plan's completed
+    phases."""
+    recorded = parsed.get("plan_path")
+    author = parsed.get("state_author")
+    for key, value in (("plan_path", recorded), ("state_author", author)):
+        if value is not None and not isinstance(value, str):
+            return f"non-string {key}"
+    if author in _KNOWN_RUNTIME_AUTHORS and author != _RUNTIME_AUTHOR:
+        return "foreign"
+    if recorded:
+        try:
+            if _resolve_recorded_plan(recorded) != opts.plan_path.resolve():
+                return "foreign"
+        except (ValueError, OSError, RuntimeError) as exc:
+            return f"plan_path cannot be resolved ({exc})"
+    if author and author != _RUNTIME_AUTHOR:
+        return f"unknown state_author {author!r}"
+    return "this"
+
+
+def _resolve_recorded_plan(recorded: str) -> Path:
+    """Resolve a ``plan_path`` read from a state file, raising ``OSError``,
+    ``RuntimeError`` or ``ValueError`` when it cannot.
+
+    Strict, because from Python 3.13 non-strict resolution returns a path
+    for a symlink loop instead of raising. Only a missing component falls
+    back to non-strict resolution: a path that does not exist names no
+    existing plan."""
+    path = Path(recorded)
+    try:
+        return path.resolve(strict=True)
+    except FileNotFoundError:
+        return path.resolve()
 
 
 def _migrate_legacy_state_file(opts: ConductOptions) -> None:
@@ -699,25 +791,39 @@ def _migrate_legacy_state_file(opts: ConductOptions) -> None:
     The other runtime may still need to bootstrap from the same file. Each
     runtime stamps `state_author` on its first runtime-specific write.
 
-    No-op if the runtime-specific state file already exists, no eligible
-    legacy file is found, or the legacy `plan_path` / `state_author` do not
-    match this runtime.
+    No-op if the runtime-specific state file already exists, or every legacy
+    path is empty or parses to another plan's or runtime's state. The copy is
+    a save, so it carries the current ``schema_version`` (or the newer
+    integer version the legacy file holds) and a fresh ``last_updated``.
+    The copy is bound to this plan: an absent, null or empty ``plan_path``
+    is set to the active plan path, so ``--resume`` accepts every copy this
+    function saves.
+
+    Raises ``LegacyStateMigrationError`` when a legacy entry not proven to
+    belong elsewhere cannot be carried over (unreadable, not a JSON object,
+    not attributable, past the read cap, or not savable as strict JSON
+    within it), so the loader never falls through to fresh state and
+    restarts completed phases.
     """
     sp = _state_path(opts)
     if sp.exists():
         return
-    parsed = _bootstrap_from_legacy_state(opts)
-    if parsed is None:
+    found = _bootstrap_from_legacy_state(opts)
+    if found is None:
         return
+    legacy, parsed = found
+    if not parsed.get("plan_path"):
+        parsed["plan_path"] = str(opts.plan_path)
     parsed["state_author"] = _RUNTIME_AUTHOR
+    _warn_if_unknown_schema_version(parsed)
     try:
-        _ensure_safe_conduct_dir(opts.repo_root)
-        _ensure_safe_fs_path(sp, expect_dir=False)
-        _safe_write_text(sp, json.dumps(parsed, indent=2))
-    except (FileNotFoundError, FileExistsError, OSError, UnsafeConductPathError):
-        # Concurrent bootstrap or symlink races: bail. The next load will
-        # observe whichever file landed at sp.
-        return
+        _persist_state(opts, parsed)
+    except UnsafeConductPathError:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise LegacyStateMigrationError(
+            f"legacy conduct state {legacy} cannot be migrated: {exc}"
+        ) from exc
 
 
 def _compute_cross_runtime_plan_id(plan_path: Path) -> str:
@@ -753,6 +859,22 @@ def _maybe_warn_unknown_schema_version(version: int) -> None:
         RuntimeWarning,
         stacklevel=2,
     )
+
+
+def _stored_schema_version(stored: object) -> int | None:
+    """``stored`` when it is a version: an integer from 1 to
+    ``_MAX_SCHEMA_VERSION`` (a bool is not one); otherwise ``None``."""
+    if type(stored) is int and 1 <= stored <= _MAX_SCHEMA_VERSION:
+        return stored
+    return None
+
+
+def _warn_if_unknown_schema_version(state: dict) -> None:
+    """Warn for a stored ``schema_version`` outside the known set
+    {absent, 1, 2, 3}, before any save restamps it."""
+    sv = _stored_schema_version(state.get("schema_version"))
+    if sv is not None and sv not in (1, 2, _STATE_SCHEMA_VERSION):
+        _maybe_warn_unknown_schema_version(sv)
 
 
 def _apply_v1_defaults(state: dict, opts: ConductOptions) -> bool:
@@ -802,14 +924,12 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
                 "upgrade /conduct or remove the state file to start fresh"
             )
         # Forward-compat: handle unknown schema_version BEFORE backfill so the
-        # warning fires against the raw on-disk value. Known set right now is
-        # {absent, 1, 2}; Phase 1 writes 1, Phase 3 will write 2.
-        sv = state.get("schema_version")
-        if sv is not None and isinstance(sv, int) and sv >= 1 and sv not in (1, 2):
-            _maybe_warn_unknown_schema_version(sv)
+        # warning fires against the raw on-disk value.
+        _warn_if_unknown_schema_version(state)
         # Backfill keys that older state files may be missing so the on-disk
-        # schema converges to what SKILL.md documents. Persist immediately so
-        # a crash before the next write does not leave backfill-in-memory only.
+        # schema converges to what SKILL.md documents. A non-resume load
+        # persists the backfill here; a resume load leaves the file untouched
+        # until conduct() has confirmed the state belongs to this plan.
         mutated = False
         if "plan_content_hash" not in state:
             state["plan_content_hash"] = compute_plan_hash(opts.plan_path)
@@ -832,8 +952,7 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
                 "ci_failed",
             }:
                 state["status"] = "running"
-            mutated = True
-        if mutated:
+        elif mutated:
             _persist_state(opts, state)
         return state
     state = {
@@ -850,22 +969,172 @@ def _load_or_init_state(opts: ConductOptions) -> dict:
         "stall_count": 0,
         "plan_id": _compute_cross_runtime_plan_id(opts.plan_path),
         "state_author": _RUNTIME_AUTHOR,
-        "schema_version": 1,
+        "schema_version": _STATE_SCHEMA_VERSION,
     }
     _persist_state(opts, state)
     return state
 
 
+def _schema_version_to_stamp(stored: object) -> int:
+    """The current version, or a newer integer version ``stored`` already
+    carries: a save never relabels a newer writer's file as older, so its
+    next load still warns. See ``_stored_schema_version`` for what counts as
+    a version."""
+    version = _stored_schema_version(stored)
+    if version is not None and version > _STATE_SCHEMA_VERSION:
+        return version
+    return _STATE_SCHEMA_VERSION
+
+
 def _persist_state(opts: ConductOptions, state: dict) -> None:
-    # Phase 3: bump on-disk ``schema_version`` to 2 once any of the
-    # ci_parity_* fields are present in the in-memory state. Phases 1-2 keep
-    # writing 1; the loader treats unknown ≥1 with a one-shot warning so older
-    # readers still degrade gracefully.
-    if any(field in state for field in _PHASE_3_STATE_FIELDS):
-        state["schema_version"] = _STATE_SCHEMA_VERSION
+    state["schema_version"] = _schema_version_to_stamp(state.get("schema_version"))
+    state["last_updated"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if session_id:
+        state["session_id"] = session_id
+    text = _state_text_within_read_cap(state)
     sp = _state_path(opts)
     _ensure_safe_conduct_dir(opts.repo_root)
-    _safe_write_text(sp, json.dumps(state, indent=2))
+    _safe_write_text(sp, text)
+
+
+def _strict_json(value: object, indent: int | None = None) -> str:
+    """``value`` as strict JSON that every JSON reader accepts: no NaN or
+    Infinity, and no lone surrogate, whose ``\\ud800`` escape jq rejects.
+    Raises ``ValueError`` for any value it cannot encode."""
+    try:
+        text = json.dumps(value, indent=indent, allow_nan=False)
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"not encodable as UTF-8 JSON: {exc.reason}") from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError(f"not encodable as strict JSON: {exc}") from exc
+    return text
+
+
+def _encoded_state(state: dict) -> str:
+    try:
+        return _strict_json(state, indent=2)
+    except ValueError as exc:
+        raise RuntimeError(f"conduct state {exc}; not saved") from exc
+
+
+def _state_text_within_read_cap(state: dict) -> str:
+    """Serialise ``state`` as strict JSON so the loader's size cap accepts it.
+
+    Reviewer findings are advisory. A phase's findings that
+    ``_strict_json`` refuses (only possible in a file loaded from disk,
+    since the validator refuses them) are dropped (absent: no data
+    recorded), and when the file would exceed ``_MAX_LEGACY_STATE_BYTES``
+    they are dropped from every phase, rather than writing a file no resume
+    can read. Raises
+    ``RuntimeError`` without writing if the state still cannot be encoded or
+    is still too large.
+    """
+    phases = state.get("completed_phases")
+    phases = (
+        [p for p in phases if isinstance(p, dict)] if isinstance(phases, list) else []
+    )
+    for phase in phases:
+        try:
+            _strict_json(phase.get("reviewer_findings"))
+        except ValueError:
+            del phase["reviewer_findings"]
+    text = _encoded_state(state)
+    if len(text.encode()) <= _MAX_LEGACY_STATE_BYTES:
+        return text
+    for phase in phases:
+        phase.pop("reviewer_findings", None)
+    text = _encoded_state(state)
+    if len(text.encode()) > _MAX_LEGACY_STATE_BYTES:
+        raise RuntimeError(
+            f"conduct state exceeds the {_MAX_LEGACY_STATE_BYTES}-byte read cap; "
+            "not saved"
+        )
+    return text
+
+
+_MAX_FINDING_LABEL_CHARS = 40
+_TABLE_CELL_BLANKED = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def render_reviewer_findings_table(state: dict) -> str:
+    """Render one Markdown row per completed phase, or an empty string.
+
+    Always encodable as UTF-8: ``json.loads`` keeps a lone surrogate escape
+    from the reviewer's report, so each cell replaces one with U+FFFD.
+
+    A finding's ``category`` and ``severity`` come from a reviewer that read
+    an untrusted diff, so each renders at most
+    ``_MAX_FINDING_LABEL_CHARS`` characters: longer text is cut and ends in
+    an ellipsis. The cut is made before escaping, so it never splits an
+    entity. Each C0 or C1 control character (ESC, BEL and the like) and each
+    bidi mark, embedding, override or isolate (U+061C, U+200E, U+200F,
+    U+202A to U+202E, U+2066 to U+2069) becomes a space, as in the gauntlet and Pi
+    tables, so no cell carries a terminal escape sequence or reorders how a
+    reader sees the row."""
+
+    def cell(value: object, limit: int | None = None) -> str:
+        if not isinstance(value, str):
+            return "-"
+        text = re.sub("[\ud800-\udfff]", "�", value)
+        text = " ".join(_TABLE_CELL_BLANKED.sub(" ", text).split())
+        if limit is not None and len(text) > limit:
+            text = text[: limit - 1] + "…"
+        return (
+            re.sub(
+                r"[\\|`*_[\]<>~&]",
+                lambda match: f"&#{ord(match[0])};",
+                text,
+            )
+            or "-"
+        )
+
+    def finding_cell(value: object) -> str:
+        return cell(value, _MAX_FINDING_LABEL_CHARS)
+
+    rows = []
+    for phase in state.get("completed_phases") or []:
+        if not isinstance(phase, dict):
+            continue
+        findings = phase.get("reviewer_findings")
+        count = "-"
+        labels = "-"
+        if isinstance(findings, list):
+            count = str(len(findings))
+            labels = (
+                ", ".join(
+                    f"{finding_cell(finding.get('category'))} "
+                    f"({finding_cell(finding.get('severity'))})"
+                    if isinstance(finding, dict)
+                    else "-"
+                    for finding in findings
+                )
+                or "-"
+            )
+        rows.append(
+            f"| {cell(phase.get('label'))} | {cell(phase.get('commit_sha'))} | "
+            f"{count} | {labels} |"
+        )
+
+    if not rows:
+        return ""
+    return "\n".join(
+        [
+            "| Phase | commit_sha | Count | Findings |",
+            "| --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
+def _complete_result(state: dict, summary: str) -> ConductResult:
+    table = render_reviewer_findings_table(state)
+    if table:
+        summary = f"{summary}\n\n{table}"
+    return ConductResult(status="complete", state=state, summary=summary)
 
 
 # ---------------------------------------------------------------------------
@@ -930,6 +1199,38 @@ def _ci_parity_consumed_pattern(repo_root: Path, plan_id: str) -> list[Path]:
     return sorted(conduct_dir.glob(f"{prefix}*.json"))
 
 
+# The report is stored whole in state, so it gets its own share of the
+# _MAX_LEGACY_STATE_BYTES read cap; the same share as a phase's reviewer
+# findings.
+_MAX_CI_PARITY_REPORT_BYTES = 64 * 1024
+
+
+def _parse_ci_parity_report(text: str) -> dict:
+    """``parse_report`` for a ci-parity report. Conduct stores the report
+    whole in ``ci_parity_result``, so a report a save could not write is
+    malformed here rather than failing every later save: one
+    ``_strict_json`` refuses (NaN, an infinite number such as ``1e309`` or
+    a lone surrogate, in any key), or one whose indented encoding under
+    ``ci_parity_result`` exceeds ``_MAX_CI_PARITY_REPORT_BYTES``. So is one
+    whose ``request_written_at_unix`` ``_unix_time`` refuses, because every
+    later resume compares it with the request as a float."""
+    report = parse_report(text, "ci-parity")
+    if _unix_time(report["request_written_at_unix"]) is None:
+        raise SchemaError(
+            "ci-parity report request_written_at_unix is not a finite number"
+        )
+    try:
+        stored = _strict_json({"ci_parity_result": report}, indent=2)
+    except ValueError as exc:
+        raise SchemaError(f"ci-parity report {exc}") from exc
+    if len(stored.encode()) > _MAX_CI_PARITY_REPORT_BYTES:
+        raise SchemaError(
+            "ci-parity report exceeds "
+            f"{_MAX_CI_PARITY_REPORT_BYTES} bytes as indented state JSON"
+        )
+    return report
+
+
 def _consume_ci_parity_result(
     opts: ConductOptions,
     state: dict,
@@ -956,10 +1257,8 @@ def _consume_ci_parity_result(
         summary_text = ci_parity_report.get("summary") or "ci-parity passed"
         state["last_summary"] = f"ci-parity: {summary_text}"
         _persist_state(opts, state)
-        return ConductResult(
-            status="complete",
-            state=state,
-            summary=f"All phases complete; ci-parity passed: {summary_text}",
+        return _complete_result(
+            state, f"All phases complete; ci-parity passed: {summary_text}"
         )
     # ``failed`` (or any other non-passed terminal status from the worker).
     state["status"] = "ci_failed"
@@ -982,6 +1281,20 @@ def _consume_ci_parity_result(
     return result
 
 
+def _unix_time(value: object) -> float | None:
+    """``value`` as a finite float, or None for a value the request writer
+    never stores: it writes ``time.time()``, and a bool, a non-number, or an
+    integer too large for a float (``float()`` raises ``OverflowError``) can
+    never equal it."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        converted = float(value)
+    except OverflowError:
+        return None
+    return converted if math.isfinite(converted) else None
+
+
 def _ci_parity_request_validation_error(request: dict, report: dict) -> str | None:
     plan_id = request.get("plan_id")
     try:
@@ -990,15 +1303,17 @@ def _ci_parity_request_validation_error(request: dict, report: dict) -> str | No
         return str(exc)
     if report.get("plan_id") != plan_id:
         return "plan_id mismatch"
-    request_written_at = request.get("request_written_at_unix")
-    report_written_at = report.get("request_written_at_unix")
-    if request_written_at is None or report_written_at is None:
+    if (
+        request.get("request_written_at_unix") is None
+        or report.get("request_written_at_unix") is None
+    ):
         return "request_written_at_unix missing"
-    try:
-        if float(report_written_at) != float(request_written_at):
-            return "request_written_at_unix mismatch"
-    except (TypeError, ValueError):
+    request_written_at = _unix_time(request.get("request_written_at_unix"))
+    report_written_at = _unix_time(report.get("request_written_at_unix"))
+    if request_written_at is None or report_written_at is None:
         return "request_written_at_unix invalid"
+    if report_written_at != request_written_at:
+        return "request_written_at_unix mismatch"
     requested_cmd = request.get("ci_cmd")
     if requested_cmd is not None and report.get("command_run") != requested_cmd:
         return "command_run mismatch"
@@ -1009,40 +1324,99 @@ def _state_path_matches_plan(state: dict, opts: ConductOptions) -> bool:
     plan_path = state.get("plan_path")
     if not isinstance(plan_path, str):
         return False
-    return Path(plan_path).resolve() == opts.plan_path.resolve()
+    try:
+        return _resolve_recorded_plan(plan_path) == opts.plan_path.resolve()
+    except (ValueError, OSError, RuntimeError):
+        return False
 
 
-def _completed_phase_prefix_error(state: dict, phases: list[Phase]) -> str | None:
+def _phase_window(state: dict, phases: list[Phase]) -> tuple[list[Phase], str | None]:
+    """Return the phases conduct walks, indexed by the completed-phase count,
+    or an error when the recorded ``completed_phases`` no longer fit the plan.
+
+    A phase is done when it is recorded or Progress marks it complete. The
+    recorded entries must match, in order, by label and title, the parsed
+    phases with only Progress-complete phases between them. The window is the
+    matched phases, then every later phase Progress does not mark complete,
+    so its entry at the completed count is the first unfinished phase in
+    plan order.
+
+    Label and title can repeat: ``title`` drops a heading's trailing
+    parenthetical, so ``Verify (API)`` and ``Verify (CLI)`` share one. An
+    entry binds one of the same-named phases it reaches by skipping only
+    Progress-complete phases: the one at its recorded ``index`` (rebound on
+    every run) when that is among them, else the first. Binding the first
+    alone would give a phase conduct finished to a Progress-ticked twin
+    before it and run the finished phase again. An ``index`` an accepted plan
+    edit made stale cannot be told from a fresh one, so it falls back to the
+    first."""
     completed = state.get("completed_phases") or []
-    if len(completed) > len(phases):
-        return (
-            f"completed phase count {len(completed)} exceeds parsed phase count "
-            f"{len(phases)}"
-        )
+    matched: list[Phase] = []
+    position = 0
     for idx, entry in enumerate(completed):
         if not isinstance(entry, dict):
-            return f"completed phase entry {idx + 1} is not an object"
-        expected = phases[idx]
-        if entry.get("label") != expected.label or entry.get("title") != expected.title:
-            return (
-                "completed phase prefix no longer matches reviewed plan at "
-                f"position {idx + 1}: state has Phase {entry.get('label')}: "
-                f"{entry.get('title')}; plan has Phase {expected.label}: "
-                f"{expected.title}"
+            return [], f"completed phase entry {idx + 1} is not an object"
+        recorded = f"Phase {entry.get('label')}: {entry.get('title')}"
+        candidates: list[Phase] = []
+        blocking: Phase | None = None
+        for phase in phases[position:]:
+            if entry.get("label") == phase.label and entry.get("title") == phase.title:
+                candidates.append(phase)
+            if not phase.is_complete:
+                blocking = phase
+                break
+        if not candidates:
+            if blocking is not None:
+                return [], (
+                    "completed phase prefix no longer matches reviewed plan at "
+                    f"position {blocking.position + 1}: state has {recorded}; "
+                    f"plan has Phase {blocking.label}: {blocking.title}"
+                )
+            return [], (
+                f"completed phase entry {idx + 1} ({recorded}) matches no "
+                f"parsed phase after position {len(phases)}"
             )
-    return None
+        index = entry.get("index")
+        chosen = next(
+            (p for p in candidates if type(index) is int and p.position == index),
+            candidates[0],
+        )
+        matched.append(chosen)
+        position = chosen.position + 1
+    rest = [p for p in phases[position:] if not p.is_complete]
+    return [*matched, *rest], None
+
+
+def _rebind_completed_positions(state: dict, window: list[Phase]) -> None:
+    """Set each recorded entry's ``index`` to the document position of the
+    phase ``_phase_window`` matched it to. An accepted plan edit before a
+    recorded phase moves it, and ``record_completed_phase`` replaces the
+    entry at the same ``index`` and ``label``, so a stale ``index`` would let
+    the next phase overwrite a finished one."""
+    for entry, phase in zip(state.get("completed_phases") or [], window):
+        entry["index"] = phase.position
+
+
+_GATE_PENDING_STATUSES = ("awaiting_ci_parity", "ci_failed")
 
 
 def _phase_prefix_mismatch_result(
     opts: ConductOptions, state: dict, detail: str
 ) -> ConductResult:
-    state["status"] = "blocked"
-    state["blocker"] = "completed phase prefix no longer matches reviewed plan"
-    _persist_state(opts, state)
+    """Block on a completed-phase prefix the plan no longer fits.
+
+    State with a pending ci-parity gate is not saved: overwriting its status
+    would let a resume after the prefix is restored end ``complete`` without
+    the requested or failed gate running again."""
+    blocker = "completed phase prefix no longer matches reviewed plan"
+    if state.get("status") not in _GATE_PENDING_STATUSES:
+        state["status"] = "blocked"
+        state["blocker"] = blocker
+        _persist_state(opts, state)
     return ConductResult(
         status="blocked",
         state=state,
-        summary=state["blocker"],
+        summary=blocker,
         diagnostic=(
             f"{detail}\n"
             "A reviewed structural edit changed phases that were already marked "
@@ -1100,19 +1474,15 @@ def _dispatch_ci_parity_if_eligible(
         state["last_summary"] = "ci-parity: skipped (--skip-ci-parity)"
         state["blocker"] = None
         _persist_state(opts, state)
-        return ConductResult(
-            status="complete",
-            state=state,
-            summary="All phases complete; ci-parity skipped (--skip-ci-parity)",
+        return _complete_result(
+            state, "All phases complete; ci-parity skipped (--skip-ci-parity)"
         )
 
     if not (opts.autonomous or opts.run_ci_parity or retrying_ci_failed):
         # Gate not requested. Plain complete (legacy default).
         state["status"] = "complete"
         _persist_state(opts, state)
-        return ConductResult(
-            status="complete", state=state, summary="All phases complete"
-        )
+        return _complete_result(state, "All phases complete")
 
     # Resolve entrypoint: explicit override beats detection.
     if opts.ci_cmd:
@@ -1193,7 +1563,7 @@ def _dispatch_ci_parity_if_eligible(
         )
         text = opts.ci_parity_spawn(spawn_req)
         try:
-            report = parse_report(text, "ci-parity")
+            report = _parse_ci_parity_report(text)
         except SchemaError as exc:
             state["status"] = "schema_error"
             state["blocker"] = f"ci-parity worker schema error: {exc}"
@@ -1234,6 +1604,34 @@ def _dispatch_ci_parity_if_eligible(
     )
 
 
+def _withdraw_ci_parity_request(state: dict) -> None:
+    """Drop an outstanding ci-parity request whose plan gained an unfinished
+    phase, so the end-of-plan gate builds a new one for the new HEAD."""
+    for key in ("ci_parity_request", "ci_parity_request_written_at"):
+        state.pop(key, None)
+    state["ci_parity_dispatched"] = False
+    state["ci_parity_missing_resume_count"] = 0
+    state["status"] = "running"
+    state["blocker"] = None
+
+
+def _awaiting_ci_parity_needs_resume_result(state: dict) -> ConductResult:
+    """Non-resume invocation against awaiting_ci_parity state: hard-fail per
+    the lock-release-contention contract, saving nothing."""
+    return ConductResult(
+        status="blocked",
+        state=state,
+        summary=(
+            "state shows awaiting_ci_parity; use --resume to consume the "
+            "ci-parity result or --skip-ci-parity to abandon the gate"
+        ),
+        diagnostic=(
+            "state shows awaiting_ci_parity; use --resume to consume or "
+            "--skip-ci-parity to abandon"
+        ),
+    )
+
+
 def _preflight_ci_parity_resume(
     opts: ConductOptions,
     state: dict,
@@ -1263,21 +1661,8 @@ def _preflight_ci_parity_resume(
         or state.get("plan_id")
         or _compute_cross_runtime_plan_id(opts.plan_path)
     )
-    # Non-resume invocation against awaiting_ci_parity state: hard-fail per
-    # the lock-release-contention contract.
     if not opts.resume and not opts.skip_ci_parity:
-        return ConductResult(
-            status="blocked",
-            state=state,
-            summary=(
-                "state shows awaiting_ci_parity; use --resume to consume the "
-                "ci-parity result or --skip-ci-parity to abandon the gate"
-            ),
-            diagnostic=(
-                "state shows awaiting_ci_parity; use --resume to consume or "
-                "--skip-ci-parity to abandon"
-            ),
-        )
+        return _awaiting_ci_parity_needs_resume_result(state)
 
     # ``--skip-ci-parity`` from awaiting state: short-circuit to complete and
     # leave the request + any on-disk result file untouched (artifact preserve
@@ -1290,10 +1675,8 @@ def _preflight_ci_parity_resume(
         )
         state["blocker"] = None
         _persist_state(opts, state)
-        return ConductResult(
-            status="complete",
-            state=state,
-            summary="ci-parity skipped from awaiting_ci_parity (--skip-ci-parity)",
+        return _complete_result(
+            state, "ci-parity skipped from awaiting_ci_parity (--skip-ci-parity)"
         )
 
     result_path = _ci_parity_result_path(opts, plan_id)
@@ -1317,7 +1700,7 @@ def _preflight_ci_parity_resume(
     if raw is not None:
         # Sub-case 1, 2, or 3.
         try:
-            report = parse_report(raw, "ci-parity")
+            report = _parse_ci_parity_report(raw)
         except SchemaError as exc:
             # Sub-case 3: malformed — preserve the file for inspection.
             state["status"] = "schema_error"
@@ -1362,7 +1745,7 @@ def _preflight_ci_parity_resume(
     for cand in consumed_candidates:
         try:
             raw, _mtime = read_result_file(cand)
-            report = parse_report(raw, "ci-parity")
+            report = _parse_ci_parity_report(raw)
         except (OSError, UnicodeDecodeError, SchemaError):
             continue
         if _ci_parity_request_validation_error(request, report) is None:
@@ -1815,6 +2198,106 @@ def _run_phase(
         iteration = state["iteration_count"]
 
 
+# One phase's findings may use at most this much of the state file's
+# _MAX_LEGACY_STATE_BYTES read cap, so one oversized review cannot crowd out
+# the rest of the run's state.
+_MAX_REVIEWER_FINDINGS_BYTES = 64 * 1024
+# The indented state encoder recurses once per nesting level, so a row the
+# parser accepts can still overflow the stack when the phase is saved.
+_MAX_REVIEWER_FINDINGS_DEPTH = 32
+
+
+def _json_depth_exceeds(value: object, limit: int) -> bool:
+    stack = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, (list, dict)):
+            if depth > limit:
+                return True
+            children = node.values() if isinstance(node, dict) else node
+            stack.extend((child, depth + 1) for child in children)
+    return False
+
+
+def validate_reviewer_findings(findings: object) -> list | None:
+    """Return ``findings`` when every row is an object with string
+    ``category``, ``severity`` and ``finding`` and a ``suggestion`` that is a
+    string, null or absent, the list nests at most
+    ``_MAX_REVIEWER_FINDINGS_DEPTH`` levels and encodes as strict JSON (no
+    NaN or Infinity, the state writer's encoding, and no lone surrogate)
+    within ``_MAX_REVIEWER_FINDINGS_BYTES``; else None (no validated review).
+    Never raises."""
+    if not isinstance(findings, list):
+        return None
+    if _json_depth_exceeds(findings, _MAX_REVIEWER_FINDINGS_DEPTH):
+        return None
+    for row in findings:
+        if not isinstance(row, dict):
+            return None
+        for key in ("category", "severity", "finding"):
+            if not isinstance(row.get(key), str):
+                return None
+        if not isinstance(row.get("suggestion"), (str, type(None))):
+            return None
+    try:
+        encoded = _strict_json(findings)
+    except ValueError:
+        return None
+    if len(encoded.encode()) > _MAX_REVIEWER_FINDINGS_BYTES:
+        return None
+    return findings
+
+
+def reviewer_findings_from_report(
+    text: str, phase_position: int, phase_label: str
+) -> list | None:
+    """SKILL.md Step 7: the reviewer's validated findings, or None when the
+    report is malformed, names another phase, or has a malformed row.
+
+    Never raises: the review is advisory, so a report the JSON parser
+    rejects (an over-long integer, nesting past the recursion limit) means
+    no validated review rather than a stopped phase."""
+    try:
+        report = parse_report(text, "reviewer")
+    except (SchemaError, ValueError, RecursionError):
+        return None
+    if (
+        report["phase_position"] != phase_position
+        or report["phase_label"] != phase_label
+    ):
+        return None
+    return validate_reviewer_findings(report["findings"])
+
+
+def record_completed_phase(
+    state: dict, completed: dict, reviewer_findings: object = None
+) -> None:
+    """SKILL.md Step 8: record one phase entry with its reviewer findings.
+
+    The entry replaces an existing one at the same document ``index`` and
+    ``label`` (a resumed phase), otherwise it is appended, so two phases that
+    share a label or a sha stay distinct. ``phase_index`` is set to the
+    number of completed entries. The caller saves state afterwards.
+    """
+    findings = validate_reviewer_findings(reviewer_findings)
+    if findings is not None:
+        completed["reviewer_findings"] = (
+            findings if completed["commit_sha"] is not None else None
+        )
+    phases = state.setdefault("completed_phases", [])
+    for index, entry in enumerate(phases):
+        if (
+            isinstance(entry, dict)
+            and entry.get("index") == completed["index"]
+            and entry.get("label") == completed["label"]
+        ):
+            phases[index] = completed
+            break
+    else:
+        phases.append(completed)
+    state["phase_index"] = len(phases)
+
+
 def _commit_phase(
     opts: ConductOptions,
     state: dict,
@@ -1822,6 +2305,7 @@ def _commit_phase(
     base_sha: str,
     tests_status: TestsStatus,
     warnings: list[str],
+    reviewer_findings: list | None = None,
 ) -> ConductResult:
     """Step 8: rogue-commit detection + boundary commit.
 
@@ -1849,7 +2333,7 @@ def _commit_phase(
             "tests": f"{tests_status}-but-rogue",
             "iterations": state["iteration_count"],
         }
-        state.setdefault("completed_phases", []).append(completed)
+        record_completed_phase(state, completed, reviewer_findings)
         _persist_state(opts, state)
         return ConductResult(
             status="awaiting_user",
@@ -1873,8 +2357,9 @@ def _commit_phase(
             "iterations": state["iteration_count"],
             "no_op": True,
         }
-        state.setdefault("completed_phases", []).append(completed)
+        record_completed_phase(state, completed, reviewer_findings)
         state.pop("resume_base_sha", None)
+        _persist_state(opts, state)
         return ConductResult(status="running", state=state, summary="")
 
     # Step 8 item 3 boundary commit. The trailer paragraph is appended to the
@@ -1934,7 +2419,9 @@ def _commit_phase(
             return bound
         # Signal the caller to re-enter the loop. We do this by returning a
         # special marker the caller checks. But simpler: raise a sentinel.
-        raise _CommitHookFailure(output=hook_output)
+        raise _CommitHookFailure(
+            output=hook_output, reviewer_findings=reviewer_findings
+        )
 
     completed = {
         "index": phase.position,
@@ -1944,13 +2431,14 @@ def _commit_phase(
         "tests": tests_status,
         "iterations": state["iteration_count"],
     }
-    state.setdefault("completed_phases", []).append(completed)
+    record_completed_phase(state, completed, reviewer_findings)
     # Clear resume_base_sha after the first successful commit of a resumed
     # run. SKILL.md Step 8: subsequent phases in the same process use the
     # previous phase's commit_sha as their baseline. Leaving resume_base_sha
     # set across phases would make a clean phase 2 trip the rogue-commit check
     # (HEAD has advanced past the resume baseline by phase 1's own commit).
     state.pop("resume_base_sha", None)
+    _persist_state(opts, state)
     return ConductResult(status="running", state=state, summary="")
 
 
@@ -1961,8 +2449,10 @@ class _CommitHookFailure(Exception):
     tests_status: TestsStatus
     probe_notes: list[str]
 
-    def __init__(self, output: str) -> None:
+    def __init__(self, output: str, reviewer_findings: list | None = None) -> None:
         self.output = output
+        # SKILL.md Step 7: the phase's review survives boundary hook retries.
+        self.reviewer_findings = reviewer_findings
 
 
 def _handback(
@@ -2025,35 +2515,63 @@ def conduct(opts: ConductOptions) -> ConductResult:
         )
     lock = StateLock(str(sp.with_suffix(sp.suffix + ".lock")))
     with lock:
-        state = _load_or_init_state(opts)
+        try:
+            state = _load_or_init_state(opts)
+        except LegacyStateMigrationError as exc:
+            return ConductResult(
+                status="blocked",
+                state={},
+                summary="legacy conduct state cannot be migrated",
+                diagnostic=(
+                    f"{exc}\n"
+                    "It may record completed phases, so conduct will not start "
+                    "over. Move the legacy file aside to start fresh, or make "
+                    "it a readable JSON object under "
+                    f"{_MAX_LEGACY_STATE_BYTES} bytes as indented JSON and "
+                    "resume."
+                ),
+            )
         plan_text = opts.plan_path.read_text()
         all_phases = parse_phases(plan_text)
+        phases, prefix_error = _phase_window(state, all_phases)
 
+        if opts.resume and not _state_path_matches_plan(state, opts):
+            return ConductResult(
+                status="blocked",
+                state=state,
+                summary="conduct state belongs to a different plan",
+                diagnostic=(
+                    f"Stored plan_path: {state.get('plan_path')}\n"
+                    f"Current plan_path: {opts.plan_path}"
+                ),
+            )
+        # Every later branch can end the run ``complete``, consume or skip the
+        # ci-parity gate, run a phase or move a recorded index, and each one
+        # trusts the window. So a prefix the plan no longer fits blocks here,
+        # whatever the flags or stored status.
+        if prefix_error is not None:
+            return _phase_prefix_mismatch_result(opts, state, prefix_error)
+        _rebind_completed_positions(state, phases)
         if opts.resume:
-            if not _state_path_matches_plan(state, opts):
-                return ConductResult(
-                    status="blocked",
-                    state=state,
-                    summary="conduct state belongs to a different plan",
-                    diagnostic=(
-                        f"Stored plan_path: {state.get('plan_path')}\n"
-                        f"Current plan_path: {opts.plan_path}"
-                    ),
-                )
-            prefix_error = _completed_phase_prefix_error(state, all_phases)
-            if prefix_error is not None:
-                return _phase_prefix_mismatch_result(opts, state, prefix_error)
             current_hash = compute_plan_hash(opts.plan_path)
             if state.get("plan_content_hash") != current_hash:
                 state["plan_content_hash"] = current_hash
-                _persist_state(opts, state)
+            _persist_state(opts, state)
 
-        # Phase 3 awaiting_ci_parity preflight branch. Fires BEFORE phase
-        # parsing because the gate is plan-complete by construction.
+        # A ci-parity request is made only when every phase is done, so it
+        # stands only while the window still has no unfinished phase. A plan
+        # edit or an unticked Progress entry since then withdraws it on a
+        # resume or a skip: the phases run first, and the gate is requested
+        # again at the end unless skipped. The result is consumed or the gate
+        # skipped only while the window is finished.
         if state.get("status") == "awaiting_ci_parity":
-            return _preflight_ci_parity_resume(opts, state)
-
-        phases = [p for p in all_phases if not p.is_complete]
+            if len(phases) <= len(state.get("completed_phases") or []):
+                return _preflight_ci_parity_resume(opts, state)
+            if not (opts.resume or opts.skip_ci_parity):
+                return _awaiting_ci_parity_needs_resume_result(state)
+            _withdraw_ci_parity_request(state)
+            if not opts.skip_ci_parity:
+                opts = replace(opts, run_ci_parity=True)
 
         # Legacy non-autonomous ci-parity dispatch: if all phases are already
         # complete from a prior run AND the gate has not yet fired, dispatch
@@ -2140,6 +2658,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
                     test_cmd=hook_fail.test_cmd,
                     tests_status=hook_fail.tests_status,
                     probe_notes=hook_fail.probe_notes,
+                    reviewer_findings=hook_fail.reviewer_findings,
                     autonomous=opts.autonomous,
                 )
             # Hard-stop or handback: return immediately.
@@ -2171,10 +2690,8 @@ def conduct(opts: ConductOptions) -> ConductResult:
         # second invocation from re-dispatching (covered by
         # ``ci-parity-legacy-post-consume-resume-no-redispatch``).
         if state.get("ci_parity_dispatched") and state.get("status") == "complete":
-            return ConductResult(
-                status="complete",
-                state=state,
-                summary="All phases complete (ci-parity already consumed)",
+            return _complete_result(
+                state, "All phases complete (ci-parity already consumed)"
             )
         return _dispatch_ci_parity_if_eligible(opts, state, len(phases))
 
@@ -2188,6 +2705,7 @@ def _retry_after_hook_failure(
     test_cmd: str | None,
     tests_status: TestsStatus,
     probe_notes: list[str],
+    reviewer_findings: list | None = None,
     autonomous: bool = False,
 ) -> ConductResult:
     """Respawn implementer with hook output as test_failures, then re-enter.
@@ -2196,6 +2714,8 @@ def _retry_after_hook_failure(
     fix-loop iteration. iteration_count was already incremented before raising.
     ``test_cmd`` and ``tests_status`` are the phase-start resolution carried
     on ``_CommitHookFailure``; this path never resolves again.
+    ``reviewer_findings`` is the review the failed commit carried, recorded
+    with whichever retry commits the phase.
     """
     base_sha = _phase_baseline(state)
     iteration = state["iteration_count"]
@@ -2256,7 +2776,13 @@ def _retry_after_hook_failure(
             return validation_result
         try:
             commit_outcome = _commit_phase(
-                opts, state, phase, base_sha, tests_status, warnings
+                opts,
+                state,
+                phase,
+                base_sha,
+                tests_status,
+                warnings,
+                reviewer_findings,
             )
         except _CommitHookFailure as exc:
             prior_diff = _staged_diff(opts.repo_root)

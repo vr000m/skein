@@ -226,7 +226,7 @@
 # file's own directory, so it works in both plugin mirrors with no
 # harness-specific anchor substitution.
 # shellcheck source=plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/state-path-guard.sh"
+. "$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)/state-path-guard.sh"
 
 _gate_sweep_pgid() {
 	local pgid="$1" self_pgid survivors

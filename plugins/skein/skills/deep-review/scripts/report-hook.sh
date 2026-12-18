@@ -48,6 +48,8 @@
 # guarantees the exit-0 contract, whatever happens (including an unbound
 # variable under `set -u`).
 set -uo pipefail
+# An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
+unset CDPATH
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIFF_TMP=""

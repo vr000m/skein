@@ -27,6 +27,7 @@ Helper modules for preflight and state handling:
 - `progress.py` — fix-loop progress signatures. It probes `git diff --cached --stat -w` once per process and falls back to sorted `--name-only` canonicalisation with a one-shot warning if local git rejects that flag combination.
 - `repo_probes.py` — shared Just, Make and npm probes for phase tests, lint and local CI. Each takes the repository root and the recipe, target or script name. The Just and Make probes accept an optional `notes` list for diagnostics.
 - `ci_parity.py` — local CI entrypoint detection for the end-of-plan parity gate. Detection priority is `just ci`, `make ci`, `npm run ci`, then `cargo test --all`. Workflow files do not provide a local entrypoint. If a `just` or `make` probe times out, stop detection before trying `npm` or `cargo` and block the gate with `ci-parity entrypoint not detected`, appending the probe notes to the blocker and diagnostic.
+- `fileutil.py` — filesystem primitives: `open_regular_file` (the one regular-file, no-symlink open policy for state and result-file reads), `atomic_write_text` (every byte to a `tempfile.mkstemp` file, `fsync`, `os.replace`; used by state saves and by `atomic_write_result_file` for the ci-parity result file), `validate_plan_id` (canonical 12-char lowercase-hex shape check), `ensure_direct_child` (direct-child containment guard). Stdlib only.
 
 Deterministic tests under `tests/` (run via `uvx pytest plugins/skein-codex/skills/conduct/tests/ -v && bash plugins/skein-codex/skills/conduct/tests/test_skill_spawn_grep.sh`).
 
@@ -85,7 +86,7 @@ conduct --autonomous <plan-path>
 | `--max-phases N` | Cap total completed phases during the run. Blocks with `max_phases ceiling hit (N)` when the completed-phase count reaches `N`. Unset resolves to `len(parsed_phases) + 1`, so a healthy full run does not hit the cap. |
 | `--run-ci-parity` | Enable the end-of-plan CI-parity gate explicitly. Implied by `--autonomous`. |
 | `--ci-cmd CMD` | Override CI entrypoint detection for the parity gate. |
-| `--skip-ci-parity` | Short-circuit the parity gate. From `awaiting_ci_parity`, marks complete and preserves request/result files on disk. |
+| `--skip-ci-parity` | Short-circuit the parity gate. From `awaiting_ci_parity`, marks complete when every phase is done and preserves request/result files on disk. |
 
 ## Preflight
 
@@ -125,12 +126,12 @@ Preflight does **not** automatically execute repo-defined lint entrypoints. If t
 
 Older shared names (`state-<plan-stem>-<digest>.json` and `state-<plan-stem>.json`) are bootstrap-only/read-only. Codex may copy static plan metadata from them when creating its own runtime-specific state, but it must not write them and must not treat their completed phases as Codex-completed mirror work.
 
-- If present and `--resume`: load only when `state.plan_path` still matches the current reviewed plan. Migrate/validate the stored state shape first, run the review-marker preflight, parse the phase list, and verify each stored `completed_phases` entry matches a contiguous window of parsed phases at its recorded document positions. A Codex-owned suffix may begin after earlier phases already checked complete in `## Progress`; every phase before that window must be checked complete, and edits/insertion within or gaps inside the stored window still fail closed. Only after this check may a refreshed marker resync `state.plan_content_hash`. On match, restore any recorded paused stash, continue from `phase_index`, and refresh `state.resume_base_sha = git rev-parse HEAD` so the rogue-commit check (Step 8) treats any user commits made during handback as the new phase baseline rather than as subagent commits.
+- If present and `--resume`: load only when `state.plan_path` still matches the current reviewed plan. Migrate/validate the stored state shape first, run the review-marker preflight, parse the phase list, and verify that the stored `completed_phases[*].label/title` still match, in order, the parsed phases, with only phases `## Progress` marks complete between or before them. Only after this check may a refreshed marker resync `state.plan_content_hash`. It runs on every invocation, before any branch on the stored status, and `--skip-ci-parity` does not bypass it: a run ends `complete` (a consumed passing result, a skipped gate or a gate never requested) only when the prefix fits and every phase is recorded or ticked. A mismatch returns `blocked`; it saves state as `blocked` unless the status is `awaiting_ci_parity` or `ci_failed`, which it leaves unsaved so a restored prefix resumes that gate. Headings that share a label and a title without their trailing parenthetical (`Verify (API)`, `Verify (CLI)`) are told apart by the entry's `index`: an entry binds the same-named phase at its `index` when it can reach that phase past only Progress-complete phases, else the first it reaches. On match, restore any recorded paused stash, continue from `phase_index`, and refresh `state.resume_base_sha = git rev-parse HEAD` so the rogue-commit check (Step 8) treats any user commits made during handback as the new phase baseline rather than as subagent commits.
 - If present and the stored plan path/hash do not match the current reviewed plan after resume preflight resync: hard-stop and tell the user to `--abort-run` before starting over.
 - If present without `--resume`: warn, print state summary, suggest `--resume` or `--abort-run`, exit without entering the phase loop.
-- If absent: initialise with `plan_content_hash = compute_plan_hash(plan)`, `base_sha = git rev-parse HEAD`, `phase_index = 0`, `current_phase_title = ""`, `last_summary = ""`, `iteration_count = 0`, `stall_signatures = []`, `stall_count = 0`, `autonomous = false`, `plan_id = sha1(abs(plan_path))[:12]`, `state_author = "codex"`, `schema_version = 2`, `status = "running"`.
+- If absent: initialise with `plan_content_hash = compute_plan_hash(plan)`, `base_sha = git rev-parse HEAD`, `phase_index = 0`, `current_phase_title = ""`, `last_summary = ""`, `iteration_count = 0`, `stall_signatures = []`, `stall_count = 0`, `autonomous = false`, `plan_id = sha1(abs(plan_path))[:12]`, `state_author = "codex"`, `schema_version = 3`, `status = "running"`.
 
-Acquire an advisory lock on the runtime-specific state lock before any write (see `lock.py` shipped with this skill).
+Acquire an advisory lock on the runtime-specific state lock before any write (see `lock.py` shipped with this skill). Save through `_persist_state` to stamp the version and timestamp on every write.
 
 ### 5. Phase parsing
 
@@ -142,7 +143,7 @@ Parse phases from the `## Implementation Checklist` section with regex:
 
 Captures the phase label (e.g. `3` or `3a`) and title; strips trailing parenthesised annotations. The label/title separator may be a colon (`:`), em-dash (`—`), or en-dash (`–`) — LLM-authored plans often default to em-dash, so the parser tolerates all three rather than forcing a manual rewrite. Record each phase's 0-based document position (used as `phase_position` in reports) and verbatim label (used as `phase_label`).
 
-Phase completion is sourced from the `## Progress` section below the marker. Each entry has the form `- [ ] Phase <label>: <title>` (or `- [x] ...` when done). The conductor reads this section to skip phases that have already finished. Old-format plans without a Progress section fall back to in-body checkbox state for backward compatibility.
+Phase completion is sourced from the `## Progress` section below the marker. Each entry has the form `- [ ] Phase <label>: <title>` (or `- [x] ...` when done). The conductor reads this section to skip phases that have already finished. An entry ticks the phase with its label; when two phase headings share a label, the entry also needs the heading's title: the full title, trailing parenthetical included, or else the title without its parenthetical when exactly one heading with that label has it. A title that is only a parenthetical keeps it. One tick never completes a different phase. A phase is done when it is recorded in `completed_phases` or ticked here; the next phase is the first one in plan order that is neither. Old-format plans without a Progress section fall back to in-body checkbox state for backward compatibility.
 
 At entry, if `--no-tests` is unset and any unfinished phase lacks a `**Test command:**` slot, use Step 2b's resolution without a phase slot. If it yields no command, print an advisory listing those phases. Include the advisory in the no-command handback so a later phase with no test command is visible before an autonomous run spawns any workers.
 
@@ -228,7 +229,7 @@ Each subagent returns a final fenced ` ```json ` block. Parse rules:
 
 - **Anchor on the LAST fenced `json` block** in the output, not the first. The plan or prompt body may contain schema examples; only the terminal block is the report.
 - Validate via `schema.parse_report(text, expected_role)` — this performs the last-block extraction, JSON parse, and role-specific schema check. Required top-level keys: `role`, `phase_position`, `phase_label`, `iteration` for impl/test roles, plus role-specific fields (`findings` for reviewer; `files_changed`/`summary` for implementer; `test_files_added`/`test_commands`/`coverage_summary` for test-writer; for ci-parity: `schema_version`, `plan_id`, `request_written_at_unix`, `status` — `"passed"` or `"failed"` — and `command_run`). For implementer and test-writer the `flags` object is also validated by key: implementer must emit `blocked` (bool), `test_contract_mismatch` (bool), `needs_test_coverage` (list); test-writer must emit `blocked` (bool) and `needs_impl_clarification` (string or null). Reviewer and ci-parity do not emit `flags`. Extra keys (top-level or inside `flags`) are allowed so prompts can evolve without breaking older conductors.
-- If `parse_report` raises `SchemaError` → set `state.status = "schema_error"`, record which subagent failed, the error message, and the raw output tail in state, handback to the user. Do NOT respawn. A clean-context respawn cannot consume "your last output was malformed" because the fresh subagent has no memory of the prior attempt.
+- If `parse_report` raises `SchemaError` for an implementer or test-writer report → set `state.status = "schema_error"`, record which subagent failed, the error message, and the raw output tail in state, handback to the user. Do NOT respawn. A clean-context respawn cannot consume "your last output was malformed" because the fresh subagent has no memory of the prior attempt. Step 7 handles reviewer report errors as advisory.
 - If a worker report sets `flags.blocked = true`, or a test-writer reports `needs_impl_clarification`, persist `state.status = "blocked"` with the worker's explanation and hand back immediately. Do not run tests or commit staged changes after an explicit worker blocker.
 
 ### Step 5 — Run tests
@@ -261,17 +262,21 @@ No classifier. On any failure (test failure OR pre-commit hook failure at the bo
 
 ### Step 7 — Optional mid-phase reviewer (one-shot)
 
-Trigger conditions: staged diff > 200 lines, OR > 3 files touched, OR phase tagged high-risk in the plan's Review Focus section. If triggered, spawn one reviewer subagent using `reviewer-prompt.md` with `{{DIFF}}` = staged diff. Use `spawn_agent` with `fork_turns="none"`, request `reasoning_effort=high` when supported, then `wait_agent` and the delivered final message for the lifecycle. Log findings into the phase summary. Never loop the reviewer. Findings do not block phase completion — the conductor is advisory here, not gating.
+Trigger conditions: staged diff > 200 lines, OR > 3 files touched, OR phase tagged high-risk in the plan's Review Focus section. If triggered, spawn one reviewer subagent using `reviewer-prompt.md` with `{{DIFF}}` = staged diff. Use `spawn_agent` with `fork_turns="none"`, request `reasoning_effort=high` when supported, then `wait_agent` and the delivered final message for the lifecycle. Validate the report with `conductor.reviewer_findings_from_report(text, phase.position, phase.label)`. It runs `schema.parse_report(text, "reviewer")`, checks that `phase_position` and `phase_label` match the current phase, and checks that every finding is an object with string `category`, `severity` and `finding` and a `suggestion` that is a string, null or absent, and that the list nests at most 32 levels and encodes as strict JSON (no NaN or infinite number, such as `1e309`, and no lone surrogate such as `\ud800`, whose escape jq rejects) within 64 KiB. It returns the findings list, which may be empty, or `None`; it never raises, so a report the JSON parser rejects is also `None`. Log a returned list in the phase summary and retain it for Step 8. On `None`, log an advisory warning and proceed without findings. Keep the original result through any boundary hook retries. The reviewer runs at most once per phase and never blocks phase completion.
 
 ### Step 8 — Phase-boundary commit
 
-Proceed once tests have passed or been skipped under `--no-tests` and any declared validation has passed.
+Proceed once tests have passed or been skipped under `--no-tests` and any declared validation has passed. Run items 1-5 below yourself. Each branch that records a phase builds the entry, then records it with `conductor.record_completed_phase(state, entry, reviewer_findings)` and saves state before moving on. Pass the Step 7 list as `reviewer_findings`, or `None` when there is no validated result. A boundary commit that a pre-commit hook fails carries that list on `_CommitHookFailure.reviewer_findings`, and `_retry_after_hook_failure` records it with the retry that commits the phase. The scripted `conduct()` harness runs no Step 7 reviewer, so its `_run_phase` passes no list and the phases it records leave `reviewer_findings` absent. The helper is a pure state mutation, so it is called the same way as the other state read/write helpers. It never runs git.
 
-1. **Rogue-commit check.** Compare `git rev-parse HEAD` to the phase-start baseline: `state.resume_base_sha` if this run started from `--resume`, otherwise `state.base_sha` (for phase 1) or the last completed phase's `commit_sha`. If HEAD advanced beyond the baseline _during this phase's subagent work_, a subagent committed despite the prompt directive. Do NOT stack another commit. Record `rogue_commit_sha` and set the phase's `tests` to `passed-but-rogue` or `skipped-but-rogue`. Set `state.status = "awaiting_user"` with a warning and hand back. (User commits made during a previous handback are absorbed into `resume_base_sha` at preflight, so they do not trip this check.)
+1. **Rogue-commit check.** Compare `git rev-parse HEAD` to the phase-start baseline: `state.resume_base_sha` if this run started from `--resume`, otherwise `state.base_sha` (for phase 1) or the last completed phase's `commit_sha`. If HEAD advanced beyond the baseline _during this phase's subagent work_, a subagent committed despite the prompt directive. Do NOT stack another commit. Record `rogue_commit_sha`, set `commit_sha: null`, and set the phase's `tests` to `passed-but-rogue` or `skipped-but-rogue`. Set `state.status = "awaiting_user"` with a warning and hand back. (User commits made during a previous handback are absorbed into `resume_base_sha` at preflight, so they do not trip this check.)
 2. If nothing is staged, record the current `HEAD` with `no_op: true` and the phase's `tests` status. Continue to Step 9 without creating a commit.
 3. Commit as the current git user with subject `conduct: phase <label> — <phase title>` and a separate trailer paragraph. When tests were skipped, put `Tests: skipped (no test command)` in that paragraph immediately before `Conducted-By`; if a Just or Make probe timed out, the trailer reads `Tests: skipped (test-command probe timed out)` instead. When tests passed, omit the `Tests:` trailer. Keep `Conducted-By: <runtime> (skill: conduct, plan: <plan-path>, phase: <label>)` last.
 4. If the pre-commit hook fails, first check whether the hook modified files in-place (formatters like black, ruff --fix, prettier). Only auto-restage when every modified tracked file is already in the original staged pathset for this phase; in that case, run `git add -u -- <staged-paths...>` and retry the commit **once** in-place with the same message. If the retry succeeds, append the warning `pre-commit hook modified files; re-staged and retrying` to the phase warnings and continue at item 5 as a normal success. If the hook modified tracked files outside the original staged pathset, hand back to the user instead of auto-staging unrelated edits. If the retry fails, or if the hook did not modify files, route the hook output back into Step 6 as a fix-loop iteration. Reuse the test command and status from Step 2b and run Step 5b again before retrying the boundary commit. Do NOT use `--no-verify`.
-5. On success, record the new `HEAD` SHA in `state.completed_phases[*].commit_sha` and the phase's `tests` status as `passed` or `skipped`. The SHA is immutable once written. If the user lands follow-up commits during handback, or the automated review-gauntlet auto-chain below lands one or more fix commits after the terminal phase boundary, the next `--resume` absorbs them into `resume_base_sha`; it does not rewrite the prior phase's `commit_sha`.
+5. On success, record the new `HEAD` SHA in `state.completed_phases[*].commit_sha` and the phase's `tests` status as `passed` or `skipped`. If the user lands follow-up commits during handback, or the automated review-gauntlet auto-chain below lands one or more fix commits after the terminal phase boundary, the next `--resume` absorbs them into `resume_base_sha` and preserves the prior phase's `commit_sha`.
+
+`record_completed_phase` writes `reviewer_findings` alongside `commit_sha` when it receives a valid list. It writes `[]` for a review with zero findings and `null` when there is a validated review but `commit_sha` is null. It leaves the key absent when there is no validated review, including a list with a malformed row. It replaces an existing entry with the same document `index` and `label` in place and appends otherwise, so two phases that share a label or a sha keep separate entries, and sets `phase_index` to the number of completed entries. When a run accepts a plan edit that moved recorded phases (a Progress-complete phase added or removed before them), conduct first sets each recorded entry's `index` to its phase's current position, so the next phase never replaces a finished one. A save that would exceed the loader's 1 MiB read cap drops `reviewer_findings` from every phase first. Save state after every branch, the no-op branch included, so an interruption cannot lose a recorded phase.
+
+Commit attribution is approximate. The reviewer sees the Step 7 staged diff. Step 8 can re-stage edits from a pre-commit hook or commit changes from a Step 6 fix iteration after the review.
 
 Pre-commit hook scope: `scripts/check-prompt-parity.sh` is invoked from `justfile` recipes only, not from `.pre-commit-config.yaml` or the hook chain. Codex mirror work can therefore land while shared prompt-parity assets are handled in their separate boundary. Contributors invoking `just check-prompt-parity` during a lagging-mirror window can pass `CONDUCT_LAGGING_MIRROR_OK="<skill>/<prompt-file>"` to get a green exit with a stderr annotation.
 
@@ -329,7 +334,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 - `--autonomous` implies the gate.
 - `--run-ci-parity` enables the gate on legacy one-phase-per-resume runs.
-- `--skip-ci-parity` marks the run complete with a skip summary. If state is already `awaiting_ci_parity`, it preserves the existing `ci_parity_request` and any result file on disk.
+- `--skip-ci-parity` marks the run complete with a skip summary once all phases are done. Skipping an outstanding gate at that point preserves the existing `ci_parity_request` and any result file on disk.
 
 ### Detection Priority
 
@@ -346,19 +351,21 @@ Detection is local-only:
 
 Conduct does not call runtime tools from inside `conductor.py`. At end of plan, `_dispatch_ci_parity_if_eligible` sets `state["status"] = "awaiting_ci_parity"`, writes `ci_parity_request`, `ci_parity_request_written_at`, and `ci_parity_missing_resume_count`, persists state, then returns `ConductResult(status="awaiting_ci_parity", next_action="dispatch_ci_parity", request=<dict>)`.
 
-The main Codex runtime orchestrator executes `request["ci_cmd"]` directly from `request["repo_root"]`, captures the numeric exit code, duration, and combined output, derives `status` from the exit code (`0` → `passed`, non-zero/timeout/error → `failed`), then writes the JSON result to `<repo-root>/.conduct/ci-parity-result-<plan-id>.json` by calling `_write_ci_parity_result(path, payload_text)`. An LLM worker may summarize already-captured output, but it must not be the authority for pass/fail. The write adapter validates the target as a direct child of `.conduct/`, then delegates to `_atomic_write_result_file`, which uses `mkstemp`, `fsync`, and `os.replace`. `_safe_write_text` is reserved for state files; it must not be used for CI-parity result persistence because a partial result write would be read as malformed JSON on resume.
+The main Codex runtime orchestrator executes `request["ci_cmd"]` directly from `request["repo_root"]`, captures the numeric exit code, duration, and combined output, derives `status` from the exit code (`0` → `passed`, non-zero/timeout/error → `failed`), then writes the JSON result to `<repo-root>/.conduct/ci-parity-result-<plan-id>.json` by calling `_write_ci_parity_result(path, payload_text)`. An LLM worker may summarize already-captured output, but it must not be the authority for pass/fail. The write adapter validates the target as a direct child of `.conduct/`, then delegates to `_atomic_write_result_file`, which uses `mkstemp`, `fsync`, and `os.replace`. `_safe_write_text` is reserved for state-file writes and skips the adapter's `.conduct/` containment check.
 
 ### Five-Sub-Case Resume Preflight
 
-When state is `awaiting_ci_parity`, resume checks the result file:
+When state is `awaiting_ci_parity`, conduct checks for unfinished phases before consuming or skipping the gate. If a phase is unfinished, `--resume` withdraws the old request and runs the remaining phases. The gate runs again for the resulting HEAD unless `--skip-ci-parity` was passed. Skipping with unfinished phases requires `--resume`.
+
+When all phases are done, resume checks the result file:
 
 1. Present, regular non-symlink file, valid, `plan_id` matches, `request_written_at_unix` matches, `command_run` matches the requested `ci_cmd`, and mtime from the same opened file descriptor is not older than `ci_parity_request_written_at`: consume via `_consume_ci_parity_result`; `passed` becomes `complete`, `failed` becomes `ci_failed`; move the file to `ci-parity-result-<plan-id>.consumed-<unix>.json`.
 2. Present but stale by mtime, mismatched `plan_id`, mismatched `request_written_at_unix`, or mismatched `command_run`: ignore it, reset `ci_parity_missing_resume_count`, and re-emit `awaiting_ci_parity` with the same request.
-3. Present but unreadable, symlink/non-regular, over the size cap, malformed, or schema-invalid: set `schema_error` with blocker `ci-parity result file malformed/unreadable at <path>` and preserve the file.
+3. Present but unreadable, symlink/non-regular, over the size cap, malformed, or schema-invalid (including a report the JSON parser rejects, such as one with an integer past Python's digit limit or nesting past the recursion limit, a report holding NaN, an infinite number such as `1e309` or a lone surrogate, which the state file cannot store, or one larger than 64 KiB as indented state JSON, which would push the state file past the loader's 1 MiB read cap): set `schema_error` with blocker `ci-parity result file malformed/unreadable at <path>` and preserve the file.
 4. Active file absent but a matching `.consumed-<unix>.json` has the same `plan_id`, `request_written_at_unix`, and `command_run`: recover by calling `_consume_ci_parity_result` on the consumed file and skip the move.
 5. Active file absent and no matching consumed file exists: increment `ci_parity_missing_resume_count`; after 3 consecutive absent observations, block with `ci-parity result file missing after 3 resume attempts; pass --skip-ci-parity to abandon gate`.
 
-The missing counter resets to 0 on any non-absent outcome: consume, stale-ignore, malformed, or consumed-file recovery. A non-`--resume` invocation against `awaiting_ci_parity` hard-fails with `state shows awaiting_ci_parity; use --resume to consume the ci-parity result or --skip-ci-parity to abandon the gate`.
+The missing counter resets to 0 on any non-absent outcome: consume, stale-ignore, malformed, or consumed-file recovery. An invocation against `awaiting_ci_parity` with neither `--resume` nor `--skip-ci-parity` hard-fails with `state shows awaiting_ci_parity; use --resume to consume the ci-parity result or --skip-ci-parity to abandon the gate`.
 
 ### Test/Production Parity
 
@@ -394,7 +401,7 @@ After the CI-parity gate resolves (or is skipped/not activated), at the point wh
 
 ## Completion Handback
 
-Only on the healthy terminal path, where conduct sets `status = complete` after the CI-parity gate and after any selected `review-gauntlet` auto-chain has returned clean, end the final handback with this line:
+Only on the healthy terminal path, where conduct sets `status = complete` after the CI-parity gate and after any selected `review-gauntlet` auto-chain has returned clean, include `render_reviewer_findings_table(state)` in the final handback when it returns a table. It has one row per completed phase with the phase label, `commit_sha` (or `-`), finding count (`-` when unavailable), and each finding's category and severity. End the handback with this line:
 
 ```
 Next: run /update-docs to sync the docs and offer decision-record promotion.
@@ -413,7 +420,7 @@ The pointer is text only: conduct never invokes the update-docs skill itself. Pr
 - If no test command resolves, hand back before spawning (Step 2b). `--no-tests` allows that phase to proceed with tests marked `skipped` and any declared validation still runs. A resolved test command always runs.
 - Missing Testing Notes leaves the phase's test command resolution unchanged.
 - Delegated subagents unavailable → hard-stop with the explicit delegation-unavailable message above. Do not inline the phase in the main session.
-- Plan has zero unfinished phases → dispatch the CI-parity gate if `--run-ci-parity`, `--autonomous`, or `--skip-ci-parity` applies; otherwise print `All phases complete` and exit.
+- Plan has zero unfinished phases → dispatch the CI-parity gate if `--run-ci-parity`, `--autonomous`, or `--skip-ci-parity` applies; otherwise print `All phases complete` and follow Completion Handback.
 
 ## State File
 
@@ -423,7 +430,8 @@ Schema:
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
+  "last_updated": "2026-12-13T10:30:00Z",
   "plan_path": "docs/dev_plans/20260422-feature-conduct-skill.md",
   "plan_content_hash": "<sha1 of plan with marker stripped>",
   "base_sha": "<git sha before phase 1>",
@@ -451,16 +459,28 @@ Schema:
 }
 ```
 
-Unknown fields are ignored by the current algorithm and preserved on write. Codex writes `schema_version = 2`.
+Version history
+
+- v1 stored phase progress and resume metadata. Unversioned state is treated as v1.
+- v2 added CI-parity state.
+- v3 adds `last_updated`, optional `session_id`, and optional `completed_phases[].reviewer_findings`. On every save, `_persist_state` stamps a fresh UTC `last_updated` in `YYYY-MM-DDTHH:MM:SSZ` format and stamps `schema_version = 3` unless the file already carries a newer integer version of at most 15 digits. Codex keeps that version so the next load still warns. A larger integer does not trigger a newer-version warning and the next save stamps 3. Codex has no verified session ID source and leaves `session_id` absent in state it creates.
+- **`completed_phases[].reviewer_findings`** — the Step 7 reviewer's validated findings, written by `record_completed_phase` (Step 8). Absent when no reviewer result was validated, `[]` for a clean review, `null` when the phase's `commit_sha` is null.
+
+Missing v3 fields stay absent on load.
+
+`aborted` and `preflight_fail` are result-only statuses. All persisted statuses appear in the `status` field above.
+
+`STATE_FIELDS` lists the top-level keys the Codex conductor assigns and `completed_phases[].reviewer_findings`. Loaded state retains its other keys on save.
 
 Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` suffix when a worker committed. The resolved test command and `--no-tests` are per invocation.
 
 Loader compatibility:
 
-- Missing `schema_version` is treated as `1`.
-- Known versions `1` and `2` load normally and are rewritten as the current Codex schema on the next save.
-- Unknown integer versions `>=1` load the known subset, preserve unknown fields for round-trip, and emit one one-shot warning: `state file written by newer schema_version=<n>; reading known fields only`.
-- `incompatible_with_pre_vN: true` or any positive integer hard-fails with `state file requires a newer conduct loader (incompatible_with_pre_vN=<value>); upgrade the conduct skill or remove the state file to start fresh`. `false` and `0` pass.
+- Known versions `1`, `2`, and `3` load without a schema warning. Loading leaves the file on disk unchanged.
+- The loader refuses a `schema_version` that is a bool or any other non-integer.
+- Unknown integer versions above `3` load the known fields, preserve unknown fields for round-trip, and emit one warning per process: `state file written by newer schema_version=<n>; reading known fields only`.
+- `incompatible_with_pre_vN` hard-fails when set to `true` or any positive integer. The loader reports `state file requires a newer conduct loader (incompatible_with_pre_vN=<value>); upgrade the conduct skill or remove the state file to start fresh`. `false` and `0` pass.
+- Mid-run downgrades are unsupported. On save, Codex 0.16.1 leaves the version untouched and Claude 0.16.1 stamps `2` only when a `ci_parity_*` field exists, so `schema_version: 3` can coexist with stale `last_updated`, `session_id`, and `completed_phases[].reviewer_findings` because both writers preserve unknown keys (see `docs/state-schema.md` in the skein repository).
 
 Progress fields:
 
@@ -475,7 +495,7 @@ Progress fields:
 - `ci_parity_dispatched` suppresses duplicate gate dispatch after consume or skip.
 - `ci_parity_missing_resume_count` counts consecutive absent-result resume observations and resets on any non-absent outcome.
 
-Helpers cited by the state contract: `_check_iteration_bound`, `_dispatch_ci_parity_if_eligible`, `_consume_ci_parity_result`, `_write_ci_parity_result`, `_atomic_write_result_file`, and `_compute_cross_runtime_plan_id`.
+Helpers cited by the state contract: `_check_iteration_bound`, `_dispatch_ci_parity_if_eligible`, `_consume_ci_parity_result`, `_write_ci_parity_result`, `_atomic_write_result_file`, `_compute_cross_runtime_plan_id`, `reviewer_findings_from_report(text, phase_position, phase_label)`, and `record_completed_phase(state, entry, reviewer_findings)`.
 
 Forward-compat contract: future `schema_version` values must add only optional fields or fields with safe defaults for older readers. Required-semantics additions must set `incompatible_with_pre_vN: true`, which older loaders hard-fail. Runtime ownership is represented by the runtime-specific state filename plus `state_author`, not by `schema_version`.
 

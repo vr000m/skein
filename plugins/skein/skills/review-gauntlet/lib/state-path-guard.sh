@@ -19,6 +19,17 @@
 #     otherwise. <label> prefixes the diagnostic so each caller keeps its own
 #     wording (`convergence-ledger: …`, `gate_run_bounded: …`, `run-gate: …`).
 #     The caller decides what to do with a refusal; this function never exits.
+#   gauntlet_path_is_untracked <path> [<checkout-root>]
+#     The one scrubbed-Git trackedness query for `.gauntlet/` state, so no
+#     caller keeps a hand-written copy that can drift. Exit 0 untracked, 1 tracked, 2 indeterminate, 3 outside
+#     <checkout-root> (only when a root is named). See the function.
+#   gauntlet_state_path_writable <path> <label> [file|directory] [<checkout-root>]
+#     The one safe-to-write predicate: the symlink guard, the type
+#     check (a file must have one hard link) and the trackedness query above,
+#     composed once. Exit 0 writable,
+#     1 symlink refusal, 2 wrong type, 3 tracked, 4 indeterminate.
+#
+# Every function here gives the same verdict under bash 3.2, bash 5 and zsh.
 #
 # WHY ONE FUNCTION AND NOT A COPY PER CALLER (round 6, F1/F2/F3). Round 5
 # closed "gate-bounded.sh has no symlink guard" by writing a NEW, WEAKER copy
@@ -158,7 +169,7 @@
 #      Pinned by `R8-G1c` in tests/gauntlet/test-gate-timeout.sh so a later
 #      round cannot quietly "fix" it back.
 gauntlet_assert_no_symlink() {
-	local path="$1" label="${2:-state-path-guard}"
+	local target="$1" label="${2:-state-path-guard}"
 
 	# Absolutise first. Everything below reasons about ANCESTORS, and a
 	# relative path's ancestor chain terminates at "." rather than at the
@@ -174,12 +185,12 @@ gauntlet_assert_no_symlink() {
 	# An empty path is never a legitimate guard subject, and it is the one
 	# input that would otherwise be silently rewritten into $PWD by the
 	# absolutisation below — guarding the process's cwd instead of refusing.
-	if [[ -z "$path" ]]; then
+	if [[ -z "$target" ]]; then
 		echo "$label: refusing an empty state path" >&2
 		return 1
 	fi
 
-	[[ "$path" == /* ]] || path="$PWD/$path"
+	[[ "$target" == /* ]] || target="$PWD/$target"
 
 	# NORMALISE THE SPELLING ONCE, BEFORE ANY TEST (round 9, F1/F2). Every
 	# check below is lexical, and `-L` and `${p%/*}` do not agree with a
@@ -189,8 +200,8 @@ gauntlet_assert_no_symlink() {
 	# runs and dropping trailing slashes makes the guard's verdict a function
 	# of the path, not of how the caller happened to type it — the property
 	# the header's invariant claims and the round-8 spelling did not have.
-	while [[ "$path" == *//* ]]; do path="${path//\/\///}"; done
-	while [[ "$path" == */ && "$path" != "/" ]]; do path="${path%/}"; done
+	while [[ "$target" == *//* ]]; do target="${target//\/\///}"; done
+	while [[ "$target" == */ && "$target" != "/" ]]; do target="${target%/}"; done
 
 	# Then refuse any `..` component, before a single other check runs.
 	#
@@ -206,18 +217,18 @@ gauntlet_assert_no_symlink() {
 	#
 	# There is no legitimate caller that needs it -- every caller composes
 	# its path from a repo root and a fixed subpath -- so the fail-closed
-	# answer is to reject the SHAPE. The `/$path/` wrapping makes the
+	# answer is to reject the SHAPE. The `/$target/` wrapping makes the
 	# slash-delimited match cover the first and last components too, so an
 	# ordinary filename that merely contains dots (`a..b.json`) is untouched.
-	case "/$path/" in
+	case "/$target/" in
 	*/../*)
-		echo "$label: refusing a state path containing '..': $path" >&2
+		echo "$label: refusing a state path containing '..': $target" >&2
 		return 1
 		;;
 	esac
 
-	if [[ -L "$path" ]]; then
-		echo "$label: refusing to operate on symlink: $path" >&2
+	if [[ -L "$target" ]]; then
+		echo "$label: refusing to operate on symlink: $target" >&2
 		return 1
 	fi
 
@@ -229,7 +240,7 @@ gauntlet_assert_no_symlink() {
 	# `dirname`, with `""` -> `/` the only special case, and it invokes
 	# nothing.
 	local parent next
-	parent="${path%/*}"
+	parent="${target%/*}"
 	[[ -n "$parent" ]] || parent="/"
 	if [[ -L "$parent" ]]; then
 		echo "$label: refusing to operate on symlink: $parent" >&2
@@ -304,4 +315,166 @@ gauntlet_assert_no_symlink() {
 	done
 
 	return 0
+}
+
+# gauntlet_path_is_untracked <path> [<checkout-root>] — does Git prove that no
+# case-insensitively equal literal path at or below <path> is tracked?
+#
+#   0  untracked (a directory counts only when nothing beneath it is tracked)
+#   1  tracked
+#   2  indeterminate: no git/env binary, `..` or a newline in the path, an
+#      ancestor that exists but is not a directory, no checkout around the
+#      path, a <checkout-root> that is not a checkout's top level, a path
+#      under <checkout-root> that Git places in no work tree (inside `.git`),
+#      or a Git error
+#   3  outside <checkout-root>; returned only when a root is named, so the
+#      caller decides whether a write outside the reviewed checkout is in scope
+#
+# GIT SPELLS THE PATH. The deepest existing ancestor is handed to
+# Git, which answers both the checkout's top level and the ancestor's place
+# below it (`--show-prefix`); the components that do not exist yet are
+# appended as typed. Spelling that ancestor with `pwd -P` and comparing the
+# string with Git's top level fails: Bash's `pwd -P` keeps the typed letter
+# case while Git prints the on-disk case, so on a case-insensitive volume a
+# wrong-case spelling of the checkout would answer "indeterminate" (or
+# "outside" with a named root). Every string compared here comes from Git, so case,
+# `./`, `//`, a relative form and a symlinked prefix all reach the verdict of
+# the file the path names; the `:(icase,literal)` lookup makes the case of the
+# appended components irrelevant too. Symlinks inside the checkout are
+# gauntlet_assert_no_symlink's concern, which gauntlet_state_path_writable
+# runs first.
+#
+# A NAMED ROOT IS COMPARED BY TOP LEVEL. <checkout-root> must be a top level
+# (empty `--show-prefix`). A path whose top level is the root's, or a checkout
+# nested below it, is looked up in the root's index. A path Git places in no
+# work tree is "outside" unless it lies inside a Git directory or physically
+# under the root, both indeterminate.
+#
+# GIT RUNS IN AN EMPTY ENVIRONMENT. `env -i` passes only PATH, for
+# a `git` that is a wrapper script, and HOME and XDG_CONFIG_HOME, which locate
+# `safe.directory`; none of them changes a pathspec. Removing named variables
+# instead misses one such as GIT_LITERAL_PATHSPECS, under which Git reads the
+# `:(icase,literal)` prefix as filename text and calls every tracked path
+# untracked. Git honours many such variables (the pathspec modes, the
+# GIT_CONFIG_* overrides, GIT_CEILING_DIRECTORIES), so a list of names to
+# remove is one release away from being a name short; an allowlist is not.
+# A case-insensitive match on a case-sensitive filesystem is an intentional
+# fail-closed false positive.
+#
+# No local in this file is named `path`: zsh ties `path` to PATH, so
+# `local path=…` replaced the command search path and the git lookup failed.
+#
+# Index entries ABOVE the path are not consulted. A tracked regular file there
+# is an ancestor that is not a directory (2); below a tracked gitlink no
+# outer-tracked path exists at or below the path, so it answers 0.
+gauntlet_path_is_untracked() {
+	local target="$1" root="${2:-}" dir leaf suffix="" top="" prefix="" rel root_top root_prefix phys root_phys
+	local git_bin env_bin tracked_output
+	local -a scrub=()
+	[[ -n "$target" && "$target" != *$'\n'* ]] || return 2
+	git_bin="$(command -v git || true)"
+	env_bin="$(command -v env || true)"
+	[[ -n "$git_bin" && -x "$git_bin" && -n "$env_bin" && -x "$env_bin" ]] || return 2
+	scrub=("$env_bin" -i)
+	[[ -z "${PATH:-}" ]] || scrub+=("PATH=$PATH")
+	[[ -z "${HOME:-}" ]] || scrub+=("HOME=$HOME")
+	[[ -z "${XDG_CONFIG_HOME:-}" ]] || scrub+=("XDG_CONFIG_HOME=$XDG_CONFIG_HOME")
+	scrub+=("$git_bin")
+
+	[[ "$target" == /* ]] || target="$PWD/$target"
+	while [[ "$target" == *//* ]]; do target="${target//\/\///}"; done
+	while [[ "$target" == */./* ]]; do target="${target//\/.\///}"; done
+	while [[ "$target" == */ || "$target" == */. ]]; do
+		[[ "$target" != "/" ]] || return 2
+		target="${target%.}"
+		target="${target%/}"
+	done
+	case "/$target/" in */../*) return 2 ;; esac
+	leaf="${target##*/}"
+	[[ -n "$leaf" ]] || return 2
+	dir="${target%/*}"
+	[[ -n "$dir" ]] || dir="/"
+	while [[ ! -d "$dir" ]]; do
+		[[ ! -e "$dir" && ! -L "$dir" ]] || return 2
+		suffix="/${dir##*/}$suffix"
+		dir="${dir%/*}"
+		[[ -n "$dir" ]] || dir="/"
+	done
+
+	if top="$("${scrub[@]}" -C "$dir" rev-parse --show-toplevel 2>/dev/null)"; then
+		prefix="$("${scrub[@]}" -C "$dir" rev-parse --show-prefix 2>/dev/null)" || return 2
+	else
+		top=""
+	fi
+	rel="$prefix${suffix#/}"
+	[[ -z "$suffix" ]] || rel="$rel/"
+	rel="$rel$leaf"
+
+	if [[ -n "$root" ]]; then
+		root_top="$("${scrub[@]}" -C "$root" rev-parse --show-toplevel 2>/dev/null)" || return 2
+		root_prefix="$("${scrub[@]}" -C "$root" rev-parse --show-prefix 2>/dev/null)" || return 2
+		[[ -n "$root_top" && -z "$root_prefix" ]] || return 2
+		if [[ -z "$top" ]]; then
+			! "${scrub[@]}" -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 2
+			phys="$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd -P)" || return 2
+			root_phys="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd -P)" || return 2
+			case "${phys%/}/" in "${root_phys%/}"/*) return 2 ;; esac
+			return 3
+		fi
+		if [[ "$top" != "$root_top" ]]; then
+			case "$top" in
+			"$root_top"/*) rel="${top#"$root_top"/}/$rel" ;;
+			*) return 3 ;;
+			esac
+			top="$root_top"
+		fi
+	fi
+	[[ -n "$top" ]] || return 2
+	tracked_output="$("${scrub[@]}" -C "$top" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" || return 2
+	[[ -z "$tracked_output" ]] || return 1
+	return 0
+}
+
+# gauntlet_state_path_writable <path> <label> [file|directory] [<checkout-root>]
+# — the whole safe-to-write predicate for gauntlet state, so no caller
+# assembles its own: gauntlet_assert_no_symlink, then the expected
+# type when the path exists, then gauntlet_path_is_untracked.
+#
+#   0  writable: absent or of the expected type (default `file`, with a
+#      single link), no symlink, and untracked, or outside a named
+#      <checkout-root>
+#   1  refused by gauntlet_assert_no_symlink, whose diagnostic names <label>
+#   2  exists with another type, is a file with more than one hard link, or
+#      the type word is unknown
+#   3  tracked
+#   4  indeterminate
+#
+# Codes 2-4 print nothing; each caller words its own refusal.
+gauntlet_state_path_writable() {
+	local target="$1" label="${2:-state-path-guard}" kind="${3:-file}" root="${4:-}" rc=0 probe links
+	case "$kind" in file | directory) ;; *) return 2 ;; esac
+	gauntlet_assert_no_symlink "$target" "$label" || return 1
+	if [[ -e "$target" || -L "$target" ]]; then
+		if [[ "$kind" == file ]]; then
+			[[ -f "$target" && ! -L "$target" ]] || return 2
+			# A second name for the inode can be a tracked file, and a
+			# redirection truncates the inode in place, changing that file.
+			probe="$target"
+			[[ "$probe" == /* ]] || probe="./$probe"
+			links="$(find "$probe" -prune -links +1 -print 2>/dev/null)" || return 4
+			[[ -z "$links" ]] || return 2
+		else
+			[[ -d "$target" && ! -L "$target" ]] || return 2
+		fi
+	fi
+	if [[ -n "$root" ]]; then
+		gauntlet_path_is_untracked "$target" "$root" || rc=$?
+	else
+		gauntlet_path_is_untracked "$target" || rc=$?
+	fi
+	case "$rc" in
+	0 | 3) return 0 ;;
+	1) return 3 ;;
+	*) return 4 ;;
+	esac
 }

@@ -118,6 +118,25 @@ def test_parse_report_invalid_json_raises():
         parse_report(text, "implementer")
 
 
+# Bodies Python's decoder refuses: a JSONDecodeError, and two refusals that
+# raise outside it. Every one is a SchemaError for every role, so no caller
+# that catches only SchemaError aborts on a hostile report.
+_UNPARSEABLE_BODIES = {
+    "syntax": "{not valid json}",
+    "over-long-integer": '{"x": ' + "9" * 4_500 + "}",
+    "nesting-past-recursion-limit": '{"x": ' + "[" * 20_000 + "]" * 20_000 + "}",
+}
+
+
+@pytest.mark.parametrize("role", sorted(schema._ROLE_SPEC))
+@pytest.mark.parametrize(
+    "body", _UNPARSEABLE_BODIES.values(), ids=list(_UNPARSEABLE_BODIES)
+)
+def test_parse_report_unparseable_body_is_schema_error(role, body):
+    with pytest.raises(SchemaError, match="did not parse"):
+        parse_report(f"```json\n{body}\n```", role)
+
+
 def test_parse_report_test_writer_required_keys():
     text = textwrap.dedent(
         """\

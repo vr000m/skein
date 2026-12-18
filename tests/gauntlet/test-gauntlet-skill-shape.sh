@@ -1445,7 +1445,7 @@ assert_split_files_ledger_owned_for() {
 	done <<<"$names"
 	if (cd "$base" && "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/convergence-ledger.sh" \
 		--prepare-round 1 --ledger "$stem.json") >/dev/null 2>&1 &&
-		[[ -z "$(find "$stem/round-1" -mindepth 1 -print -quit)" ]]; then
+		[[ -z "$(find "$stem/round-1" -mindepth 1 ! -name open-guardrail8.base.jsonl -print -quit)" ]]; then
 		pass "$label: --prepare-round clears every round file the split and status copy write"
 	else
 		fail "$label: --prepare-round refused a round holding the split's files: $(tr '\n' ' ' <<<"$names")"
@@ -1598,9 +1598,9 @@ assert_not_grep "$CODEX_SKILL_MD" '{status:"none",plan:"",reason:"seam-tripwire 
 	"Codex mirror: sink does not forge a resolver result for sidecar-only mode"
 assert_grep_fixed "$CODEX_SKILL_MD" 'design_delta_write_path_is_untracked() {' \
 	"Codex mirror: sink defines one trackedness helper inside the executable fence"
-assert_grep_fixed "$CODEX_SKILL_MD" 'ls-files -- ":(icase,literal)$rel"' \
-	"Codex mirror: every sink trackedness query is case-insensitive and literal"
-assert_grep_fixed "$CODEX_SKILL_MD" '[[ -f "$path" && ! -L "$path" ]]' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_state_path_writable "$target" design-delta-sink file "$REPO_ROOT" || rc=$?' \
+	"Codex mirror: the sink write helper delegates to state-path-guard.sh's one writable predicate"
+assert_grep_fixed "$CODEX_SKILL_MD" '[[ -f "$1" && ! -L "$1" ]] && design_delta_write_path_is_untracked "$1"' \
 	"Codex mirror: the sink write predicate refuses non-regular targets"
 assert_grep_fixed "$CODEX_SKILL_MD" '-u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR' \
 	"Codex mirror: trackedness checks scrub caller Git repository and index overrides"
@@ -2126,6 +2126,8 @@ assert_not_grep "$SKILL_MD" 'design_delta_quick_round' \
 	"Claude mirror: no quick-mode sink round (Claude has no quick mode)"
 assert_grep_fixed "$SKILL_MD" 'design_delta_write_path_is_untracked() {' \
 	"Claude mirror: sink defines one trackedness helper inside the executable fence"
+assert_grep_fixed "$SKILL_MD" 'gauntlet_state_path_writable "$target" design-delta-sink file "$REPO_ROOT" || rc=$?' \
+	"Claude mirror: the sink write helper delegates to state-path-guard.sh's one writable predicate"
 assert_grep_fixed "$SKILL_MD" '! : > "$delta_items_file" || ! : > "$run_deltas_file" || ! : > "$resolution_file"; then' \
 	"Claude mirror: sink resets every proven-untracked ledger-adjacent working file as one precondition"
 assert_grep_fixed "$SKILL_MD" '(.path | type == "string") and (.reason | type == "string")' \

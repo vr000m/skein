@@ -61,7 +61,7 @@ ci_tools_env_lines() {
 	printf '%s' "$out"
 }
 
-_ci_tools_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+_ci_tools_root="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 _ci_tools_lines="$(ci_tools_env_lines "$_ci_tools_root/ci-tools.env")" || {
 	unset _ci_tools_root _ci_tools_lines
 	# shellcheck disable=SC2317  # exit is reached only when run, not sourced

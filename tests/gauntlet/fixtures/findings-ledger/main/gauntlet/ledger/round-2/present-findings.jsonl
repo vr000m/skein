@@ -1,0 +1,8 @@
+{"key":"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3","file":"src/reappear.sh","line":5,"category":"logic","summary":"Claimed then still present"}
+{"key":"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4","file":"src/twice.sh","line":7,"category":"logic","summary":"Claimed in two rounds"}
+{"key":"e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5","file":"src/open.sh","line":3,"category":"style","summary":"Pipe | and <angle> and *star* in summary"}
+{"key":"f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6","file":"src/defer.sh","line":40,"category":"arch","summary":"Large refactor deferred to quarantine"}
+{"key":"0707070707070707070707070707070707070707","file":"src/guard8.sh","line":9,"category":"arch","summary":"Guardrail 8 open finding"}
+{"key":"1818181818181818181818181818181818181818","file":"src/claimed.sh","line":14,"category":"logic","summary":"Claimed in round two and still pending"}
+{"key":"abcdef01000000000000000000000000000000aa","file":"src/prefix1.sh","line":1,"category":"logic","summary":"First of two prefix-colliding keys"}
+{"key":"abcdef02000000000000000000000000000000bb","file":"src/prefix2.sh","line":2,"category":"logic","summary":"Second of two prefix-colliding keys"}

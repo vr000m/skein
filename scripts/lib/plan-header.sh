@@ -17,7 +17,7 @@
 #
 # Values are trimmed of surrounding blanks and any trailing CR.
 
-_PLAN_HEADER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_PLAN_HEADER_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _PLAN_HEADER_MARKER_PY="$_PLAN_HEADER_DIR/../marker.py"
 
 # _plan_header_block <file>: unfenced header lines as "<line-no><TAB><line>".

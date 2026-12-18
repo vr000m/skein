@@ -118,7 +118,7 @@ run_sink() {
 		set +e
 		if [[ "${SINK_HOSTILE_GIT:-false}" == true ]]; then
 			GIT_INDEX_FILE=/nonexistent GIT_DIR=/nonexistent GIT_WORK_TREE="$WORKDIR" \
-				GIT_CEILING_DIRECTORIES="$repo" run_design_delta_sink
+				GIT_CEILING_DIRECTORIES="$repo" GIT_LITERAL_PATHSPECS=1 run_design_delta_sink
 		else
 			run_design_delta_sink
 		fi
@@ -731,12 +731,26 @@ for auto_state in nonterminal terminal; do
 		probe_auto_scope_generation "$auto_state"
 done
 
-hardlink_mutant="$WORKDIR/hardlink-mutant.sh"
-sed 's/\[\[ "$links" == 1 \]\]/true/' "$SINK_FN" >"$hardlink_mutant"
-if probe_private_temp_hardlink "$hardlink_mutant" .design-delta-items.; then
-	fail "mutation removing the single-link invariant survived the Claude items-temp hardlink cell"
+# The sink's single-link predicate delegates to the shared writable predicate,
+# so the guard's link check is the only one, and removing it must let the
+# items-temp hardlink through.
+if grep -Eq "stat -[cf] '%[hl]'" "$SINK_FN"; then
+	fail "the Claude sink counts links itself instead of using the shared writable predicate"
 else
-	pass "Claude items-temp hardlink cell catches removal of the single-link invariant"
+	pass "the Claude sink has no link count of its own"
+fi
+nolink_lib="$WORKDIR/nolink-lib"
+mkdir -p "$nolink_lib"
+cp -R "$LIB"/. "$nolink_lib"/
+sed 's/\[\[ -z "$links" \]\] || return 2/true/' "$LIB/state-path-guard.sh" >"$nolink_lib/state-path-guard.sh"
+nolink_mutant="$WORKDIR/nolink-mutant.sh"
+sed "s#\"\${CLAUDE_PLUGIN_ROOT}\"/skills/review-gauntlet/lib/state-path-guard.sh#$nolink_lib/state-path-guard.sh#" "$SINK_FN" >"$nolink_mutant"
+if cmp -s "$LIB/state-path-guard.sh" "$nolink_lib/state-path-guard.sh" || cmp -s "$SINK_FN" "$nolink_mutant"; then
+	fail "the single-link mutation produced a byte-identical mutant"
+elif probe_private_temp_hardlink "$nolink_mutant" .design-delta-items.; then
+	fail "mutation removing the shared single-link check survived the Claude items-temp hardlink cell"
+else
+	pass "Claude items-temp hardlink cell catches removal of the shared single-link check"
 fi
 
 echo
