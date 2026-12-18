@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -969,7 +970,7 @@ def _state_text_within_read_cap(state: dict) -> str:
 
 _MAX_FINDING_LABEL_CHARS = 40
 _TABLE_CELL_BLANKED = re.compile(
-    "[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+    "[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
 )
 
 
@@ -984,8 +985,8 @@ def render_reviewer_findings_table(state: dict) -> str:
     ``_MAX_FINDING_LABEL_CHARS`` characters: longer text is cut and ends in
     an ellipsis. The cut is made before escaping, so it never splits an
     entity. Each C0 or C1 control character (ESC, BEL and the like) and each
-    bidi mark, embedding, override or isolate (U+200E, U+200F, U+202A to
-    U+202E, U+2066 to U+2069) becomes a space, as in the gauntlet and Pi
+    bidi mark, embedding, override or isolate (U+061C, U+200E, U+200F,
+    U+202A to U+202E, U+2066 to U+2069) becomes a space, as in the gauntlet and Pi
     tables, so no cell carries a terminal escape sequence or reorders how a
     reader sees the row."""
 
@@ -1091,6 +1092,20 @@ def _ci_parity_consumed_pattern(repo_root: Path, plan_id: str) -> list[Path]:
     return sorted(conduct_dir.glob(f"ci-parity-result-{plan_id}.consumed-*.json"))
 
 
+def _unix_time(value: object) -> float | None:
+    """``value`` as a finite float, or None for a value the request writer
+    never stores: it writes ``time.time()``, and a bool, a non-number, or an
+    integer too large for a float (``float()`` raises ``OverflowError``) can
+    never equal it."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        converted = float(value)
+    except OverflowError:
+        return None
+    return converted if math.isfinite(converted) else None
+
+
 def _ci_parity_request_validation_error(request: dict, report: dict) -> str | None:
     plan_id = request.get("plan_id")
     try:
@@ -1099,15 +1114,17 @@ def _ci_parity_request_validation_error(request: dict, report: dict) -> str | No
         return str(exc)
     if report.get("plan_id") != plan_id:
         return "plan_id mismatch"
-    request_written_at = request.get("request_written_at_unix")
-    report_written_at = report.get("request_written_at_unix")
-    if request_written_at is None or report_written_at is None:
+    if (
+        request.get("request_written_at_unix") is None
+        or report.get("request_written_at_unix") is None
+    ):
         return "request_written_at_unix missing"
-    try:
-        if float(report_written_at) != float(request_written_at):
-            return "request_written_at_unix mismatch"
-    except (TypeError, ValueError):
+    request_written_at = _unix_time(request.get("request_written_at_unix"))
+    report_written_at = _unix_time(report.get("request_written_at_unix"))
+    if request_written_at is None or report_written_at is None:
         return "request_written_at_unix invalid"
+    if report_written_at != request_written_at:
+        return "request_written_at_unix mismatch"
     requested_cmd = request.get("ci_cmd")
     if requested_cmd is not None and report.get("command_run") != requested_cmd:
         return "command_run mismatch"
@@ -1136,8 +1153,14 @@ def _parse_ci_parity_report(text: str) -> dict:
     malformed here rather than failing every later save: one
     ``_strict_json`` refuses (NaN, an infinite number such as ``1e309`` or
     a lone surrogate, in any key), or one whose indented encoding under
-    ``ci_parity_result`` exceeds ``_MAX_CI_PARITY_REPORT_BYTES``."""
+    ``ci_parity_result`` exceeds ``_MAX_CI_PARITY_REPORT_BYTES``. So is one
+    whose ``request_written_at_unix`` ``_unix_time`` refuses, because every
+    later resume compares it with the request as a float."""
     report = parse_report(text, "ci-parity")
+    if _unix_time(report["request_written_at_unix"]) is None:
+        raise SchemaError(
+            "ci-parity report request_written_at_unix is not a finite number"
+        )
     try:
         stored = _strict_json({"ci_parity_result": report}, indent=2)
     except ValueError as exc:

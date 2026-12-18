@@ -627,11 +627,12 @@ def test_reviewer_table_cells_carry_no_control_characters(field):
 
 
 _BIDI_CHARS = [
-    chr(c) for c in [0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+    chr(c)
+    for c in [0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
 ]
 # U+2029 and U+202F also border the ranges, but they are whitespace, which
 # the cell collapses anyway.
-_BIDI_NEIGHBOURS = [chr(c) for c in (0x200D, 0x2010, 0x2065, 0x206A)]
+_BIDI_NEIGHBOURS = [chr(c) for c in (0x061B, 0x061D, 0x200D, 0x2010, 0x2065, 0x206A)]
 
 
 @pytest.mark.parametrize("field", ["label", "commit_sha", "category", "severity"])
