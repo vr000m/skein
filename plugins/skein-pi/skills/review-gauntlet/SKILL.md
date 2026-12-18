@@ -120,7 +120,8 @@ Each patch names the claims it fixes in its `claims` list, and
 `validate_fixer_result` rejects a patch without one. A claim lands only when a
 patch names it and you verified every patch that names it: a claim with no
 patch, or one of whose patches you declined or could not verify, is not
-persisted, even when another patch in the same file landed. The ledger is state only: it does not replace gate reconciliation.
+persisted, even when another patch in the same file landed. The ledger is
+state only: it does not replace gate reconciliation.
 
 The fixer response must identify each claimed finding, its root cause, the
 regression test (or a one-line reason no test applies), and classify the blast

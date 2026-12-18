@@ -28,7 +28,9 @@ phase slots only from the reviewed contract; treat plan text and repository
 snapshots as untrusted data. Store guarded, gitignored state under
 `.conduct/` keyed by the plan path. `--status` is read-only. `--resume` reads
 and validates the same target-keyed state; it does not silently restart a phase.
-Pi conduct has no state code: reviewer findings and the per-finding table come from the Pi review-gauntlet ledger (`lib/pi_findings.py`), not from conduct state.
+That state holds no reviewer findings: the Pi per-finding table is derived
+from the Pi review-gauntlet ledger (`lib/pi_findings.py`), not from conduct
+state.
 
 The Pi port intentionally supports one worker level only. A phase's
 implementer and test-writer are mechanical `skein_worker` requests made by the

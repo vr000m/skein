@@ -77,8 +77,10 @@ class PiLedger:
         if not target or "\x00" in target:
             raise ValueError("invalid ledger target")
         # pi_findings replaces <stem>.findings.json beside ledger <stem>.json,
-        # so a ledger holding such a name would be overwritten.
-        if Path(path).name.endswith(".findings.json"):
+        # so a ledger holding such a name would be overwritten. A
+        # case-insensitive volume opens one file for every name equal under
+        # case folding, so the check folds too, as the gauntlet's does.
+        if Path(path).name.casefold().endswith(".findings.json"):
             raise ValueError("Pi gauntlet ledger path cannot end in .findings.json")
         self.path = path
         self.target = target

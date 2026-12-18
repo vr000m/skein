@@ -417,12 +417,27 @@ def test_write_findings_beside_ledger(tmp_path):
     assert (written.stat().st_mode & 0o777) == 0o600
 
 
+# A case-insensitive volume opens one file for every name equal under case
+# folding; U+FB01 folds to "fi" and U+017F to "s".
+FINDINGS_SPELLINGS = [
+    ".findings.json",
+    ".FINDINGS.json",
+    ".Findings.json",
+    ".findings.JSON",
+    ".fInDiNgS.JsOn",
+    ".\ufb01ndings.json",
+    ".finding\u017f.json",
+    ".\ufb01NDING\u017f.JSON",
+]
+
+
+@pytest.mark.parametrize("suffix", FINDINGS_SPELLINGS)
 @pytest.mark.parametrize("op", ["read", "init", "append", "write_findings"])
-def test_no_ledger_holds_a_findings_file_name(tmp_path, op):
+def test_no_ledger_holds_a_findings_file_name(tmp_path, op, suffix):
     """<stem>.findings.json is the derived file of ledger <stem>.json, so no
-    Pi ledger operation accepts it, and publishing <stem>.json's findings can
-    never replace a ledger."""
-    other = tmp_path / "gauntlet.findings.json"
+    Pi ledger operation accepts any spelling that folds to it, and publishing
+    <stem>.json's findings can never replace a ledger."""
+    other = tmp_path / ("gauntlet" + suffix)
     other.write_text('{"schema_version":1,"target":"t","rounds":[]}\n')
     before = other.read_bytes()
     with pytest.raises(ValueError, match="findings.json"):
@@ -439,8 +454,62 @@ def test_no_ledger_holds_a_findings_file_name(tmp_path, op):
     assert other.read_bytes() == before
     path = tmp_path / "gauntlet.json"
     pi_ledger.PiLedger(path, "t").append(outcome(gate([row()])))
-    assert pi_findings.write_findings(path) == other
-    assert "findings" in json.loads(other.read_text())
+    derived = tmp_path / "gauntlet.findings.json"
+    assert pi_findings.write_findings(path) == derived
+    assert "findings" in json.loads(derived.read_text())
+
+
+def _cased(word, mask):
+    return "".join(c.upper() if mask >> i & 1 else c for i, c in enumerate(word))
+
+
+def test_findings_name_refusal_covers_every_folded_spelling():
+    """Every letter case of the suffix, each also with U+FB01 and U+017F, is
+    refused; the same names with the dot, a letter or the end changed are
+    not."""
+    refused, accepted = [], []
+    for mask in range(4096):
+        c = _cased("findingsjson", mask)
+        s = "." + c[:8] + "." + c[8:]
+        yes = [
+            s,
+            ".\ufb01" + s[3:],
+            s[:8] + "\u017f" + s[9:],
+            ".\ufb01" + s[3:8] + "\u017f" + s[9:],
+        ]
+        no = ["-" + s[1:], s + "x", s[:8] + s[9:], s[:13] + "x", s[:3] + "x" + s[4:]]
+        for name in yes:
+            try:
+                pi_ledger.PiLedger(Path("ledger-x" + name), "t")
+            except ValueError:
+                continue
+            refused.append(name)
+        for name in no:
+            try:
+                pi_ledger.PiLedger(Path("ledger-x" + name), "t")
+            except ValueError:
+                accepted.append(name)
+    assert refused == []
+    assert accepted == []
+
+
+def test_gauntlet_findings_name_rule_folds_the_same_code_points():
+    """The gauntlet's jq rule cannot call casefold, so it lists the non-ASCII
+    code points whose folding lands in the suffix; that list must be exactly
+    the set casefold gives."""
+    folding = {
+        cp
+        for cp in range(0x80, 0x110000)
+        if not 0xD800 <= cp <= 0xDFFF
+        and (f := chr(cp).casefold())
+        and f in "findings.json"
+    }
+    common = (
+        REPO / "plugins/skein/skills/review-gauntlet/lib/gauntlet-common.sh"
+    ).read_text()
+    rule = re.search(r"GC_JQ_FINDINGS_NAME='([^']*)'", common).group(1)
+    listed = {int(h, 16) for h in re.findall(r"\\u([0-9a-f]{4})", rule)}
+    assert folding == listed == {0x17F, 0xFB01}
 
 
 def test_write_findings_cli(tmp_path):
@@ -699,9 +768,12 @@ CELL_FIXTURES = [
 ]
 
 BIDI_CHARS = [
-    chr(c) for c in [0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+    chr(c)
+    for c in [0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
 ]
-BIDI_NEIGHBOURS = [chr(c) for c in (0x200D, 0x2010, 0x2029, 0x202F, 0x2065, 0x206A)]
+BIDI_NEIGHBOURS = [
+    chr(c) for c in (0x061B, 0x061D, 0x200D, 0x2010, 0x2029, 0x202F, 0x2065, 0x206A)
+]
 
 
 def test_cell_matches_shell_cell():
