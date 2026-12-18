@@ -1779,6 +1779,141 @@ def test_ci_parity_injected_report_conduct_cannot_store_is_schema_error(
     assert result.status == ("complete" if storable else "schema_error")
 
 
+# The request stores ``time.time()``; each value is the report's
+# ``request_written_at_unix`` as raw JSON text ("{w}" is the request's own
+# value), with the outcome a resume reaches: a value no finite float holds is
+# malformed, any other number binds by numeric equality.
+_WRITTEN_AT_SPACE = {
+    "huge-integer": ("1" + "0" * 309, "malformed"),
+    "negative-huge-integer": ("-1" + "0" * 309, "malformed"),
+    "overflow-float": ("1e309", "malformed"),
+    "nan": ("NaN", "malformed"),
+    "bool": ("true", "malformed"),
+    "nan-string": ('"NaN"', "malformed"),
+    "null": ("null", "malformed"),
+    "negative": ("-1.5", "stale"),
+    "largest-integer-a-float-holds": (str(int(1.7976931348623157e308)), "stale"),
+    "other-float": ("1.5", "stale"),
+    "exact": ("{w}", "complete"),
+}
+
+
+def _report_with_written_at(plan_id: str, raw: str) -> str:
+    text = _ci_parity_report(plan_id, 0, "passed")
+    return text.replace(
+        '"request_written_at_unix": 0,', f'"request_written_at_unix": {raw},'
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "outcome"), _WRITTEN_AT_SPACE.values(), ids=list(_WRITTEN_AT_SPACE)
+)
+def test_ci_parity_result_file_written_at_space(repo, raw, outcome):
+    """No report timestamp makes a resume raise: one no finite float holds
+    is malformed and kept, any other number is consumed only when it equals
+    the request's, and a stale one stays stale on the next resume."""
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    written_at = time.time()
+    plan_id = _seed_awaiting_state(repo, plan, written_at)
+    result_path = _ci_parity_result_path(
+        ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: ""),
+        plan_id,
+    )
+    _write_ci_parity_result(
+        result_path,
+        _report_with_written_at(plan_id, raw.replace("{w}", repr(written_at))),
+    )
+    opts = ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=StubSpawner(repo),
+        test_runner=StubTestRunner(),
+        ci_cmd="echo ci",
+        resume=True,
+    )
+    r = conduct(opts)
+    _strict_state(repo, plan)
+    if outcome == "malformed":
+        assert r.status == "schema_error"
+        assert "malformed" in r.summary
+        assert result_path.exists()
+    elif outcome == "stale":
+        assert r.status == "awaiting_ci_parity"
+        assert conduct(opts).status == "awaiting_ci_parity"
+        assert result_path.exists()
+    else:
+        assert r.status == "complete"
+        assert not result_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("raw", "outcome"), _WRITTEN_AT_SPACE.values(), ids=list(_WRITTEN_AT_SPACE)
+)
+def test_ci_parity_injected_report_written_at_space(repo, lock_counter, raw, outcome):
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+
+    def spawn(req: CIParitySpawnRequest) -> str:
+        text = _report_with_written_at(
+            req.plan_id, raw.replace("{w}", repr(req.request_written_at_unix))
+        )
+        return text.replace(
+            '"command_run": "echo ci"', f'"command_run": "{req.ci_cmd}"'
+        )
+
+    result = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=spawner,
+            test_runner=StubTestRunner(queue=[_passing()]),
+            autonomous=True,
+            ci_cmd="echo ci",
+            ci_parity_spawn=spawn,
+        )
+    )
+    _strict_state(repo, plan)
+    assert result.status == ("complete" if outcome == "complete" else "schema_error")
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [10**309, -(10**309), True, "1.5"],
+    ids=["huge-integer", "negative-huge-integer", "bool", "string"],
+)
+def test_ci_parity_stored_request_written_at_space(repo, stored):
+    """A stored request timestamp the writer never produces matches no
+    report, so a resume treats the result as stale instead of raising."""
+    plan = _scratch_plan(repo, _plan_with_phases(1))
+    written_at = time.time()
+    plan_id = _seed_awaiting_state(repo, plan, written_at)
+    sp = _state_path(ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: ""))
+    state = json.loads(sp.read_text())
+    state["ci_parity_request"]["request_written_at_unix"] = stored
+    state["ci_parity_request_written_at"] = stored
+    sp.write_text(json.dumps(state))
+    result_path = _ci_parity_result_path(
+        ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: ""),
+        plan_id,
+    )
+    _write_ci_parity_result(
+        result_path, _ci_parity_report(plan_id, written_at, "passed")
+    )
+    r = conduct(
+        ConductOptions(
+            plan_path=plan,
+            repo_root=repo,
+            spawn=StubSpawner(repo),
+            test_runner=StubTestRunner(),
+            ci_cmd="echo ci",
+            resume=True,
+        )
+    )
+    assert r.status == "awaiting_ci_parity"
+    assert result_path.exists()
+
+
 def test_ci_parity_result_file_symlink_is_schema_error(repo):
     plan = _scratch_plan(repo, _plan_with_phases(1))
     written_at = time.time()

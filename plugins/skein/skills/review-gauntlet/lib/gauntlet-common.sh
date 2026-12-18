@@ -32,6 +32,9 @@
 #                                        for every numeric ledger field.
 #   gc_is_ledger_uint <string>        — the same rule for a non-negative
 #                                        integer argument.
+#   GC_JQ_FINDINGS_NAME               — jq `def findings_name`, true for a
+#                                        name that folds to `*.findings.json`.
+#   gc_is_findings_name <name>        — 0 unless that def says false.
 #
 # Dependencies: bash + jq + shasum|sha1sum. jq is required — the gauntlet's
 # finding schema is JSON throughout, matching the reconciler and appliers this
@@ -108,6 +111,19 @@ GC_JQ_LEDGER_INT='def ledger_int: type == "number" and (tostring | test("^-?(0|[
 
 gc_is_ledger_uint() {
 	[[ "$1" =~ ^(0|[1-9][0-9]{0,14})$ ]]
+}
+
+# `<stem>.findings.json` is the derived file of ledger `<stem>.json`, and a
+# case-insensitive volume such as APFS opens one file for every name equal to
+# it under case folding: ASCII case, plus U+FB01 for "fi" and U+017F for "s",
+# the only other code points whose folding lands in the suffix. Matching that
+# folding keeps the findings file and the ledger names apart on such a volume.
+GC_JQ_FINDINGS_NAME='def findings_name: ascii_downcase | gsub("\ufb01"; "fi") | gsub("\u017f"; "s") | endswith(".findings.json");'
+
+# Anything but jq's `false` counts as a findings name, so a jq failure refuses.
+gc_is_findings_name() {
+	gc_have_jq
+	[[ "$(jq -nr --arg n "$1" "$GC_JQ_FINDINGS_NAME"' $n | findings_name' 2>/dev/null)" != false ]]
 }
 
 gc_normalize_finding() {

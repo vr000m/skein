@@ -1445,40 +1445,74 @@ tracked_outputs() {
 }
 
 # ledger_namespace_space LIB PREFIX — <stem>.findings.json is the output of
-# ledger <stem>.json, so no mode of either script accepts it as a ledger, and
-# neither publishing nor --init --force of <stem>.json can replace or remove a
-# ledger. Cells: {findings-ledger write, findings-ledger --table,
+# ledger <stem>.json, and a case-insensitive volume opens one file for every
+# spelling equal to it under case folding, so no mode of either script accepts
+# any such spelling as a ledger, and neither publishing nor --init --force of
+# <stem>.json can replace or remove a ledger. Cells: each suffix spelling in
+# FINDINGS_SPELLINGS x {findings-ledger write, findings-ledger --table,
 # convergence-ledger --init, --append, --last-decision, --run-dir,
-# --bind-review-scope, --prepare-round} on a *.findings.json ledger, then the
-# publish and the forced init of the sibling ledger.
+# --bind-review-scope, --prepare-round}, then the publish and the forced init
+# of the sibling ledger. The fold rule itself is checked over every letter
+# case of the suffix in findings_name_space.
+FI=$'\xef\xac\x81'
+LONG_S=$'\xc5\xbf'
+FINDINGS_SPELLINGS=(".findings.json" ".FINDINGS.json" ".Findings.json" ".findings.JSON" ".fInDiNgS.JsOn"
+	".${FI}ndings.json" ".finding${LONG_S}.json" ".${FI}NDING${LONG_S}.JSON")
 ledger_namespace_space() {
-	local lib="$1" p="$2" T A B before rc args bad=0
-	T="$(new_empty_checkout)"
-	A="$T/.gauntlet/ledger-demo.json"
-	B="$T/.gauntlet/ledger-demo.findings.json"
-	(cd "$T" && "$lib/convergence-ledger.sh" --init --ledger "$A" --target "branch:a") >/dev/null
-	jq -n '{schema_version: 2, target: "branch:b", cap: 10, k: 2, loop_counter: 0, rounds: []}' >"$B"
-	before="$(shasum -a 256 "$B")"
-	run_findings "$lib" --ledger "$B"
-	[[ "$RC" -eq 2 && -z "$OUT" ]] || { bad=$((bad + 1)) && echo "  findings-ledger write accepted $B (rc=$RC)"; }
-	run_findings "$lib" --table --ledger "$B"
-	[[ "$RC" -eq 2 && -z "$OUT" ]] || { bad=$((bad + 1)) && echo "  findings-ledger --table accepted $B (rc=$RC)"; }
-	for args in "--init --force --target branch:b" "--target branch:b --count 0 --structural 0 --local 0 --pass-type full --quarantine 0 --unresolved 0" \
-		"--last-decision" "--run-dir" "--bind-review-scope --target branch:b --review-base a --review-head b --review-branch c" "--prepare-round 1"; do
-		rc=0
-		# shellcheck disable=SC2086  # $args is a fixed word list
-		(cd "$T" && "$lib/convergence-ledger.sh" $args --ledger "$B") >"$SINK" 2>&1 || rc=$?
-		if [[ "$rc" -ne 2 ]] || ! grep -qF 'cannot end in .findings.json' "$SINK"; then
-			bad=$((bad + 1)) && echo "  convergence-ledger ${args%% *} did not refuse $B by name (rc=$rc): $(cat "$SINK")"
-		fi
+	local lib="$1" p="$2" T A B C suffix before rc args bad=0 spelled=0
+	for suffix in "${FINDINGS_SPELLINGS[@]}"; do
+		spelled=$((spelled + 1))
+		T="$(new_empty_checkout)"
+		A="$T/.gauntlet/ledger-demo.json"
+		B="$T/.gauntlet/ledger-demo$suffix"
+		C="${A%.json}.findings.json"
+		(cd "$T" && "$lib/convergence-ledger.sh" --init --ledger "$A" --target "branch:a") >/dev/null
+		jq -n '{schema_version: 2, target: "branch:b", cap: 10, k: 2, loop_counter: 0, rounds: []}' >"$B"
+		before="$(shasum -a 256 <"$B")"
+		run_findings "$lib" --ledger "$B"
+		[[ "$RC" -eq 2 && -z "$OUT" ]] || { bad=$((bad + 1)) && echo "  findings-ledger write accepted $B (rc=$RC)"; }
+		run_findings "$lib" --table --ledger "$B"
+		[[ "$RC" -eq 2 && -z "$OUT" ]] || { bad=$((bad + 1)) && echo "  findings-ledger --table accepted $B (rc=$RC)"; }
+		for args in "--init --force --target branch:b" "--target branch:b --count 0 --structural 0 --local 0 --pass-type full --quarantine 0 --unresolved 0" \
+			"--last-decision" "--run-dir" "--bind-review-scope --target branch:b --review-base a --review-head b --review-branch c" "--prepare-round 1"; do
+			rc=0
+			# shellcheck disable=SC2086  # $args is a fixed word list
+			(cd "$T" && "$lib/convergence-ledger.sh" $args --ledger "$B") >"$SINK" 2>&1 || rc=$?
+			if [[ "$rc" -ne 2 ]] || ! grep -qF 'cannot end in .findings.json' "$SINK"; then
+				bad=$((bad + 1)) && echo "  convergence-ledger ${args%% *} did not refuse $B by name (rc=$rc): $(cat "$SINK")"
+			fi
+		done
+		[[ ! -e "${B:0:${#B}-5}" ]] || { bad=$((bad + 1)) && echo "  a refused mode created a run directory for $B"; }
+		[[ "$(shasum -a 256 <"$B")" == "$before" ]] || { bad=$((bad + 1)) && echo "  a refused mode changed $B"; }
+		run_findings "$lib" --ledger "$A"
+		[[ "$RC:$(jq -c 'has("findings")' "$C")" == "0:true" ]] || { bad=$((bad + 1)) && echo "  the publish for $A did not write $C (rc=$RC)"; }
+		(cd "$T" && "$lib/convergence-ledger.sh" --init --force --ledger "$A" --target "branch:a") >/dev/null
+		[[ ! -e "$C" ]] || { bad=$((bad + 1)) && echo "  --init --force left $C"; }
 	done
-	[[ ! -e "$T/.gauntlet/ledger-demo.findings" ]] || { bad=$((bad + 1)) && echo "  a refused mode created a run directory"; }
-	assert_eq "$bad" "0" "${p}every mode of both scripts refuses a *.findings.json ledger path"
-	assert_eq "$(shasum -a 256 "$B")" "$before" "${p}refused modes leave a *.findings.json file unchanged"
-	run_findings "$lib" --ledger "$A"
-	assert_eq "$RC:$(jq -c 'has("findings")' "$B")" "0:true" "${p}the publish for <stem>.json owns <stem>.findings.json"
-	(cd "$T" && "$lib/convergence-ledger.sh" --init --force --ledger "$A" --target "branch:a") >/dev/null
-	if [[ ! -e "$B" ]]; then pass "${p}--init --force removes its own <stem>.findings.json"; else fail "${p}--init --force left its own <stem>.findings.json"; fi
+	assert_eq "$bad" "0" "${p}every mode of both scripts refuses each of $spelled *.findings.json spellings, which never changes, and <stem>.json owns <stem>.findings.json"
+	findings_name_space "$lib" "$p"
+}
+
+# findings_name_space LIB PREFIX — GC_JQ_FINDINGS_NAME holds for all 4096
+# letter cases of `.findings.json`, each also with U+FB01 for its "fi" and
+# U+017F for its "s", and rejects each case with the dot, a letter or the end
+# changed; gc_is_findings_name follows it.
+findings_name_space() {
+	local lib="$1" p="$2" result=""
+	result="$(
+		# shellcheck source=plugins/skein/skills/review-gauntlet/lib/gauntlet-common.sh disable=SC1091
+		. "$lib/gauntlet-common.sh"
+		jq -nr "$GC_JQ_FINDINGS_NAME"'
+			def cased($mask): [split("") | to_entries[] | if ($mask / pow(2; .key) | floor) % 2 == 1 then .value | ascii_upcase else .value end] | join("");
+			[range(0; 4096) as $m | ("findingsjson" | cased($m)) as $c
+				| ("." + $c[0:8] + "." + $c[8:12]) as $s
+				| {yes: [$s, ("." + "\ufb01" + $s[3:]), ($s[0:8] + "\u017f" + $s[9:]), ("." + "\ufb01" + $s[3:8] + "\u017f" + $s[9:])],
+				   no: [("-" + $s[1:]), ($s + "x"), ($s[0:8] + $s[9:]), ($s[0:13] + "x"), ($s[0:3] + "x" + $s[4:])]}]
+			| [.[] | (.yes[] | ("ledger-x" + .) | select(findings_name | not)), (.no[] | ("ledger-x" + .) | select(findings_name))] as $bad
+			| "\(length) \($bad | length) \($bad[0:3] | tojson)"'
+		gc_is_findings_name "ledger-x.FINDINGS.json" && ! gc_is_findings_name "ledger-x.json" && echo wired
+	)" || true
+	assert_eq "$result" $'4096 0 []\nwired' "${p}GC_JQ_FINDINGS_NAME folds every letter case and U+FB01/U+017F spelling of .findings.json and nothing beside it"
 }
 
 # table_bidi_space LIB PREFIX — every bidi mark, embedding, override and
@@ -1490,16 +1524,17 @@ table_bidi_space() {
 	L="$T/.gauntlet/ledger.json"
 	F="${L%.json}.findings.json"
 	run_findings "$lib" --ledger "$L"
-	# Decimal code points: U+200E, U+200F, U+202A-U+202E, U+2066-U+2069, then
-	# the neighbours U+200D, U+2010, U+2029, U+202F, U+2065, U+206A.
-	for point in 8206 8207 8234 8235 8236 8237 8238 8294 8295 8296 8297 8205 8208 8233 8239 8293 8298; do
+	# Decimal code points: U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069,
+	# then the neighbours U+061B, U+061D, U+200D, U+2010, U+2029, U+202F,
+	# U+2065, U+206A.
+	for point in 1564 8206 8207 8234 8235 8236 8237 8238 8294 8295 8296 8297 1563 1565 8205 8208 8233 8239 8293 8298; do
 		char="$(jq -nr --argjson n "$point" '[$n] | implode')"
 		for field in id status file summary; do
 			cells=$((cells + 1))
 			jq --arg f "$field" --arg c "$char" '.findings[0][$f] = "a\($c)b"' "$F" >"$F.tmp" && mv "$F.tmp" "$F"
 			run_findings "$lib" --table --ledger "$L"
 			case "$point" in
-			8205 | 8208 | 8233 | 8239 | 8293 | 8298)
+			1563 | 1565 | 8205 | 8208 | 8233 | 8239 | 8293 | 8298)
 				[[ "$RC" -eq 0 && "$OUT" == *"| a${char}b |"* ]] || { bad=$((bad + 1)) && echo "  code point $point in $field did not pass through"; }
 				;;
 			*)
