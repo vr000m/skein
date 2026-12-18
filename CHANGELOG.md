@@ -4,6 +4,8 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-18
+
 ### Added
 - `review-gauntlet` (Claude and Codex): a per-finding ledger. `lib/findings-ledger.sh` derives `.gauntlet/<stem>.findings.json` read-only from the convergence ledger and the per-round files (id, status `fixed`/`claimed`/`deferred`/`open`/`regressed`, file, summary, rounds found, claimed and fixed, and `found_at_oid`/`fix_oid`), and the terminal summary prints it as a table in place of the prose per-round list. The conductor writes `oids.json`, `quarantine.jsonl` and `present-findings.jsonl` per round, and the fixer output gains a `quarantined` list.
 - `conduct` (Claude and Codex): the mid-phase reviewer's findings are stored per phase as `completed_phases[].reviewer_findings` and printed in an end-of-run table attributed to each phase's `commit_sha`.
@@ -473,7 +475,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.16.1...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/vr000m/skein/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/vr000m/skein/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/vr000m/skein/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/vr000m/skein/compare/v0.14.0...v0.15.0
