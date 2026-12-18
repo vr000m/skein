@@ -4,6 +4,9 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Changed
+- `review-plan` (Claude): the four judgment lenses and the Contradiction Pass dispatch at `model: opus`, effort high, instead of `fable` with an opus retry. The usage-limit retry and the `**Fallback**:` line in the report are gone. The Codex mirror is unchanged.
+
 ## [0.17.0] - 2026-12-18
 
 ### Added
