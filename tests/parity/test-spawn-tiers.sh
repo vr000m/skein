@@ -319,6 +319,10 @@ assert_count "$SKILLS_DIR/review-plan/SKILL.md" '^#### .* Lens \(model: opus,' 4
 	"review-plan judgment-lens headers carry model: opus"
 assert_absent "$SKILLS_DIR/review-plan/SKILL.md" '[Ff]able' \
 	"review-plan carries no Fable tier"
+assert_absent "$SKILLS_DIR/review-plan/SKILL.md" '\*\*Fallback\*\*:' \
+	"review-plan report has no **Fallback**: line"
+assert_absent "$SKILLS_DIR/review-plan/SKILL.md" '[Uu]sage[- ]limit' \
+	"review-plan has no usage-limit retry text"
 
 # --- (2) Per-skill expected effort:high counts (both quoting styles) ---
 # Trailing ([^/]|$) excludes prose like "effort: high/low" (a generic doc
