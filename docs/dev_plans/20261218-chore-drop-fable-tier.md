@@ -24,8 +24,8 @@ The commit `d93dd6e7` landed the edits before this plan existed. This plan and `
 
 ### Decisions
 
-1. **Pin the tier in the skill, not at the invoker.** Judgment lenses stay pinned at `opus`/`high`, implementation at `sonnet`, lookups at `haiku`. The invoking model does not choose a model per run: a run-time choice cannot be tested by `tests/parity/test-spawn-tiers.sh`, gives the same plan different review depth between runs, and tends to under-spec exactly the judgment calls where a weak model misses findings. Global CLAUDE.md already says skill-engineered tiers win.
-2. **No retry path.** A usage-limit error on a lens is an errored lens, handled by the existing errored-or-timed-out lens rule. There is no model switch mid-run.
+1. **Pin the tier in the skill, not at the invoker.** Judgment lenses stay pinned at `opus`/`high`, implementation at `sonnet`, lookups at `haiku`. The invoking model does not choose a model per run: a run-time choice cannot be tested by `tests/parity/test-spawn-tiers.sh`, gives the same plan different review depth between runs, and is judged likely to under-spec the calls where a weak model misses findings (a judgment, not a measured result). Global CLAUDE.md already says skill-engineered tiers win.
+2. **No retry path.** A usage-limit error on a lens dispatch writes no record, so the lens collects as `missing`, is respawned once at the same model after its own deadline, and is recorded `timed_out` if it fails again (`SKILL.md` collect rules). There is no model switch mid-run and no special `errored` rule. The Contradiction Pass keeps its pass-A fallback.
 3. **Claude only.** The Codex mirror is unchanged. It names no model, so it already lets the harness choose between the Codex models.
 4. **Deferred.** A user-supplied `--model` / `--effort` override on the skills, and invoker-chosen effort within a tier, are not part of this change.
 
@@ -38,7 +38,7 @@ The commit `d93dd6e7` landed the edits before this plan existed. This plan and `
 
 - No remaining `fable` or `**Fallback**:` reference in `plugins/skein/skills/review-plan/SKILL.md` or `docs/contributor-reference.md`, and no dangling "per the Step 2 Fable fallback bullet" cross-reference.
 - `tests/parity/test-spawn-tiers.sh` counts (11 `opus/high:` why-comments, 4 judgment-lens headers at `model: opus`) match the skills.
-- The errored-lens handling still covers a usage-limit error now that nothing special-cases it.
+- A usage-limit error on a lens follows the generic `missing` → one respawn → `timed_out` path now that nothing special-cases it (Decision 2); the census pins that the old retry and `**Fallback**:` text stay gone.
 
 ## Implementation Checklist
 
@@ -63,7 +63,7 @@ The commit `d93dd6e7` landed the edits before this plan existed. This plan and `
 **Goal:** The decision record validates and the plan has its index row.
 
 - [x] Decision record and index row written.
-- [ ] `just ci` green before any push.
+- [x] `just ci` green (2026-12-18, on the tree that holds the review fixes).
 
 ## Technical Specifications
 
@@ -87,24 +87,27 @@ The commit `d93dd6e7` landed the edits before this plan existed. This plan and `
 
 ### Test Approach
 
-`tests/parity/test-spawn-tiers.sh` pins the tiers: 5 `opus/high:` why-comments in `review-plan` (11 across all skills), 4 judgment-lens headers at `model: opus`, the Contradiction Pass header, and the absence of any `fable` text in the skill.
+`tests/parity/test-spawn-tiers.sh` pins the tiers: 5 `opus/high:` why-comments in `review-plan` (11 across all skills), 4 judgment-lens headers at `model: opus`, the Contradiction Pass header, and the absence of any `fable`, `**Fallback**:` or usage-limit text in the skill.
 
 ### Edge Cases Tested
 
-- A header left at the old `fable` tier, or a stray `fable` word, fails the census.
+- A header left at the old `fable` tier, a stray `fable` word, a restored `**Fallback**:` line or usage-limit retry text fails the census.
 
 ## Acceptance Criteria
 
-- `rg -i fable plugins docs/contributor-reference.md` finds nothing.
+- `rg -i fable plugins docs/contributor-reference.md` finds nothing (CHANGELOG and the decision record carry the history).
 - `bash tests/parity/test-spawn-tiers.sh` passes (213 of 213 at `d93dd6e7`).
 - `just ci` passes before any push.
 
-<!-- reviewed: YYYY-MM-DD @ <hash> -->
+<!-- reviewed: 2026-12-19 @ c8ced065029648596b0c244943240ae07fc4fe25 -->
 
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
 
 ## Progress
 
+- [x] Phase 1: Replace the fable tier with opus (done in `d93dd6e7`)
+- [x] Phase 2: Record and index
+- 2026-12-18: review-plan run 20261218T214146Z: 13 findings, five root issues, all fixed; `just ci` green.
 - 2026-12-18: Phase 1 committed as `d93dd6e7`; spawn-tier census 213/213.
 
 ## Findings
