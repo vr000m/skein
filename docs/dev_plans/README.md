@@ -9,6 +9,7 @@ parser can pick up the slug.
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
+| 2026-12-18 | chore | drop-fable-tier | review-plan | [#84](https://github.com/vr000m/skein/pull/84) | chore/drop-fable-tier | [plan](20261218-chore-drop-fable-tier.md) |
 | 2026-12-06 | feature | release-preflight | meta | [#79](https://github.com/vr000m/skein/pull/79) | feature/release-preflight | [plan](20261206-feature-release-preflight.md) |
 | 2026-12-12 | feature | ledger-state-schema | review-skills | [#83](https://github.com/vr000m/skein/pull/83) | feature/ledger-state-schema | [plan](20261212-feature-ledger-state-schema.md) |
 

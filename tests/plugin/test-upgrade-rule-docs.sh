@@ -59,8 +59,8 @@ lacks "AGENTS.md" \
 	"take the plan with the marker line and everything after it stripped" \
 	"old byte-faithful-only recipe gone"
 
-has "plugins/skein/.claude-plugin/plugin.json" '"version": "0.17.0"' "Claude manifest version"
-has "plugins/skein-codex/.codex-plugin/plugin.json" '"version": "0.17.0"' "Codex manifest version"
+has "plugins/skein/.claude-plugin/plugin.json" '"version": "0.17.1"' "Claude manifest version"
+has "plugins/skein-codex/.codex-plugin/plugin.json" '"version": "0.17.1"' "Codex manifest version"
 has "CHANGELOG.md" "## [0.15.0]" "changelog 0.15.0 heading"
 
 echo ""
