@@ -319,6 +319,8 @@ assert_count "$SKILLS_DIR/review-plan/SKILL.md" '^#### .* Lens \(model: opus,' 4
 	"review-plan judgment-lens headers carry model: opus"
 assert_absent "$SKILLS_DIR/review-plan/SKILL.md" '[Ff]able' \
 	"review-plan carries no Fable tier"
+assert_count_total "$SKILLS_DIR/*/SKILL.md" 'fable/high:|model: fable' 0 \
+	"no skill reintroduces a fable tier across plugins/skein/skills/*/SKILL.md"
 assert_absent "$SKILLS_DIR/review-plan/SKILL.md" '\*\*Fallback\*\*:' \
 	"review-plan report has no **Fallback**: line"
 assert_absent "$SKILLS_DIR/review-plan/SKILL.md" '[Uu]sage[- ]limit' \
@@ -370,7 +372,7 @@ assert_present "$FANOUT_SH" '\-\-effort' "fan-out.sh --effort flag handling pres
 # The Claude mirror documents the test-writer topology's intended tier in
 # agent-prompt.md; the Codex mirror documents its own intended tier in
 # SKILL.md instead (asserted in section (9)). This does not change the
-# pinned opus/high total above (6) — sonnet/medium is a mechanical tier,
+# pinned opus/high total above (11) — sonnet/medium is a mechanical tier,
 # not a judgment tier.
 FANOUT_AGENT_PROMPT="$SKILLS_DIR/fan-out/agent-prompt.md"
 assert_present "$FANOUT_AGENT_PROMPT" 'model: sonnet, effort: medium' \
