@@ -9,7 +9,6 @@ parser can pick up the slug.
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
-| 2026-12-18 | chore | drop-fable-tier | review-plan | [#84](https://github.com/vr000m/skein/pull/84) | chore/drop-fable-tier | [plan](20261218-chore-drop-fable-tier.md) |
 | 2026-12-06 | feature | release-preflight | meta | [#79](https://github.com/vr000m/skein/pull/79) | feature/release-preflight | [plan](20261206-feature-release-preflight.md) |
 | 2026-12-12 | feature | ledger-state-schema | review-skills | [#83](https://github.com/vr000m/skein/pull/83) | feature/ledger-state-schema | [plan](20261212-feature-ledger-state-schema.md) |
 
@@ -22,6 +21,7 @@ parser can pick up the slug.
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
+| 2026-12-18 | chore | drop-fable-tier | review-plan | [#84](https://github.com/vr000m/skein/pull/84) | chore/drop-fable-tier | [plan](20261218-chore-drop-fable-tier.md) |
 | 2026-12-04 | feature | devplan-status-and-format-version | planning-skills | [#76](https://github.com/vr000m/skein/pull/76) | feature/devplan-status-and-format-version | [plan](20261204-feature-devplan-status-and-format-version.md) |
 | 2026-12-01 | feature | ci-restructure | meta | [#72](https://github.com/vr000m/skein/pull/72) | feature/ci-restructure | [plan](20261201-feature-ci-restructure.md) |
 | 2026-11-30 | feature | fanout-hardening | planning-skills | [#70](https://github.com/vr000m/skein/pull/70) | feature/fanout-hardening | [plan](20261130-feature-fanout-hardening.md) |

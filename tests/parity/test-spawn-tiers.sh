@@ -679,8 +679,9 @@ assert_present_flat "$RP_CODEX_CONTRADICTION_EXCERPT" '\{\{RAW_FINDINGS_JSONL\}\
 assert_present "$RP_CODEX_SKILL" '\*\*Contradictions\*\*' \
 	"codex review-plan Step 5 template carries **Contradictions**: N (L9)"
 
-# (h) does not apply — the Codex mirror has no opus-fallback concept, so there
-# is no pass-A-fallback-behaviour literal (L7) to twin here.
+# (h) L7 twin: the pass-A-fallback behaviour literal.
+assert_present "$RP_CODEX_SKILL" "falls back to pass A's envelope" \
+	"codex review-plan Contradiction Pass documents the pass-A fallback (L7)"
 
 # (i) Codex twin of the anchored header assertion. Drops the `model: opus`
 # clause (no such concept on Codex) and keys on the Codex header text instead.

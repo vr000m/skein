@@ -1,13 +1,13 @@
 # Task: review-plan — dispatch judgment lenses at opus, drop the fable tier
 
-**Status**: In Review
+**Status**: Shipped (PR #84)
 **Component**: review-plan
 **Plan format**: 2
 **Assigned to**: Claude (Claude mirror only; the Codex mirror needs no change)
 **Priority**: Low
 **Branch**: chore/drop-fable-tier
 **Created**: 2026-12-18
-**Completed**: YYYY-MM-DD (fill when done)
+**Completed**: 2026-12-19
 **Review Gates**: none
 
 ## Objective
