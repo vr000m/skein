@@ -303,29 +303,28 @@ echo
 
 # --- (1) Pinned total of opus/high why-comments across all skills ---
 # deep-review 4 (logic/security/spec/architecture) + spec-compliance 1 +
-# conduct 1 (reviewer) = 6. review-plan's four judgment lenses moved to
-# fable/high (opus fallback) — see (1b) — so they no longer count here.
-assert_count_total "$SKILLS_DIR/*/SKILL.md" 'opus/high:' 6 \
+# conduct 1 (reviewer) + review-plan 5 (four judgment lenses + the Step 3
+# sub-step 2.5 Contradiction Pass) = 11.
+assert_count "$SKILLS_DIR/review-plan/SKILL.md" 'opus/high:' 5 \
+	"review-plan opus/high why-comment count"
+assert_count_total "$SKILLS_DIR/*/SKILL.md" 'opus/high:' 11 \
 	"pinned total opus/high why-comments across plugins/skein/skills/*/SKILL.md"
 
-# --- (1b) Pinned total of fable/high why-comments (review-plan judgment
-# lenses + the Step 3 sub-step 2.5 Contradiction Pass, which also dispatches
-# at model: fable, effort: high with opus fallback — see Architecture
-# Decisions, "Decision (grilled): Step 3.5 is a non-roster 'Contradiction
-# Pass'" in the contradiction-step dev plan) ---
-assert_count "$SKILLS_DIR/review-plan/SKILL.md" 'fable/high:' 5 \
-	"review-plan fable/high why-comment count"
-assert_count_total "$SKILLS_DIR/*/SKILL.md" 'fable/high:' 5 \
-	"pinned total fable/high why-comments across plugins/skein/skills/*/SKILL.md"
-
-# --- (1c) review-plan judgment-lens headers actually carry model: fable ---
-# The why-comment count above (1b) only pins the `<!-- fable/high: ... -->`
-# rationale marker, not the `#### <Lens> Lens (model: fable, ...)` header
+# --- (1b) review-plan judgment-lens headers actually carry model: opus ---
+# The why-comment count above only pins the `<!-- opus/high: ... -->`
+# rationale marker, not the `#### <Lens> Lens (model: opus, ...)` header
 # itself — mirroring the explicit MODEL_HAIKU_RE check at (4), which does
-# the same for the haiku lens. Without this, a header left at `model: opus`
-# while its why-comment said `fable/high:` would slip past (1b) undetected.
-assert_count "$SKILLS_DIR/review-plan/SKILL.md" '^#### .* Lens \(model: fable,' 4 \
-	"review-plan judgment-lens headers carry model: fable"
+# the same for the haiku lens.
+assert_count "$SKILLS_DIR/review-plan/SKILL.md" '^#### .* Lens \(model: opus,' 4 \
+	"review-plan judgment-lens headers carry model: opus"
+assert_absent "$SKILLS_DIR/review-plan/SKILL.md" '[Ff]able' \
+	"review-plan carries no Fable tier"
+assert_count_total "$SKILLS_DIR/*/SKILL.md" 'fable/high:|model: fable' 0 \
+	"no skill reintroduces a fable tier across plugins/skein/skills/*/SKILL.md"
+assert_absent "$SKILLS_DIR/review-plan/SKILL.md" '\*\*Fallback\*\*:' \
+	"review-plan report has no **Fallback**: line"
+assert_absent "$SKILLS_DIR/review-plan/SKILL.md" '[Uu]sage[- ]limit' \
+	"review-plan has no usage-limit retry text"
 
 # --- (2) Per-skill expected effort:high counts (both quoting styles) ---
 # Trailing ([^/]|$) excludes prose like "effort: high/low" (a generic doc
@@ -373,7 +372,7 @@ assert_present "$FANOUT_SH" '\-\-effort' "fan-out.sh --effort flag handling pres
 # The Claude mirror documents the test-writer topology's intended tier in
 # agent-prompt.md; the Codex mirror documents its own intended tier in
 # SKILL.md instead (asserted in section (9)). This does not change the
-# pinned opus/high total above (6) — sonnet/medium is a mechanical tier,
+# pinned opus/high total above (11) — sonnet/medium is a mechanical tier,
 # not a judgment tier.
 FANOUT_AGENT_PROMPT="$SKILLS_DIR/fan-out/agent-prompt.md"
 assert_present "$FANOUT_AGENT_PROMPT" 'model: sonnet, effort: medium' \
@@ -570,7 +569,7 @@ assert_present "$RP_SKILL" "falls back to pass A's envelope" \
 	"review-plan Contradiction Pass documents the pass-A fallback (L7)"
 
 # (i) L1: the full anchored Contradiction Pass header.
-assert_present "$RP_SKILL" '^#### Contradiction Pass \(model: fable, effort: high; opus fallback on usage-limit\)$' \
+assert_present "$RP_SKILL" '^#### Contradiction Pass \(model: opus, effort: high\)$' \
 	"review-plan anchored Contradiction Pass header (L1)"
 
 # (j) Ordering: the Contradiction hard-gate rule must precede the Borderline
@@ -683,7 +682,7 @@ assert_present "$RP_CODEX_SKILL" '\*\*Contradictions\*\*' \
 # (h) does not apply — the Codex mirror has no opus-fallback concept, so there
 # is no pass-A-fallback-behaviour literal (L7) to twin here.
 
-# (i) Codex twin of the anchored header assertion. Drops the `model: fable`
+# (i) Codex twin of the anchored header assertion. Drops the `model: opus`
 # clause (no such concept on Codex) and keys on the Codex header text instead.
 assert_present "$RP_CODEX_SKILL" '^#### Contradiction Pass \(post-reconciliation, reasoning: high\)$' \
 	"codex review-plan anchored Contradiction Pass header"

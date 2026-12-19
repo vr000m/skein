@@ -4,6 +4,11 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-19
+
+### Changed
+- `review-plan` (Claude): the four judgment lenses and the Contradiction Pass dispatch at `model: opus`, effort high, instead of `fable` with an opus retry. The usage-limit retry and the `**Fallback**:` line in the report are gone. The Codex mirror is unchanged.
+
 ## [0.17.0] - 2026-12-18
 
 ### Added
@@ -475,7 +480,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.17.1...HEAD
+[0.17.1]: https://github.com/vr000m/skein/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/vr000m/skein/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/vr000m/skein/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/vr000m/skein/compare/v0.15.0...v0.16.0
