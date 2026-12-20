@@ -33,7 +33,7 @@ ci_group_exists() {
 # recipe; the release preflight test runs in the lightest regular group, pytest.
 ci_group_recipes() {
 	case "${1:-}" in
-	core) printf '%s\n' lint check-sync check-decisions check-trunk-snippet-parity release-baseline-check check-ci-coverage ;;
+	core) printf '%s\n' lint check-sync check-decisions check-plan-vocabulary check-trunk-snippet-parity release-baseline-check check-ci-coverage ;;
 	parity-release) printf '%s\n' parity-tests-release ;;
 	parity) printf '%s\n' parity-tests-scripts parity-tests-pytest lens-tests reconciliation-tests ci-tests ;;
 	gauntlet-a) printf '%s\n' gauntlet-tests-a pi-tests ;;
