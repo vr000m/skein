@@ -1,13 +1,13 @@
 # Task: skein:release — preflight mode and Step 4 manifest gate
 
-**Status**: In Progress
+**Status**: Shipped
 **Component**: meta
 **Plan format**: 2
 **Assigned to**: Claude (Codex mirror, lib scripts and Codex-pinning tests via `codex:rescue`)
 **Priority**: Medium
 **Branch**: feature/release-preflight
 **Created**: 2026-12-06
-**Completed**: YYYY-MM-DD (fill when done)
+**Completed**: 2026-12-09
 **Review Gates**: none
 
 ## Objective
