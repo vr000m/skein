@@ -1069,6 +1069,12 @@ fi
 exec "$REAL_MKTEMP" "$@"
 EOF
 	chmod +x "$TMP/signal-path/"{rm,mktemp} "$EXE/git-signal" || exit 2
+	# The rm shim above execs REAL_RM with its own directory first on PATH. If
+	# $MINBIN/rm links to a PATH-searching wrapper (Claude Code's rm guard), that
+	# wrapper finds the shim again and the two recurse until the guard gives up,
+	# so the scratch dir is never removed. Use the system binary when it exists.
+	signal_real_rm=/bin/rm
+	[[ -x "$signal_real_rm" ]] || signal_real_rm="$MINBIN/rm"
 	# Popen keeps SIGINT from inheriting the ignored disposition of a shell background job.
 	while read -r signal_name signal_stage; do
 		signal_tmp="$TMP/$signal_name-$signal_stage"
@@ -1077,7 +1083,7 @@ EOF
 		signal_before="$(snapshot "$R_OK")"
 		if python3 - "$signal_name" "$signal_stage" "$signal_tmp" "$LIB/release-preflight.sh" "$R_OK" \
 			"$("$GIT_REAL" -C "$R_OK" rev-parse HEAD)" "$TMP/signal-path" "$EXE/git-signal" \
-			"$GIT_FIXTURE" "$TMP/home" "$JQ_REAL" "$MINBIN/rm" "$MINBIN/mktemp" "$(command -v sleep)" <<'EOF'
+			"$GIT_FIXTURE" "$TMP/home" "$JQ_REAL" "$signal_real_rm" "$MINBIN/mktemp" "$(command -v sleep)" <<'EOF'
 import os
 from pathlib import Path
 import signal
@@ -1462,6 +1468,10 @@ if in_group so; then
 	so_bytes "$OUTD/plain.md" '### Added\n\n- Thing.\n' && pass "so-plain: exact bytes" || bad "so-plain: section bytes differ"
 	mkdir "$OUTD/-"
 	(
+		# exit "$fail" below must report only this subshell's cases, not earlier ones;
+		# the reset is meant to stay local to the subshell.
+		# shellcheck disable=SC2030
+		fail=0
 		cd "$OUTD" || exit 2
 		INJECT=(OLDPWD="$R_OK")
 		extra --section-out -/notes.md
@@ -1762,4 +1772,5 @@ if [[ -z "$PF_GROUP" && -z "${PF_NO_MUTATION:-}" ]]; then
 	mutate calls-gh base '$0 == "check_manifests" { print "gh release list >/dev/null 2>&1" } { print }' 'FAIL: ok-all-pass: gh was called'
 fi
 
+# shellcheck disable=SC2031 # only the so-dash subshell resets fail, on purpose
 exit "$fail"
