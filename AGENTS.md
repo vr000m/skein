@@ -37,11 +37,12 @@ just site-preview [port]         # Local preview of site/ via `wrangler dev` (de
 just site-deploy                 # Test and deploy the site from a clean main by default
 just comment-count               # Count added comment lines against main
 just check-decisions             # Validate docs/decisions records (headers, status, reciprocal supersession links, `Applies to` globs; scripts/check-decisions.sh, the canonical copy of the validator update-docs bundles). Passes when the folder is absent. Part of `just ci`
+just check-plan-vocabulary       # Plan Status/Completed vocabulary lint over docs/dev_plans plus its fixture suite (tests/plugin/test-plan-vocabulary-lint.sh). Part of `just ci-fast` and `just ci`
 just check-ci-coverage           # Compare the CI group map with the full just ci recipe
 just ci-group NAME               # Run the recipes for one named CI group
 just pytest-py313-tests          # CI-only Python 3.13 gauntlet and pytest checks
 just ci-tests                    # CI selection, coverage, pins, workflow and push guard tests
-just ci-fast                     # The `core` group only (lint, sync and decision checks, coverage proof): the fast tier, `just ci-group core`
+just ci-fast                     # The `core` group only (lint, sync, decision and plan-vocabulary checks, coverage proof): the fast tier, `just ci-group core`
 just ci-normal                   # Run the locally applicable CI groups selected for the diff
 just ci-select [ARGS]            # Print the groups a change set selects (`scripts/ci-select.sh`), e.g. `just ci-select --base origin/main`
 just push [REMOTE] [REFSPEC]     # Run ci-fast and perform a guarded push

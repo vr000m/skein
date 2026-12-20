@@ -1,6 +1,7 @@
 lint
 check-sync
 check-decisions
+check-plan-vocabulary
 check-trunk-snippet-parity
 release-baseline-check
 check-ci-coverage

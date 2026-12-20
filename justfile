@@ -212,8 +212,6 @@ plugin-tests:
     bash tests/plugin/test-upgrade-rule-docs.sh
     bash tests/plugin/test-release-manifests.sh
     bash tests/plugin/test-plan-view-locator-pin.sh
-    bash tests/plugin/test-plan-vocabulary-lint.sh
-    bash scripts/lint-plan-vocabulary.sh
     bash scripts/lint-plan-index.sh
     bash scripts/lint-plan-checklist.sh
     bash tests/plugin/test-lint-plan-index.sh
@@ -249,6 +247,16 @@ comment-count:
 # Passes when the folder is absent. See docs/decisions/README.md.
 check-decisions:
     scripts/check-decisions.sh
+
+# Plan Status/Completed vocabulary lint and its fixture suite, including the
+# real docs/dev_plans corpus. Lives in core so `just ci-fast` catches a bad
+# plan header before a push instead of in the slower gauntlet-b leg.
+# scripts/lib/plan-header.sh calls bare `python3` to import marker.py, which
+# needs 3.11+; `uv run` puts the UV_PYTHON interpreter first on PATH so a
+# system python3 (macOS ships 3.9) cannot break `just push`.
+check-plan-vocabulary:
+    uv run --no-project bash tests/plugin/test-plan-vocabulary-lint.sh
+    uv run --no-project bash scripts/lint-plan-vocabulary.sh
 
 # Every linter: Python (ruff) and shell (shellcheck + shfmt + temp-path guard).
 lint: lint-python lint-scripts
@@ -351,7 +359,7 @@ ci-group $NAME:
         just "$recipe"
     done
 
-# The `core` group only (lint, sync and decision checks, coverage proof).
+# The `core` group only (lint, sync, decision and plan-vocabulary checks, coverage proof).
 ci-fast: (ci-group "core")
 
 # Print the groups a change set selects (scripts/ci-select.sh), e.g.
@@ -430,7 +438,7 @@ pytest-py313-tests:
 # path-selected groups as matrix legs (every group on a dispatch or scheduled
 # run). The list is hand-written; check-ci-coverage proves it equal to the CI
 # group map in both directions.
-ci: lint check-sync check-decisions check-trunk-snippet-parity release-baseline-check check-ci-coverage parity-tests gauntlet-tests lens-tests reconciliation-tests plugin-tests pytest-tests pi-tests site-tests ci-tests
+ci: lint check-sync check-decisions check-plan-vocabulary check-trunk-snippet-parity release-baseline-check check-ci-coverage parity-tests gauntlet-tests lens-tests reconciliation-tests plugin-tests pytest-tests pi-tests site-tests ci-tests
 
 # Golden comparisons, negative cases and exit-code contract for the release
 # skill's extracted lib/ scripts (Phase 2 of the release-skill restructure).

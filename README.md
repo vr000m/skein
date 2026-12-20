@@ -113,6 +113,7 @@ just check-sync                  # canonical scripts/ ↔ bundled skill scripts 
 just check-prompt-parity         # Claude vs Codex SKILL.md content parity for bundle skills
 just check-trunk-snippet-parity  # trunk-resolution snippet parity
 just check-decisions             # validate docs/decisions records (headers, status, supersession links, Applies to globs); part of just ci
+just check-plan-vocabulary       # lint dev-plan Status/Completed vocabulary (docs/dev_plans); part of just ci-fast and just ci
 just parity-tests                # bundle + allowlist + orchestration-contract + no-fallback + marker + managed-skill/cleanup-boundary + fan-out no-push and record-parity (fan-out.sh shared functions and test_cadence.py byte parity), conduct repo_probes.py byte parity, conduct skip-prose and no-ungated-push drift-guard regression coverage
 just reconciliation-tests        # reconciliation parity + fixture + renderer + determinism
 just pi-tests                    # Pi mirror suites (tests/pi)
