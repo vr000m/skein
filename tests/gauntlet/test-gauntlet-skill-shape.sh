@@ -2574,6 +2574,31 @@ else
 	fail "R11-F21:$r11f21_bad"
 fi
 
+# ---------------------------------------------------------------------------
+# Root-cause capture (plan 20261220, Phase 1): a root cause is reported by the
+# fixer, keyed by the conductor, persisted after verification and handed back.
+for rc_md in "$SKILL_MD" "$CODEX_SKILL_MD"; do
+	rc_label="$(basename "$(dirname "$(dirname "$(dirname "$rc_md")")")")"
+	while IFS='|' read -r rc_name rc_needle; do
+		assert_grep_fixed "$rc_md" "$rc_needle" "root-cause ($rc_label): $rc_name"
+	done <<'PINS'
+fixer report carries root_cause|`root_cause: {label, mechanism, text}`
+label vocabulary|`validation-gap`, `contract-mismatch`, `state-machine`, `encoding`, `ordering`, `path-safety`, `parity-drift`, `error-handling`, `spec-prose`, `test-gap`, `other`
+malformed rule|A `root_cause` is malformed if
+malformed byte limit|exceeds 120 bytes before normalization
+conductor derives the key|The conductor ignores any fixer-supplied `root_cause_key`.
+Guardrail 6 points at the field|state a one-line root cause in `root_cause.text`
+earlier causes come from --prior|lib/root-cause-stop.sh --prior --ledger "$ledger_path"
+earlier causes never hand-built|never assemble the list by hand
+earlier causes wrapped as untrusted|inside `<untrusted-content>` tags in the fixer brief
+reuse rule|verbatim only when both fit
+writer runs after Guardrail 4|after Guardrail 4 verification and after generating `claimed-keys.txt`
+writer is named|lib/write-root-causes.sh
+shared reader is named|lib/root-causes-common.sh
+unreported count in the status line|Include `Unreported root causes: <N>` in the round's status line
+PINS
+done
+
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"
 

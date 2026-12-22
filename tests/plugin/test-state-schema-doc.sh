@@ -118,6 +118,18 @@ else
 	fail "tracked full pass without --present-keys stores present_supplied false"
 fi
 
+# --- per-round root causes: one row from write-root-causes.sh ----------------
+RC_CHECKOUT="$WORK/root-causes"
+RC_ROUND="$RC_CHECKOUT/.gauntlet/ledger/round-1"
+mkdir -p "$RC_ROUND"
+git -C "$RC_CHECKOUT" init -q
+printf '%s\n' '{"claimed":[{"file":"a.sh","line":1,"category":"Logic","summary":"s","root_cause":{"label":"other","mechanism":"m","text":"t"}}]}' >"$RC_ROUND/fixer-report.json"
+jq -c '.claimed[]' "$RC_ROUND/fixer-report.json" |
+	"$LIB/../scripts/finding-key.sh" - >"$RC_ROUND/claimed-keys.txt"
+"$LIB/write-root-causes.sh" --run-dir "$RC_CHECKOUT/.gauntlet/ledger" --round 1 >/dev/null
+jq -r 'keys_unsorted[]' "$RC_ROUND/root-causes.jsonl" >"$WORK/rc-row.txt"
+assert_list "gauntlet-root-cause-row-fields" "$PAGE" gauntlet-root-cause-row-fields "$WORK/rc-row.txt" ordered
+
 # --- findings-ledger.sh --schema and a fixture findings.json ----------------
 SCHEMA="$WORK/schema.json"
 bash "$LIB/findings-ledger.sh" --schema >"$SCHEMA"

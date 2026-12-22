@@ -2952,6 +2952,41 @@ for ut_script in "$LEDGER_SCRIPT" "$CODEX_LEDGER_SCRIPT"; do
 	done
 done
 
+# Root-cause round files are runtime-owned, so a round dir holding them is
+# cleared by --init and reused by --prepare-round instead of being refused.
+run_root_cause_files_probe() {
+	local script="$1" mode="$2" repo ledger stem
+	repo="$(mktemp -d)"
+	TMP_DIRS+=("$repo")
+	git init -q "$repo"
+	repo="$(cd "$repo" && pwd -P)"
+	ledger="$repo/.gauntlet/ledger-root-causes.json"
+	stem="${ledger%.json}"
+	if [[ "$mode" == prepare ]]; then
+		(cd "$repo" && "$script" --init --ledger "$ledger" --target fresh) >"$TMP_SINK" 2>&1 || return 1
+	fi
+	mkdir -p "$stem/round-1"
+	printf '{}\n' >"$stem/round-1/root-causes.jsonl"
+	printf 'stale temp\n' >"$stem/round-1/.root-causes.tmp"
+	if [[ "$mode" == prepare ]]; then
+		(cd "$repo" && "$script" --prepare-round 1 --ledger "$ledger") >"$TMP_SINK" 2>&1 || return 1
+		[[ -d "$stem/round-1" && ! -e "$stem/round-1/root-causes.jsonl" && ! -e "$stem/round-1/.root-causes.tmp" ]]
+	else
+		(cd "$repo" && "$script" --init --ledger "$ledger" --target fresh) >"$TMP_SINK" 2>&1 || return 1
+		[[ -f "$ledger" && ! -e "$stem" ]]
+	fi
+}
+
+for rc_mirror in "Claude:$LEDGER_SCRIPT" "Codex:$CODEX_LEDGER_SCRIPT"; do
+	for rc_mode in init prepare; do
+		if run_root_cause_files_probe "${rc_mirror#*:}" "$rc_mode"; then
+			pass "${rc_mirror%%:*} --$rc_mode accepts a round dir holding root-causes.jsonl and .root-causes.tmp"
+		else
+			fail "${rc_mirror%%:*} --$rc_mode refused or kept root-cause round files: $(cat "$TMP_SINK")"
+		fi
+	done
+done
+
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"
 

@@ -1,0 +1,413 @@
+#!/usr/bin/env bash
+# test-write-root-causes.sh — lib/write-root-causes.sh, the shared reader
+# lib/root-causes-common.sh and `root-cause-stop.sh --prior`.
+#
+# Invariant: a verified substantive claim's root cause is persisted once per
+# round with a conductor-derived key, and later rounds are handed it verbatim.
+#
+# Plan: docs/dev_plans/20261220-feature-root-cause-stop-rule.md, Phase 1.
+#
+# Exit codes: 0 all assertions pass, 1 any assertion fails.
+
+# shellcheck disable=SC2016  # literal shell metacharacters used as data
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+CLAUDE_DIR="$ROOT_DIR/plugins/skein/skills/review-gauntlet"
+CODEX_DIR="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet"
+KEY_SH="$ROOT_DIR/scripts/root-cause-key.sh"
+FINDING_KEY="$ROOT_DIR/scripts/finding-key.sh"
+
+pass_count=0
+fail_count=0
+pass() {
+	echo "PASS: $1"
+	pass_count=$((pass_count + 1))
+}
+fail() {
+	echo "FAIL: $1"
+	fail_count=$((fail_count + 1))
+}
+assert_eq() {
+	if [[ "$1" == "$2" ]]; then pass "$3"; else fail "$3 (got '$1', want '$2')"; fi
+}
+
+WORK="$(mktemp -d)"
+trap 'rm -rf -- "${WORK:?}"' EXIT
+WORK="$(cd "$WORK" && pwd -P)"
+
+use_mirror() {
+	WRITER="$1/lib/write-root-causes.sh"
+	STOP="$1/lib/root-cause-stop.sh"
+	READER="$1/lib/root-causes-common.sh"
+}
+
+# new_run — a fresh checkout with an empty round 1; sets REPO, RUN and ROUND.
+new_run() {
+	REPO="$(mktemp -d "$WORK/repo.XXXXXX")"
+	git -C "$REPO" init -q
+	RUN="$REPO/.gauntlet/ledger"
+	ROUND="$RUN/round-1"
+	mkdir -p "$ROUND"
+}
+
+# claim FILE LINE SUMMARY [ROOT_CAUSE_JSON]
+claim() {
+	jq -cn --arg file "$1" --argjson line "$2" --arg summary "$3" --argjson rc "${4:-null}" \
+		'{file: $file, line: $line, category: "Logic", summary: $summary}
+		 + (if $rc == null then {} else {root_cause: $rc} end)'
+}
+
+cause() {
+	jq -cn --arg label "$1" --arg mechanism "$2" --arg text "${3:-why}" \
+		'{label: $label, mechanism: $mechanism, text: $text}'
+}
+
+fkey() {
+	printf '%s\n' "$1" | "$FINDING_KEY" -
+}
+
+report() {
+	printf '%s\n' "$@" | jq -cs '{claimed: ., quarantined: [], design_deltas: []}' >"$ROUND/fixer-report.json"
+}
+
+claimed() {
+	local c
+	: >"$ROUND/claimed-keys.txt"
+	for c in "$@"; do fkey "$c" >>"$ROUND/claimed-keys.txt"; done
+}
+
+envelope() {
+	printf '%s\n' "$@" | jq -cs '{findings: .}' >"$ROUND/annotated-envelope.json"
+}
+
+keyed_row() {
+	jq -cn --arg key "$(fkey "$1")" '{key: $key, file: "f", summary: "s", round: 1}'
+}
+
+# write [ARGS...] — sets OUT, ERR and RC.
+write() {
+	RC=0
+	OUT="$("$WRITER" --run-dir "$RUN" --round 1 "$@" 2>"$WORK/err")" || RC=$?
+	ERR="$(cat "$WORK/err")"
+}
+
+rows() {
+	jq -r "$1" "$ROUND/root-causes.jsonl"
+}
+
+good="$(cause validation-gap "round input validation")"
+good_key="$(printf '%s\n' "$good" | "$KEY_SH")"
+
+for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
+	use_mirror "$mirror"
+	m="${mirror#"$ROOT_DIR/plugins/"}"
+	m="${m%%/*}"
+
+	# --- which claims get a row ----------------------------------------------
+	new_run
+	ok="$(claim src/ok.sh 1 "ok" "$(jq -c '. + {root_cause_key: "0000"}' <<<"$good")")"
+	not_claimed="$(claim src/nc.sh 2 "not claimed" "$good")"
+	quarantined="$(claim src/q.sh 3 "quarantined" "$good")"
+	open8="$(claim src/g8.sh 4 "open guardrail8" "$good")"
+	applied="$(claim src/ap.sh 5 "applied" "$good")"
+	missing="$(claim src/missing.sh 6 "no root cause")"
+	malformed="$(claim src/bad.sh 7 "bad label" "$(cause Encoding m)")"
+	other="$(claim src/two.sh 8 "second ok" "$(cause ordering "teardown order")")"
+	q_missing="$(claim src/qm.sh 9 "quarantined without cause")"
+	report "$ok" "$not_claimed" "$quarantined" "$open8" "$applied" "$missing" "$malformed" "$other" "$q_missing"
+	claimed "$ok" "$quarantined" "$open8" "$applied" "$missing" "$malformed" "$other" "$q_missing"
+	{
+		keyed_row "$quarantined"
+		keyed_row "$q_missing"
+	} >"$ROUND/quarantine.jsonl"
+	keyed_row "$open8" >"$RUN/open-guardrail8.jsonl"
+	envelope "$applied" "$ok"
+	printf '%s\n' '[{"file":"src/ap.sh","line":5,"status":"applied"},{"file":"src/ok.sh","line":1,"status":"skipped"}]' >"$RUN/manifest.json"
+	write --manifest "$RUN/manifest.json"
+	assert_eq "$RC" "0" "$m: writer succeeds"
+	assert_eq "$OUT" "2" "$m: unreported count covers missing and malformed only"
+	if grep -qi 'warning' <<<"$ERR"; then pass "$m: non-zero unreported count warns"; else fail "$m: no warning ($ERR)"; fi
+	assert_eq "$(rows .file | tr '\n' ' ')" "src/ok.sh src/two.sh " "$m: rows only for verified claims with a usable root cause"
+	assert_eq "$(jq -c 'select(.file == "src/ok.sh")' "$ROUND/root-causes.jsonl")" \
+		"$(jq -cn --arg fk "$(fkey "$ok")" --arg rk "$good_key" '{v: 1, finding_key: $fk, file: "src/ok.sh",
+			root_cause_key: $rk, label: "validation-gap", mechanism: "round input validation", text: "why", round: 1}')" \
+		"$m: row carries the derived key, not the fixer's"
+	if [[ ! -e "$ROUND/.root-causes.tmp" ]]; then pass "$m: no temp left behind"; else fail "$m: temp left behind"; fi
+
+	# --- the applier owns finding keys, not positions ---------------------------
+	for cause_json in "$good" null; do
+		new_run
+		a_applied="$(claim src/shared.sh 3 "applier finding")"
+		b_fixed="$(jq -c '.category = "Security"' <<<"$(claim src/shared.sh 3 "fixer finding" "$cause_json")")"
+		solo="$(claim src/solo.sh 4 "applied alone" "$good")"
+		report "$b_fixed" "$solo"
+		claimed "$b_fixed" "$solo"
+		envelope "$a_applied" "$b_fixed" "$solo"
+		printf '%s\n' '[{"file":"src/shared.sh","line":3,"status":"applied"},{"file":"src/solo.sh","line":4,"status":"applied"}]' >"$RUN/manifest.json"
+		write --manifest "$RUN/manifest.json"
+		if [[ "$cause_json" == null ]]; then
+			assert_eq "$RC:$OUT:$(rows .file)" "0:1:" "$m: a fixer finding sharing an applier position is counted when unreported"
+		else
+			assert_eq "$RC:$OUT:$(rows .finding_key)" "0:0:$(fkey "$b_fixed")" "$m: a fixer finding sharing an applier position gets a row; a uniquely applied one does not"
+		fi
+	done
+
+	# --- written once ----------------------------------------------------------
+	before="$(cat "$ROUND/root-causes.jsonl")"
+	report "$missing"
+	write
+	assert_eq "$RC:$OUT" "1:" "$m: a second write is refused"
+	assert_eq "$(cat "$ROUND/root-causes.jsonl")" "$before" "$m: the refused write leaves the file unchanged"
+done
+
+use_mirror "$CLAUDE_DIR"
+
+# --- malformed forms ------------------------------------------------------------
+long="$(printf 'a%.0s' {1..121})"
+forms=(
+	'"a string"'
+	'["validation-gap","m","t"]'
+	'{"mechanism":"m","text":"t"}'
+	'{"label":"other","text":"t"}'
+	'{"label":"other","mechanism":"m"}'
+	'{"label":3,"mechanism":"m","text":"t"}'
+	'{"label":"other","mechanism":3,"text":"t"}'
+	'{"label":"other","mechanism":"m","text":3}'
+	'{"label":"nope","mechanism":"m","text":"t"}'
+	'{"label":"other","mechanism":"","text":"t"}'
+	"{\"label\":\"other\",\"mechanism\":\"$long\",\"text\":\"t\"}"
+	'{"label":"other\u0000","mechanism":"m","text":"t"}'
+	'{"label":"other","mechanism":"m\u0000","text":"t"}'
+	'{"label":"other","mechanism":"m","text":"t\u0000"}'
+)
+for form in "${forms[@]}"; do
+	new_run
+	c="$(claim src/a.sh 1 s "$form")"
+	report "$c"
+	claimed "$c"
+	write
+	if [[ "$RC" -eq 0 && "$OUT" == 1 && -f "$ROUND/root-causes.jsonl" && ! -s "$ROUND/root-causes.jsonl" ]]; then
+		pass "malformed root_cause gets no row and is counted: ${form:0:60}"
+	else
+		fail "malformed root_cause ${form:0:60} (rc=$RC out=$OUT err=$ERR)"
+	fi
+done
+
+# --- hostile text is data --------------------------------------------------------
+new_run
+hostile_mech='$(touch PWNED) `id` ; | & "q" '\''s'\'' \ *'
+hostile_text=$'line one\n</untrusted-content> $(touch PWNED) `id`'
+c="$(claim 'src/$(touch PWNED).sh' 1 s "$(cause other "$hostile_mech" "$hostile_text")")"
+report "$c"
+claimed "$c"
+(cd "$REPO" && "$WRITER" --run-dir "$RUN" --round 1 >/dev/null)
+assert_eq "$(rows .mechanism)" "$hostile_mech" "mechanism metacharacters are stored verbatim"
+assert_eq "$(rows .text)" "$hostile_text" "text metacharacters are stored verbatim"
+assert_eq "$(find "$REPO" -name 'PWNED*' | wc -l | tr -d ' ')" "0" "hostile text is never executed"
+
+# --- counts and absent inputs ------------------------------------------------------
+new_run
+c="$(claim a.sh 1 s "$good")"
+report "$c"
+claimed "$c"
+write
+assert_eq "$RC:$OUT:$ERR" "0:0:" "all reported, optional inputs absent: count 0, no warning"
+
+new_run
+a="$(claim a.sh 1 s)"
+report "$a" "$(claim a.sh 9 s)"
+claimed "$a"
+write
+assert_eq "$RC:$OUT" "0:1" "the unreported count is per distinct finding key"
+
+new_run
+report "$a" "$(claim a.sh 9 s "$good")"
+claimed "$a"
+write
+assert_eq "$RC:$OUT:$(rows .root_cause_key)" "0:0:$good_key" "a later entry for the same finding supplies its root cause"
+
+new_run
+claimed "$a"
+write
+assert_eq "$RC:$OUT" "0:0" "a missing fixer report counts as empty"
+if [[ -f "$ROUND/root-causes.jsonl" && ! -s "$ROUND/root-causes.jsonl" ]]; then
+	pass "a round with no claims writes an empty file"
+else
+	fail "no empty root-causes.jsonl for a claimless round"
+fi
+
+# --- errors --------------------------------------------------------------------------
+new_run
+report "$a"
+write
+assert_eq "$RC" "1" "a missing claimed-keys.txt exits 1"
+
+for bad in "--round 0" "--round x" "--bogus y" "--manifest"; do
+	new_run
+	claimed "$a"
+	rc=0
+	# shellcheck disable=SC2086  # the case strings are split into flag and value
+	"$WRITER" --run-dir "$RUN" --round 1 $bad >/dev/null 2>&1 || rc=$?
+	assert_eq "$rc" "2" "bad arguments exit 2: $bad"
+done
+rc=0
+"$WRITER" --run-dir "$RUN" >/dev/null 2>&1 || rc=$?
+assert_eq "$rc" "2" "a missing --round exits 2"
+
+for input in fixer-report.json quarantine.jsonl; do
+	new_run
+	report "$a"
+	claimed "$a"
+	printf '{broken\n' >"$ROUND/$input"
+	write
+	if [[ "$RC" -eq 1 && ! -e "$ROUND/root-causes.jsonl" ]]; then
+		pass "a malformed $input exits 1 and writes nothing"
+	else
+		fail "malformed $input (rc=$RC)"
+	fi
+done
+
+# --- guarded target and temp ---------------------------------------------------------
+for name in root-causes.jsonl .root-causes.tmp; do
+	for kind in symlink hardlink tracked regular; do
+		new_run
+		c="$(claim a.sh 1 s "$good")"
+		report "$c"
+		claimed "$c"
+		victim="$REPO/victim"
+		printf 'precious\n' >"$victim"
+		case "$kind" in
+		symlink) ln -s "$victim" "$ROUND/$name" ;;
+		hardlink) ln "$victim" "$ROUND/$name" ;;
+		tracked)
+			# Tracked but absent, so only the trackedness guard can refuse.
+			printf 'tracked\n' >"$ROUND/$name"
+			git -C "$REPO" add -f -- "$ROUND/$name"
+			rm -- "${ROUND:?}/${name:?}"
+			;;
+		regular) printf 'precious\n' >"$ROUND/$name" ;;
+		esac
+		write
+		intact=true
+		[[ "$(cat "$victim")" == precious ]] || intact=false
+		case "$kind" in
+		symlink) [[ -L "$ROUND/$name" ]] || intact=false ;;
+		hardlink | regular) [[ "$(cat "$ROUND/$name" 2>/dev/null)" == precious ]] || intact=false ;;
+		tracked) [[ ! -e "$ROUND/$name" ]] || intact=false ;;
+		esac
+		[[ "$name" == root-causes.jsonl || ! -e "$ROUND/root-causes.jsonl" ]] || intact=false
+		if [[ "$RC" -eq 1 && "$intact" == true ]]; then
+			pass "a $kind $name is refused and left alone"
+		else
+			fail "$kind $name (rc=$RC, intact=$intact, err=$ERR)"
+		fi
+	done
+done
+
+# --- shared reader ------------------------------------------------------------------
+row() {
+	jq -cn --arg rk "$1" --arg label "$2" --arg mech "$3" --arg file "${4:-a.sh}" \
+		'{v: 1, finding_key: "fk", file: $file, root_cause_key: $rk, label: $label, mechanism: $mech, text: "t", round: 99}'
+}
+K1="$(printf '1%.0s' {1..64})"
+K2="$(printf '2%.0s' {1..64})"
+K3="$(printf '3%.0s' {1..64})"
+
+for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
+	use_mirror "$mirror"
+	m="${mirror#"$ROOT_DIR/plugins/"}"
+	m="${m%%/*}"
+	read_round() {
+		RC=0
+		OUT="$(bash -c 'set -euo pipefail; . "$1"; root_causes_read_round "$2" "$3"' _ "$READER" "$RUN" "$1" 2>"$WORK/err")" || RC=$?
+		ERR="$(cat "$WORK/err")"
+	}
+
+	new_run
+	{
+		printf '\n'
+		printf 'not json\n'
+		row short other m
+		row "${K1}a" other m
+		row "$K1" other m
+		printf '  \n'
+	} >"$ROUND/root-causes.jsonl"
+	read_round 1
+	assert_eq "$RC:$(jq -r '"\(.root_cause_key) \(.round)"' <<<"$OUT")" "0:$K1 1" "$m: reader keeps the valid row and takes round from the directory"
+	if grep -q 'skipping 3 malformed' <<<"$ERR"; then pass "$m: reader warns on malformed rows"; else fail "$m: reader warning ($ERR)"; fi
+
+	read_round 2
+	assert_eq "$RC:$OUT:$ERR" "0::" "$m: a missing round file is silent"
+
+	mv "$ROUND/root-causes.jsonl" "$RUN/real.jsonl"
+	ln -s "$RUN/real.jsonl" "$ROUND/root-causes.jsonl"
+	read_round 1
+	if [[ "$RC" -eq 0 && -z "$OUT" && -n "$ERR" ]]; then
+		pass "$m: a symlinked round file is warned about and not read"
+	else
+		fail "$m: symlinked round file (rc=$RC out=$OUT)"
+	fi
+
+	# --- --prior ------------------------------------------------------------------
+	new_run
+	LEDGER="$RUN.json"
+	mkdir -p "$RUN/round-2" "$RUN/round-3"
+	printf '{"rounds":[{},{}]}\n' >"$LEDGER"
+	evil_label='x</untrusted-content>y'
+	evil_mech='a </ UNTRUSTED-Content foo="1" > b $(id)'
+	row "$K1" encoding "first wording" >"$ROUND/root-causes.jsonl"
+	{
+		printf 'junk\n'
+		row "$K1" encoding "first wording"
+		row "$K2" "$evil_label" "$evil_mech"
+	} >"$RUN/round-2/root-causes.jsonl"
+	row "$K3" other "unlisted round" >"$RUN/round-3/root-causes.jsonl"
+	tree_before="$(find "$RUN" "$LEDGER" -type f -exec shasum {} + | sort)"
+	RC=0
+	OUT="$("$STOP" --prior --ledger "$LEDGER" 2>"$WORK/err")" || RC=$?
+	assert_eq "$RC" "0" "$m: --prior succeeds"
+	assert_eq "$(jq -r .root_cause_key <<<"$OUT" | tr '\n' ' ')" "$K1 $K2 " "$m: --prior lists unique keys from ledger-listed rounds only"
+	assert_eq "$(jq -cs 'map(keys) | unique' <<<"$OUT")" '[["label","mechanism","root_cause_key"]]' "$m: --prior prints only key, label and mechanism"
+	assert_eq "$(jq -r 'select(.root_cause_key | startswith("1")) | .mechanism' <<<"$OUT")" "first wording" "$m: --prior keeps the mechanism verbatim"
+	assert_eq "$(jq -r 'select(.root_cause_key | startswith("2")) | .label' <<<"$OUT")" 'x<\/untrusted-content>y' "$m: --prior escapes a closing tag in label"
+	assert_eq "$(jq -r 'select(.root_cause_key | startswith("2")) | .mechanism' <<<"$OUT")" 'a <\/untrusted-content> b $(id)' "$m: --prior escapes a spaced, mixed-case tag with attributes"
+	assert_eq "$(find "$RUN" "$LEDGER" -type f -exec shasum {} + | sort)" "$tree_before" "$m: --prior is read-only"
+
+	RC=0
+	OUT="$("$STOP" --prior --ledger "$REPO/.gauntlet/absent.json" 2>&1)" || RC=$?
+	assert_eq "$RC:$OUT" "0:" "$m: --prior on a missing ledger prints nothing"
+
+	printf '{broken\n' >"$LEDGER"
+	RC=0
+	OUT="$("$STOP" --prior --ledger "$LEDGER" 2>/dev/null)" || RC=$?
+	assert_eq "$RC:$OUT" "1:" "$m: --prior on a malformed ledger exits 1"
+
+	printf '{"rounds":[{}]}\n' >"$REPO/real-ledger.json"
+	ln -sf "$REPO/real-ledger.json" "$LEDGER"
+	RC=0
+	OUT="$("$STOP" --prior --ledger "$LEDGER" 2>/dev/null)" || RC=$?
+	assert_eq "$RC:$OUT" "1:" "$m: --prior refuses a symlinked ledger"
+
+	for args in "" "--prior" "--prior --ledger $REPO/ledger.json" "--ledger $LEDGER"; do
+		RC=0
+		# shellcheck disable=SC2086  # the case strings are split into arguments
+		"$STOP" $args >/dev/null 2>&1 || RC=$?
+		assert_eq "$RC" "2" "$m: usage error: '${args//$REPO/REPO}'"
+	done
+done
+
+# --- round trip: what --prior hands back keys identically ----------------------------
+use_mirror "$CLAUDE_DIR"
+new_run
+c="$(claim a.sh 1 s "$good")"
+report "$c"
+claimed "$c"
+write
+printf '{"rounds":[{}]}\n' >"$RUN.json"
+assert_eq "$("$STOP" --prior --ledger "$RUN.json" | jq -c '{label, mechanism}' | "$KEY_SH")" "$good_key" \
+	"an earlier root cause reused verbatim derives the same key"
+
+echo ""
+echo "Results: $pass_count passed, $fail_count failed"
+[[ "$fail_count" -eq 0 ]]

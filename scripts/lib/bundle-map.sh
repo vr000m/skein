@@ -150,6 +150,9 @@ bundle_applier_for() {
 # rule; it was ~45 lines of untested jq authored twice in SKILL.md prose
 # before R11 extracted it here.
 #
+# root-cause-key.sh is gauntlet-only too: lib/write-root-causes.sh derives each
+# claim's root_cause_key through it.
+#
 # review-gauntlet DELIBERATELY does not receive lib/persist-common.sh (round
 # 7, F4). That is a decision, not an oversight: the gauntlet's state-path
 # containment policy is the AUTHORED lib/state-path-guard.sh in its own lib/
@@ -176,6 +179,7 @@ bundle_extra_for() {
 	review-gauntlet)
 		printf 'finding-key.sh\n'
 		printf 'claimed-findings.sh\n'
+		printf 'root-cause-key.sh\n'
 		printf '%s\n' "${BUNDLE_REPORT[@]}"
 		;;
 	*)

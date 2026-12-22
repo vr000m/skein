@@ -83,6 +83,34 @@ claimed_keys
 
 Forward-compat rule: a missing `schema_version` reads as 1. A non-integer value is an error. Here and for every numeric ledger field the readers check (`loop_counter`, `cap`, `k` and the last round's counts), an integer is canonical decimal of at most 15 digits as jq prints it, the text bash then compares: `Infinity`, `NaN`, `1e400`, `1E+2`, `1.0` and a 16-digit value are not integers. The writer's integer arguments follow the same rule. A value above 2 prints one warning on stderr per call (each script call is a new process) and reads the known fields. Unknown root and round keys are accepted. `findings-ledger.sh` applies the same rule, and first asks `convergence-ledger.sh --last-decision` for its verdict: a ledger that reader refuses (for example one without an integer `loop_counter`, or whose last round lacks its decision fields) fails the derivation and leaves an existing findings file unchanged.
 
+## Per-round root causes
+
+`lib/write-root-causes.sh` writes `.gauntlet/<ledger-stem>/round-N/root-causes.jsonl` once per round, after the fixer's claims are verified. One row per verified substantive claim with a well-formed `root_cause`; quarantined, open Guardrail 8 and applier-applied claims get no row. The file is empty when no claim qualifies. A missing file means the round recorded no root cause. Readers go through `lib/root-causes-common.sh`, which skips blank lines, warns on and skips malformed rows, and does not read a symlinked or non-regular file.
+
+Row keys:
+
+```list gauntlet-root-cause-row-fields
+v
+finding_key
+file
+root_cause_key
+label
+mechanism
+text
+round
+```
+
+| Field | Meaning |
+| --- | --- |
+| `v` | Row version, 1. |
+| `finding_key` | The claim's `scripts/finding-key.sh` hash. |
+| `file` | The claim's file. |
+| `root_cause_key` | SHA-256 of `label`, a NUL and the normalized `mechanism`, from `scripts/root-cause-key.sh`. A key the fixer supplies is ignored. |
+| `label` | One of `validation-gap`, `contract-mismatch`, `state-machine`, `encoding`, `ordering`, `path-safety`, `parity-drift`, `error-handling`, `spec-prose`, `test-gap`, `other`. |
+| `mechanism` | The fixer's phrase as written, at most 120 bytes. |
+| `text` | The fixer's free-form statement; never part of the key. |
+| `round` | Round number. |
+
 ## Derived findings file
 
 `lib/findings-ledger.sh` reads the ledger and the per-round files read-only and writes `.gauntlet/<ledger-stem>.findings.json`. The Pi gauntlet writes a file of the same name and `schema_version` beside its own ledger ([Pi derived findings](#pi-derived-findings)). The record keys are equal; the top-level keys differ only in `skipped_rounds` here and `skipped_rows` in the Pi file, so a reader tells the two writers apart by that key. It is rebuilt at every terminal summary and on `--resume`; it is never a second source of truth, and `--fresh` removes it. No ledger may be named `*.findings.json` in any letter case: `convergence-ledger.sh` (every mode), `findings-ledger.sh` and the Pi ledger refuse a name that equals the suffix under case folding (ASCII case, plus U+FB01 for `fi` and U+017F for `s`, which a case-insensitive volume such as APFS also folds), so the derived file never replaces or removes another ledger. `findings-ledger.sh` refuses a path that Git tracks, or whose trackedness Git cannot establish, and leaves it unchanged; it also refuses an existing output with more than one hard link. The Pi writer goes through `_guard` and `_write` only (plan Resolved decision 6): it refuses a symlink or `..` component but does not ask Git, so it replaces a tracked file at that path. `findings-ledger.sh --schema` prints the lists below.
