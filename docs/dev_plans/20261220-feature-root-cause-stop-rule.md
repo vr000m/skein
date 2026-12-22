@@ -432,7 +432,8 @@ Context lifecycle — what enters context at each step, and whether it clears or
 - Claude and Codex mirrors pass parity and check-sync; `just ci` passes.
 - `docs/state-schema.md`, AGENTS.md, `docs/contributor-reference.md` and CHANGELOG are updated; Pi is documented as null.
 
-<!-- reviewed: YYYY-MM-DD @ <hash> -->
+<!-- reviewed: 2026-12-22 @ 28a4b5b05edb3b91a17e73126142c729d2f9c8f9 -->
+
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
 
 ## Progress
