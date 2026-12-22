@@ -2987,6 +2987,102 @@ for rc_mirror in "Claude:$LEDGER_SCRIPT" "Codex:$CODEX_LEDGER_SCRIPT"; do
 	done
 done
 
+# --- epoch_floor and --mark-epoch (root-cause stop rule, Phase 3) -----------
+# A post-triage fix lands outside any round, so only epoch_floor can keep the
+# rounds before it from counting toward a stall.
+EF_REPO="$(mktemp -d)"
+TMP_DIRS+=("$EF_REPO")
+git init -q "$EF_REPO"
+EF_REPO="$(cd "$EF_REPO" && pwd -P)"
+
+# ef_run SCRIPT ARGS... — sets EF_OUT and EF_RC, run inside the checkout.
+ef_run() {
+	local script="$1"
+	shift
+	EF_RC=0
+	EF_OUT="$(cd "$EF_REPO" && "$script" "$@" 2>"$TMP_SINK")" || EF_RC=$?
+}
+ef_round() {
+	ef_run "$1" --ledger "$2" --target t --count "$3" --structural "$4" --local 1 --pass-type full --quarantine 0
+}
+# ef_stalled SCRIPT LEDGER — two rounds at count 3: one more would be non-converge.
+ef_stalled() {
+	ef_run "$1" --init --force --ledger "$2" --target t
+	ef_round "$1" "$2" 3 0
+	ef_round "$1" "$2" 3 0
+}
+
+for ef_mirror in "Claude:$LEDGER_SCRIPT" "Codex:$CODEX_LEDGER_SCRIPT"; do
+	ef_name="${ef_mirror%%:*}"
+	ef_script="${ef_mirror#*:}"
+	ef_ledger="$EF_REPO/.gauntlet/ledger-epoch-$ef_name.json"
+
+	ef_stalled "$ef_script" "$ef_ledger"
+	ef_round "$ef_script" "$ef_ledger" 3 0
+	assert_eq "$EF_OUT" "non-converge" "$ef_name: a ledger without epoch_floor decides as before"
+	assert_eq "$(jq 'has("epoch_floor")' "$ef_ledger")" "false" "$ef_name: an append never writes epoch_floor"
+
+	ef_stalled "$ef_script" "$ef_ledger"
+	ef_run "$ef_script" --mark-epoch --ledger "$ef_ledger"
+	assert_eq "$EF_RC:$(jq -c '[.epoch_floor, .schema_version, (.rounds | length)]' "$ef_ledger")" "0:[3,2,2]" \
+		"$ef_name: --mark-epoch sets epoch_floor to the next round and nothing else"
+	ef_before="$(shasum <"$ef_ledger")"
+	ef_run "$ef_script" --mark-epoch --ledger "$ef_ledger"
+	assert_eq "$EF_RC:$(shasum <"$ef_ledger")" "0:$ef_before" "$ef_name: a repeated --mark-epoch is byte-identical"
+	ef_run "$ef_script" --last-decision --ledger "$ef_ledger"
+	assert_eq "$EF_RC:$EF_OUT" "0:confirm" "$ef_name: marking the epoch forces no restart"
+	ef_round "$ef_script" "$ef_ledger" 3 0
+	assert_eq "$EF_OUT" "confirm" "$ef_name: the new epoch resets the stall streak"
+	ef_round "$ef_script" "$ef_ledger" 3 0
+	ef_round "$ef_script" "$ef_ledger" 3 0
+	assert_eq "$EF_OUT" "non-converge" "$ef_name: the new epoch can still stall on its own rounds"
+
+	# the later of epoch_floor and the last structural round + 1 wins
+	ef_stalled "$ef_script" "$ef_ledger"
+	ef_run "$ef_script" --mark-epoch --ledger "$ef_ledger"
+	ef_round "$ef_script" "$ef_ledger" 1 0
+	ef_round "$ef_script" "$ef_ledger" 5 1
+	ef_round "$ef_script" "$ef_ledger" 4 0
+	ef_round "$ef_script" "$ef_ledger" 4 0
+	assert_eq "$EF_OUT" "confirm" "$ef_name: a structural round after epoch_floor starts the epoch after itself"
+
+	ef_stalled "$ef_script" "$ef_ledger"
+	cp "$ef_ledger" "$ef_ledger.good"
+	for ef_bad in '"2"' '1.0' '1e1' '-1' '0' '1234567890123456' '4'; do
+		ef_json="$(jq -c . "$ef_ledger.good")"
+		printf '{"epoch_floor":%s,%s\n' "$ef_bad" "${ef_json#\{}" >"$ef_ledger"
+		ef_before="$(shasum <"$ef_ledger")"
+		ef_run "$ef_script" --last-decision --ledger "$ef_ledger"
+		ef_last="$EF_RC:$EF_OUT"
+		ef_round "$ef_script" "$ef_ledger" 3 0
+		assert_eq "$ef_last|$EF_RC:$(shasum <"$ef_ledger")" "2:|2:$ef_before" \
+			"$ef_name: epoch_floor $ef_bad is rejected by --last-decision and --append"
+	done
+	jq '.epoch_floor = (.rounds | length) + 1' "$ef_ledger.good" >"$ef_ledger"
+	ef_run "$ef_script" --last-decision --ledger "$ef_ledger"
+	assert_eq "$EF_RC" "0" "$ef_name: epoch_floor equal to the round count + 1 is accepted"
+
+	# --- stop files and the triage report are runtime-owned ------------------
+	for ef_mode in init prepare; do
+		ef_stem="${ef_ledger%.json}"
+		ef_run "$ef_script" --init --force --ledger "$ef_ledger" --target t
+		mkdir -p "$ef_stem/round-1"
+		printf '{}\n' >"$ef_stem/root-cause-stop.json"
+		printf 'stale\n' >"$ef_stem/.root-cause-stop.tmp"
+		printf '{}\n' >"$ef_stem/round-1/triage-report.json"
+		printf 'stale\n' >"$ef_stem/round-1/.triage-report.tmp"
+		if [[ "$ef_mode" == init ]]; then
+			ef_run "$ef_script" --init --force --ledger "$ef_ledger" --target t
+			assert_eq "$EF_RC:$(find "$ef_stem" -type f 2>/dev/null | wc -l | tr -d ' ')" "0:0" \
+				"$ef_name: --init clears the stop record, its temp and a triage-report round"
+		else
+			ef_run "$ef_script" --prepare-round 1 --ledger "$ef_ledger"
+			assert_eq "$EF_RC:$(find "$ef_stem/round-1" -name '*triage*' | wc -l | tr -d ' '):$([[ -f "$ef_stem/root-cause-stop.json" ]] && echo kept)" "0:0:kept" \
+				"$ef_name: --prepare-round accepts a round dir holding triage-report files and keeps the stop record"
+		fi
+	done
+done
+
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"
 

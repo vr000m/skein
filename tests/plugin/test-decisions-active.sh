@@ -1705,8 +1705,8 @@ done
 [[ $f4_ok -eq 0 ]] || pass "F4-A: normalise_path keeps normal paths, keeps one trailing slash, and is idempotent"
 
 # Shipping: the selector and parser reach all six lens-skill directories and
-# not review-gauntlet; the validator and parser, but not the selector, reach
-# the three update-docs directories.
+# the Claude and Codex review-gauntlet, not Pi's; the validator and parser, but
+# not the selector, reach the three update-docs directories.
 for mirror in skein skein-codex skein-pi; do
 	for skill in review-plan deep-review; do
 		d="$REPO_ROOT/plugins/$mirror/skills/$skill/scripts"
@@ -1719,10 +1719,17 @@ for mirror in skein skein-codex skein-pi; do
 		fi
 	done
 	g="$REPO_ROOT/plugins/$mirror/skills/review-gauntlet/scripts"
-	if [[ ! -e "$g/decisions-active.sh" && ! -e "$g/lib/decisions-common.sh" ]]; then
-		pass "the selector is absent from $mirror/review-gauntlet"
+	if [[ "$mirror" == skein-pi ]]; then
+		if [[ ! -e "$g/decisions-active.sh" && ! -e "$g/lib/decisions-common.sh" ]]; then
+			pass "the selector is absent from $mirror/review-gauntlet"
+		else
+			fail "the selector is absent from $mirror/review-gauntlet"
+		fi
+	elif cmp -s "$SEL" "$g/decisions-active.sh" &&
+		cmp -s "$REPO_ROOT/scripts/lib/decisions-common.sh" "$g/lib/decisions-common.sh"; then
+		pass "selector and parser are bundled byte-identically in $mirror/review-gauntlet"
 	else
-		fail "the selector is absent from $mirror/review-gauntlet"
+		fail "selector and parser are bundled byte-identically in $mirror/review-gauntlet"
 	fi
 	u="$REPO_ROOT/plugins/$mirror/skills/update-docs/scripts"
 	if [[ -f "$u/check-decisions.sh" && -f "$u/lib/decisions-common.sh" ]] &&

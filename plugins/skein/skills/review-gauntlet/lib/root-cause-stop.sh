@@ -1,25 +1,61 @@
 #!/usr/bin/env bash
-# Read the root causes recorded by completed gauntlet rounds.
+# The root-cause stop rule, its stop record and the post-triage-stop helpers.
 #
-# Usage:
-#   root-cause-stop.sh --prior --ledger <path>
+# Usage: root-cause-stop.sh <mode> --ledger <path>, where <mode> is one of
+#   --prior                          one {root_cause_key, label, mechanism}
+#                                    line per key in the ledger-listed rounds
+#   --check                          `none`, or the cluster that fires the stop
+#   --clusters                       one line per stop-record entry
+#   --show --key K                   the recorded cluster of K
+#   --scope-check --key K --plan P   `in_scope`, or `needs_input: <reason>`
+#   --record --head-oid O            record the cluster --check reports
+#   --begin-triage --start-oid O
+#   --escalate --reason R
+#   --mark-triaged --commit C --path fixer|redesign
+#   --reopen
+#   --resolve --as waived
+#   --write-triage-report --round N  one JSON object on stdin
 #
-# Pass the convergence ledger as .gauntlet/<ledger-stem>.json. --prior prints
-# one JSON object {root_cause_key, label, mechanism} per line, one per key,
-# from the rounds the ledger lists, with every closing untrusted-content tag
-# in label and mechanism escaped. A missing ledger prints nothing. Read-only.
-# Exit 0 on success, 1 on state/I/O errors, 2 on invalid arguments.
+# Pass the convergence ledger as .gauntlet/<ledger-stem>.json. The stop record
+# is <ledger-stem>/root-cause-stop.json. --prior, --check, --clusters, --show
+# and --scope-check are read-only. The mutators act on the one open stop
+# (pending_triage or escalated). Printed label, mechanism and file values have
+# every closing untrusted-content tag escaped.
+# Exit 0 on success, 1 on a refused transition or a state/I/O error, 2 on
+# invalid arguments.
+# shellcheck disable=SC2016  # jq programs use jq variables, not shell variables.
 
 set -euo pipefail
 # An inherited CDPATH makes `cd` resolve a relative directory elsewhere and print it.
 unset CDPATH
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
+. "$SCRIPT_DIR/state-path-guard.sh"
 # shellcheck source=plugins/skein/skills/review-gauntlet/lib/root-causes-common.sh disable=SC1091
 . "$SCRIPT_DIR/root-causes-common.sh"
 
+ESCALATION_REASONS="needs_input stop_round_uncommitted dirty_tree retired_key interrupted_triage missing_evidence redesign_ci_unverified"
+
+# A prefix match: a closing tag left open at the end of a field has no `>`.
+JQ_ESCAPED='def escaped:
+	if type == "string"
+	then gsub("<\\s*/\\s*untrusted-content\\b"; "<\\/untrusted-content"; "i")
+	else . end;'
+
 usage() {
-	echo "usage: root-cause-stop.sh --prior --ledger <path>" >&2
+	cat >&2 <<'USAGE'
+usage: root-cause-stop.sh <mode> --ledger <path>
+  --prior | --check | --clusters | --reopen
+  --show --key K
+  --scope-check --key K --plan <path>
+  --record --head-oid <oid>
+  --begin-triage --start-oid <oid>
+  --escalate --reason <reason>
+  --mark-triaged --commit <commit> --path fixer|redesign
+  --resolve --as waived
+  --write-triage-report --round N   (JSON object on stdin)
+USAGE
 }
 
 fail() {
@@ -27,22 +63,103 @@ fail() {
 	exit 1
 }
 
-prior() {
-	local round_count round rows all=""
-	[[ -e "$ledger_path" || -L "$ledger_path" ]] || return 0
+invalid_usage() {
+	usage
+	exit 2
+}
+
+require_ledger() {
 	gauntlet_assert_no_symlink "$ledger_path" root-cause-stop || exit 1
 	[[ -f "$ledger_path" && -r "$ledger_path" ]] || fail "expected a readable regular file at $ledger_path"
-	round_count="$(jq -ers 'if length == 1 and (.[0].rounds | type == "array")
-		then .[0].rounds | length else error("no rounds array") end' "$ledger_path")" ||
+}
+
+ledger_round_count() {
+	require_ledger
+	jq -ers 'if length == 1 and (.[0].rounds | type == "array")
+		then .[0].rounds | length else error("no rounds array") end' "$ledger_path" ||
 		fail "cannot read ledger at $ledger_path"
-	for ((round = 1; round <= round_count; round++)); do
-		rows="$(root_causes_read_round "${ledger_path%.json}" "$round")" ||
+}
+
+# The usable root-cause rows of the rounds the ledger lists, never of a round
+# directory found by globbing.
+counted_rows() {
+	local count="$1" round rows
+	for ((round = 1; round <= count; round++)); do
+		rows="$(root_causes_read_round "$run_dir" "$round")" ||
 			fail "cannot read the root causes of round $round"
-		[[ -z "$rows" ]] || all+="$rows"$'\n'
+		[[ -z "$rows" ]] || printf '%s\n' "$rows"
 	done
-	printf '%s' "$all" | jq -cs '
-		def escaped:
-			gsub("<\\s*/\\s*untrusted-content\\b[^>]*>"; "<\\/untrusted-content>"; "i");
+}
+
+read_record() {
+	if [[ ! -e "$stop_file" && ! -L "$stop_file" ]]; then
+		printf '{"v":1,"stops":[]}\n'
+		return
+	fi
+	gauntlet_assert_no_symlink "$stop_file" root-cause-stop || exit 1
+	[[ -f "$stop_file" && -r "$stop_file" ]] || fail "expected a readable regular file at $stop_file"
+	jq -ces '
+		select(length == 1) | .[0]
+		| select(type == "object" and .v == 1 and (.stops | type == "array")
+			and all(.stops[]; type == "object"
+				and (.key | type == "string")
+				and (.cluster | type == "object")
+				and (.stop_round | type == "number")
+				and (.status | . == "pending_triage" or . == "escalated"
+					or . == "triaged" or . == "waived")))
+	' "$stop_file" || fail "invalid stop record at $stop_file"
+}
+
+writable() {
+	gauntlet_state_path_writable "$1" root-cause-stop file ||
+		fail "refusing to write unsafe, tracked or indeterminate path $1"
+}
+
+# write_state <destination> <temp> <content>
+write_state() {
+	local target="$1" tmp="$2"
+	[[ -d "${target%/*}" ]] || fail "no directory at ${target%/*}"
+	writable "$target"
+	writable "$tmp"
+	(
+		set -C
+		: >"$tmp"
+	) 2>/dev/null || fail "cannot create $tmp exclusively"
+	# shellcheck disable=SC2064  # expand now: the local is gone when EXIT fires.
+	trap "rm -f -- $(printf '%q' "$tmp")" EXIT
+	printf '%s\n' "$3" >>"$tmp" || fail "cannot write $tmp"
+	writable "$tmp"
+	writable "$target"
+	mv -f -- "$tmp" "$target" || fail "cannot replace $target"
+	trap - EXIT
+}
+
+repo_git() {
+	env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$repo_root" "$@"
+}
+
+require_clean_tree() {
+	local changes
+	# .gauntlet holds this run's own state and is not ignored in every repo.
+	changes="$(repo_git status --porcelain --untracked-files=normal -- . ':(exclude).gauntlet')" ||
+		fail "cannot read the working tree state of $repo_root"
+	[[ -z "$changes" ]] || fail "$1"
+}
+
+stop_round_oid() {
+	local file="$run_dir/round-$1/oids.json"
+	[[ -e "$file" || -L "$file" ]] || return 0
+	gauntlet_assert_no_symlink "$file" root-cause-stop || exit 1
+	[[ -f "$file" && -r "$file" ]] || fail "expected a readable regular file at $file"
+	jq -r --arg field "$2" '.[$field] | strings' "$file" || fail "cannot read $file"
+}
+
+prior() {
+	local count rows
+	[[ -e "$ledger_path" || -L "$ledger_path" ]] || return 0
+	count="$(ledger_round_count)" || exit 1
+	rows="$(counted_rows "$count")" || exit 1
+	printf '%s' "$rows" | jq -cs "$JQ_ESCAPED"'
 		reduce .[] as $row ([];
 			if any(.[]; .root_cause_key == $row.root_cause_key) then .
 			else . + [$row | {root_cause_key, label: (.label | escaped), mechanism: (.mechanism | escaped)}] end)
@@ -50,35 +167,360 @@ prior() {
 	'
 }
 
+# Prints null, or {cluster, retired, other_keys} for the lowest firing key.
+firing_cluster() {
+	local record="$1" rc=0 count rows
+	require_ledger
+	"$SCRIPT_DIR/convergence-ledger.sh" --last-decision --ledger "$ledger_path" >/dev/null || rc=$?
+	case "$rc" in
+	0) ;;
+	5)
+		printf 'null\n'
+		return
+		;;
+	*) fail "the convergence reader refuses the ledger at $ledger_path" ;;
+	esac
+	count="$(ledger_round_count)" || exit 1
+	rows="$(counted_rows "$count")" || exit 1
+	printf '%s' "$rows" | jq -cs --argjson record "$record" '
+		(reduce ($record.stops[] | select(.status == "triaged" or .status == "waived")) as $stop
+			({}; .[$stop.key] = ([.[$stop.key] // 0, $stop.triage_round] | max))) as $retired
+		| [group_by(.root_cause_key)[]
+			| .[0].root_cause_key as $key
+			| $retired[$key] as $after
+			| map(select($after == null or .round > $after))
+			| select((map(.round) | unique | length) >= (if $after == null then 2 else 1 end))
+			| {
+				retired: ($after != null),
+				cluster: {
+					key: $key,
+					label: .[0].label,
+					mechanism: .[0].mechanism,
+					rounds: (map(.round) | unique),
+					findings: (map({finding_key, file, round}) | unique_by([.round, .finding_key])),
+					files: (map(.file) | unique)
+				}
+			}]
+		| if length == 0 then null
+		  else .[0] + {other_keys: [.[1:][].cluster.key]}
+		  end
+	'
+}
+
+check() {
+	local record firing
+	record="$(read_record)" || exit 1
+	firing="$(firing_cluster "$record")" || exit 1
+	jq -r "$JQ_ESCAPED"'
+		if . == null then "none"
+		else .cluster + {other_keys}
+			| .label |= escaped | .mechanism |= escaped
+			| .findings[].file |= escaped | .files[] |= escaped
+			| tojson
+		end
+	' <<<"$firing"
+}
+
+clusters() {
+	local record
+	record="$(read_record)" || exit 1
+	jq -c "$JQ_ESCAPED"'
+		.stops[]
+		| {key, label: (.cluster.label | escaped), mechanism: (.cluster.mechanism | escaped),
+			rounds: .cluster.rounds, status}
+	' <<<"$record"
+}
+
+show() {
+	local record
+	require_ledger
+	record="$(read_record)" || exit 1
+	jq -ce --arg key "$key" "$JQ_ESCAPED"'
+		[.stops[] | select(.key == $key)] | last // empty
+		| .cluster
+		| .label |= escaped | .mechanism |= escaped
+		| .findings[].file |= escaped | .files[] |= escaped
+	' <<<"$record" || fail "no recorded stop for that key"
+}
+
+# The plan's scope paths, one per line. Fences and headings follow
+# scripts/plan-scope-detect.sh.
+plan_scope_tokens() {
+	awk '
+		{ sub(/\r$/, "") }
+		{
+			fence_line = $0
+			sub(/^ {0,3}/, "", fence_line)
+			if (!in_fence && fence_line ~ /^(```|~~~)/) {
+				in_fence = 1
+				fence_char = substr(fence_line, 1, 1)
+				next
+			}
+			if (in_fence) {
+				if (substr(fence_line, 1, 1) == fence_char && fence_line ~ /^(```|~~~)/) in_fence = 0
+				next
+			}
+		}
+		/^#{1,6}[ \t]/ {
+			match($0, /^#+/)
+			if (RLENGTH > 3) next
+			heading = $0
+			sub(/[ \t]+$/, "", heading)
+			section = ""
+			if (heading == "### Files to Modify" || heading == "### New Files to Create") section = "files"
+			else if (heading ~ /^### Phase [0-9]+[a-z]?:/) section = "phase"
+			next
+		}
+		section == "files" && /^[-*+][ \t]+`[^`]+`/ {
+			split($0, part, "`")
+			print part[2]
+			next
+		}
+		section == "phase" && /^\*\*Impl files:\*\*/ {
+			rest = $0
+			sub(/^\*\*Impl files:\*\*/, "", rest)
+			gsub(/`/, "", rest)
+			count = split(rest, item, ",")
+			for (i = 1; i <= count; i++) {
+				gsub(/^[ \t]+|[ \t]+$/, "", item[i])
+				if (item[i] != "") print item[i]
+			}
+		}
+	' "$1"
+}
+
+scope_check() {
+	local record files tokens plan="$plan_path"
+	require_ledger
+	record="$(read_record)" || exit 1
+	files="$(jq -ce --arg key "$key" '
+		[.stops[] | select(.key == $key and .status == "pending_triage")]
+		| select(length == 1) | .[0].cluster.files | if type == "array" then . else [] end
+	' <<<"$record")" || fail "that key has no pending_triage stop"
+	[[ -z "$plan" || "$plan" == /* ]] || plan="$PWD/$plan"
+	if [[ -z "$plan" ]] || ! gauntlet_assert_no_symlink "$plan" root-cause-stop 2>/dev/null ||
+		[[ ! -f "$plan" || ! -r "$plan" ]]; then
+		echo "needs_input: the plan is missing, unreadable, symlinked or unresolvable"
+		return
+	fi
+	if ! tokens="$(plan_scope_tokens "$plan")"; then
+		echo "needs_input: the plan cannot be read"
+		return
+	fi
+	printf '%s' "$tokens" | jq -rRs --argjson files "$files" '
+		(split("\n") | map(select(. != ""))) as $tokens
+		| if any($tokens[]; test("[*?\\[]")) then "needs_input: a plan scope path holds a glob character"
+		  elif ($files | length) == 0 or any($files[];
+				type != "string" or . == "" or startswith("/") or (split("/") | index([".."])) != null)
+			then "needs_input: a cluster file is empty, absolute or holds a .. component"
+		  elif any($files[]; . as $file | all($tokens[]; . as $token
+				| (if ($token | endswith("/")) then ($file | startswith($token)) else $file == $token end) | not))
+			then "needs_input: a cluster file is outside the plan scope paths"
+		  else "in_scope" end
+	'
+}
+
+record_stop() {
+	local record firing count updated
+	require_ledger
+	record="$(read_record)" || exit 1
+	jq -e 'all(.stops[]; .status == "triaged" or .status == "waived")' <<<"$record" >/dev/null ||
+		fail "refusing --record while a stop is open"
+	firing="$(firing_cluster "$record")" || exit 1
+	[[ "$firing" != null ]] || fail "no stop to record"
+	count="$(ledger_round_count)" || exit 1
+	updated="$(jq -c --argjson firing "$firing" --arg head "$head_oid" --argjson round "$count" '
+		.stops += [{
+			key: $firing.cluster.key,
+			cluster: $firing.cluster,
+			status: (if $firing.retired then "escalated" else "pending_triage" end),
+			stop_round: $round,
+			stop_head_oid: $head
+		} + (if $firing.retired then {escalation_reason: "retired_key"} else {} end)]
+	' <<<"$record")" || fail "cannot build the stop record"
+	write_state "$stop_file" "$stop_tmp" "$updated"
+	jq -c '.stops[-1] | {key, status}' <<<"$updated"
+}
+
+# Loads the one open stop into $record, $open, $status, $round and $start_oid.
+load_open_stop() {
+	require_ledger
+	record="$(read_record)" || exit 1
+	open="$(jq -ce '[.stops[] | select(.status == "pending_triage" or .status == "escalated")]
+		| select(length == 1) | .[0]' <<<"$record")" || fail "expected exactly one open stop"
+	status="$(jq -r .status <<<"$open")"
+	round="$(jq -r .stop_round <<<"$open")"
+	[[ "$round" =~ ^[1-9][0-9]{0,14}$ ]] || fail "invalid stop_round in $stop_file"
+	start_oid="$(jq -r '.triage_start_oid // ""' <<<"$open")"
+}
+
+require_status() {
+	[[ "$status" == "$1" ]] || fail "refusing --$mode on a $status stop"
+}
+
+# update_open_stop <jq-filter> [jq args...]
+update_open_stop() {
+	local filter="$1" updated
+	shift
+	updated="$(jq -c "$@" "(.stops[] | select(.status == \"pending_triage\" or .status == \"escalated\")) |= ($filter)" <<<"$record")" ||
+		fail "cannot update the stop record"
+	write_state "$stop_file" "$stop_tmp" "$updated"
+}
+
+begin_triage() {
+	local head end_oid
+	load_open_stop
+	require_status pending_triage
+	[[ -z "$start_oid" ]] || fail "refusing --begin-triage: triage_start_oid is already set"
+	head="$(repo_git rev-parse --verify HEAD)" || fail "cannot read HEAD of $repo_root"
+	[[ "$head_oid" == "$head" ]] || fail "entry check failed: --start-oid is not HEAD"
+	require_clean_tree "entry check failed: the working tree is not clean"
+	if ! jq -e '.reopened == true' <<<"$open" >/dev/null; then
+		end_oid="$(stop_round_oid "$round" end_oid)" || exit 1
+		[[ -n "$end_oid" ]] || fail "entry check failed: round $round has no end_oid"
+	fi
+	update_open_stop '.triage_start_oid = $oid' --arg oid "$head_oid"
+}
+
+escalate() {
+	load_open_stop
+	require_status pending_triage
+	update_open_stop '.status = "escalated" | .escalation_reason = $reason' --arg reason "$reason"
+}
+
+resolve_commit() {
+	[[ "$(repo_git cat-file -t "$1" 2>/dev/null)" == commit ]] || return 1
+	repo_git rev-parse --verify --quiet "$1^{commit}"
+}
+
+mark_triaged() {
+	local oid end_oid round_start
+	load_open_stop
+	require_status pending_triage
+	oid="$(resolve_commit "$commit")" || fail "--commit does not name a commit object"
+	if [[ "$triage_path" == fixer ]]; then
+		[[ -n "$start_oid" ]] || fail "refusing --path fixer: triage was not begun"
+		[[ "$oid" != "$start_oid" ]] || fail "--commit equals triage_start_oid"
+		repo_git merge-base --is-ancestor "$start_oid" "$oid" || fail "--commit does not descend from triage_start_oid"
+	else
+		[[ -z "$start_oid" ]] || fail "refusing --path redesign: triage was begun"
+		end_oid="$(stop_round_oid "$round" end_oid)" || exit 1
+		round_start="$(stop_round_oid "$round" start_oid)" || exit 1
+		[[ -n "$end_oid" && "$oid" == "$end_oid" ]] || fail "--commit is not the end_oid of round $round"
+		[[ "$oid" != "$round_start" ]] || fail "--commit equals the start_oid of round $round"
+		repo_git merge-base --is-ancestor "$oid" HEAD || fail "--commit is not an ancestor of HEAD"
+	fi
+	update_open_stop '.status = "triaged" | .triage_commit = $commit | .triage_path = $path
+		| .triage_round = .stop_round' --arg commit "$oid" --arg path "$triage_path"
+}
+
+reopen() {
+	load_open_stop
+	require_status escalated
+	require_clean_tree "refusing --reopen on a dirty tree: commit or discard the changes first"
+	update_open_stop '.status = "pending_triage" | .reopened = true | del(.triage_start_oid)'
+}
+
+resolve() {
+	load_open_stop
+	require_status escalated
+	update_open_stop '.status = "waived" | .triage_round = .stop_round'
+}
+
+write_triage_report() {
+	local report
+	require_ledger
+	report="$(jq -cs 'if length == 1 and (.[0] | type == "object") then .[0]
+		else error("expected one JSON object") end')" || fail "expected one JSON object on stdin"
+	write_state "$run_dir/round-$round/triage-report.json" "$run_dir/round-$round/.triage-report.tmp" "$report"
+}
+
 mode=""
 ledger_path=""
+key=""
+plan_path=""
+head_oid=""
+reason=""
+commit=""
+triage_path=""
+resolve_as=""
+round=""
+seen=" "
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 	usage
 	exit 0
 fi
 while (($# > 0)); do
 	case "$1" in
-	--prior) mode=prior ;;
-	--ledger)
-		if [[ $# -lt 2 || -n "$ledger_path" || -z "$2" ]]; then
-			usage
-			exit 2
-		fi
-		ledger_path="$2"
+	--prior | --check | --clusters | --show | --scope-check | --record | --begin-triage | \
+		--escalate | --mark-triaged | --reopen | --resolve | --write-triage-report)
+		[[ -z "$mode" ]] || invalid_usage
+		mode="${1#--}"
+		;;
+	--ledger | --key | --plan | --head-oid | --start-oid | --reason | --commit | --path | --as | --round)
+		[[ $# -ge 2 && "$seen" != *" $1 "* ]] || invalid_usage
+		# An empty --plan is an unresolved plan, which is a verdict.
+		[[ -n "$2" || "$1" == --plan ]] || invalid_usage
+		seen+="$1 "
+		case "$1" in
+		--ledger) ledger_path="$2" ;;
+		--key) key="$2" ;;
+		--plan) plan_path="$2" ;;
+		--head-oid | --start-oid) head_oid="$2" ;;
+		--reason) reason="$2" ;;
+		--commit) commit="$2" ;;
+		--path) triage_path="$2" ;;
+		--as) resolve_as="$2" ;;
+		--round) round="$2" ;;
+		esac
 		shift
 		;;
-	*)
-		usage
-		exit 2
-		;;
+	*) invalid_usage ;;
 	esac
 	shift
 done
+
+case "$mode" in
+prior | check | clusters | reopen) wanted="" ;;
+show) wanted="--key" ;;
+scope-check) wanted="--key --plan" ;;
+record) wanted="--head-oid" ;;
+begin-triage) wanted="--start-oid" ;;
+escalate) wanted="--reason" ;;
+mark-triaged) wanted="--commit --path" ;;
+resolve) wanted="--as" ;;
+write-triage-report) wanted="--round" ;;
+*) invalid_usage ;;
+esac
+read -ra wanted_flags <<<"--ledger $wanted"
+read -ra seen_flags <<<"$seen"
+[[ "${#seen_flags[@]}" -eq "${#wanted_flags[@]}" ]] || invalid_usage
+for flag in "${wanted_flags[@]}"; do
+	[[ "$seen" == *" $flag "* ]] || invalid_usage
+done
+case "$mode" in
+record | begin-triage) [[ "$head_oid" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || invalid_usage ;;
+escalate) [[ "$reason" != *" "* && " $ESCALATION_REASONS " == *" $reason "* ]] || invalid_usage ;;
+mark-triaged) [[ "$triage_path" == fixer || "$triage_path" == redesign ]] || invalid_usage ;;
+resolve) [[ "$resolve_as" == waived ]] || invalid_usage ;;
+write-triage-report) [[ "$round" =~ ^[1-9][0-9]{0,14}$ ]] || invalid_usage ;;
+esac
+
 ledger_name="${ledger_path##*/}"
 ledger_parent="${ledger_path%/*}"
-if [[ -z "$mode" || -z "${ledger_name%.json}" || "$ledger_name" != *.json || "${ledger_parent##*/}" != .gauntlet ]]; then
-	usage
-	exit 2
-fi
+[[ -n "${ledger_name%.json}" && "$ledger_name" == *.json && "${ledger_parent##*/}" == .gauntlet ]] ||
+	invalid_usage
 [[ "$ledger_path" == /* ]] || ledger_path="$PWD/$ledger_path"
-prior
+run_dir="${ledger_path%.json}"
+repo_root="${ledger_path%/.gauntlet/*}"
+stop_file="$run_dir/root-cause-stop.json"
+stop_tmp="$run_dir/.root-cause-stop.tmp"
+
+case "$mode" in
+record) record_stop ;;
+scope-check) scope_check ;;
+begin-triage) begin_triage ;;
+mark-triaged) mark_triaged ;;
+write-triage-report) write_triage_report ;;
+*) "$mode" ;;
+esac

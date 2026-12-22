@@ -57,7 +57,7 @@ has "$GAUNTLET" '### Terminal report step (`--report` only)' 'report step exists
 has "$GAUNTLET" 'after any terminal ledger decision' 'terminal ledger outcomes route through report step'
 # shellcheck disable=SC2016
 has "$GAUNTLET" 'a `--resume`/auto-chain peek that returns exit 5' 'terminal resume paths route through report step'
-has "$GAUNTLET" 'A non-terminal round does not' 'non-terminal rounds skip report step'
+has "$GAUNTLET" 'Other non-terminal rounds skip the report' 'non-terminal rounds skip report step'
 has "$GAUNTLET" 'The hook always exits 0' 'hook failure cannot change gauntlet outcome'
 has "$GAUNTLET" 'renderer failure cannot change the terminal token, ledger, normal output, or exit status' 'report failures preserve terminal token and exit status'
 has "$GAUNTLET" 'any other non-zero exit' 'non-terminal resume errors stop before gates'
@@ -194,7 +194,7 @@ if [[ "$pm_line" -gt 0 && "$fr_line" -gt "$pm_line" ]]; then pass 'the OID write
 assert_eq "$(count_re "$GAUNTLET" '^if .*findings-ledger\.sh"? --ledger "\$ledger_path" &&$')" "1" 'exactly one terminal findings-ledger.sh write call'
 assert_eq "$(count_re "$GAUNTLET" 'findings_table="\$\(.*findings-ledger\.sh"? --table --ledger "\$ledger_path"\)"')" "1" 'the table is read from the persisted file in the same guarded call'
 has "$GAUNTLET" 'in place of the findings-fixed-per-round prose' 'the table replaces the findings-fixed-per-round prose'
-has "$GAUNTLET" 'So run the block below in one Bash call that first re-derives `ledger_path` exactly as in [Target and Resume Ledger](#target-and-resume-ledger)' 'the terminal findings block re-derives ledger_path in its own Bash call'
+has "$GAUNTLET" 'Run the block below in one Bash call with the same selected `ledger_path` and `canonical_target` from [Target and Resume Ledger](#target-and-resume-ledger)' 'the terminal findings block keeps the selected ledger_path in its own Bash call'
 guard_line="$(line_of "$GAUNTLET" '[[ -n "${ledger_path:-}" ]] ||')"
 call_line="$(line_of "$GAUNTLET" 'findings-ledger.sh --ledger "$ledger_path" &&')"
 if [[ "$guard_line" -gt 0 && "$call_line" -eq $((guard_line + 2)) ]]; then pass 'an unset ledger_path is named right before the findings-ledger call'; else fail "ordering: ledger_path guard ($guard_line) must sit right before the findings-ledger call ($call_line)"; fi

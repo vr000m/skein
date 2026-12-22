@@ -38,10 +38,13 @@ BUNDLE_SHARED=(
 # file to arrive through that single edit; lib/persist-common.sh stays in the
 # group because lens-common.sh sources it. decisions-active.sh is the selector
 # whose output both architecture lenses receive; lib/decisions-common.sh is
-# the header parser and validator it sources. They ride this group so each
-# is added once; only the parser also ships to update-docs.
+# the header parser and validator it sources. They are the named group
+# BUNDLE_DECISIONS, which review-gauntlet also receives for post-stop triage;
+# only the parser also ships to update-docs.
 # shellcheck disable=SC2034  # consumed by sourcing scripts
-BUNDLE_LENS=(lib/persist-common.sh lib/lens-common.sh persist-lens-result.sh collect-lens-results.sh decisions-active.sh lib/decisions-common.sh)
+BUNDLE_DECISIONS=(decisions-active.sh lib/decisions-common.sh)
+# shellcheck disable=SC2034  # consumed by sourcing scripts
+BUNDLE_LENS=(lib/persist-common.sh lib/lens-common.sh persist-lens-result.sh collect-lens-results.sh "${BUNDLE_DECISIONS[@]}")
 
 # The opt-in HTML report pair, bundled into exactly the two skills whose
 # SKILL.md invokes the report hook (review-gauntlet and deep-review). It is a
@@ -180,6 +183,7 @@ bundle_extra_for() {
 		printf 'finding-key.sh\n'
 		printf 'claimed-findings.sh\n'
 		printf 'root-cause-key.sh\n'
+		printf '%s\n' "${BUNDLE_DECISIONS[@]}"
 		printf '%s\n' "${BUNDLE_REPORT[@]}"
 		;;
 	*)

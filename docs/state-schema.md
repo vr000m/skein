@@ -81,6 +81,8 @@ claimed_keys
 
 `present_supplied` is a conditionally stored round key, kept out of the list above under the list rule (the list is what `--init` plus one keyed append emits, and that append supplied `--present-keys`). It is written, only as `false`, on a round recorded with key-tracking active as a full pass with no unresolved gates but without `--present-keys`; it is never stored as `true`. It means the round could have evaluated claims but supplied no present-keys evidence, so promotion did not run. It is absent from every other round. 0.16.1 never wrote it, so in an unstamped ledger an empty `present_keys` does not say whether evidence was supplied (see `round_fixed` below).
 
+`epoch_floor` is an optional root key, kept out of the root list above because only `convergence-ledger.sh --mark-epoch` writes it, after a root-cause triage. It is the first round index the non-convergence epoch may count: the epoch starts at the later of the last structural round + 1 and `epoch_floor`. It follows the integer rule below and must be from 1 to the round count + 1; any other value makes the ledger invalid. An absent key leaves the epoch rule unchanged.
+
 Forward-compat rule: a missing `schema_version` reads as 1. A non-integer value is an error. Here and for every numeric ledger field the readers check (`loop_counter`, `cap`, `k` and the last round's counts), an integer is canonical decimal of at most 15 digits as jq prints it, the text bash then compares: `Infinity`, `NaN`, `1e400`, `1E+2`, `1.0` and a 16-digit value are not integers. The writer's integer arguments follow the same rule. A value above 2 prints one warning on stderr per call (each script call is a new process) and reads the known fields. Unknown root and round keys are accepted. `findings-ledger.sh` applies the same rule, and first asks `convergence-ledger.sh --last-decision` for its verdict: a ledger that reader refuses (for example one without an integer `loop_counter`, or whose last round lacks its decision fields) fails the derivation and leaves an existing findings file unchanged.
 
 ## Per-round root causes
@@ -110,6 +112,64 @@ round
 | `mechanism` | The fixer's phrase as written, at most 120 bytes. |
 | `text` | The fixer's free-form statement; never part of the key. |
 | `round` | Round number. |
+
+## Root-cause stop record
+
+`lib/root-cause-stop.sh` writes `.gauntlet/<ledger-stem>/root-cause-stop.json`. It holds the stops the root-cause rule fired: one key in two ledger-listed rounds, or a retired key in one round after its `triage_round`. A terminal ledger decision takes precedence, so such a recurrence is never recorded. Every write goes through the state-path guard and a noclobber `.root-cause-stop.tmp`. `convergence-ledger.sh --init` clears both files.
+
+Root keys:
+
+```list gauntlet-root-cause-stop-root-fields
+v
+stops
+```
+
+`v` is 1. `stops` holds one entry per recorded stop, oldest first. Entry keys:
+
+```list gauntlet-root-cause-stop-entry-fields
+key
+cluster
+status
+stop_round
+stop_head_oid
+triage_start_oid
+reopened
+escalation_reason
+triage_round
+triage_commit
+triage_path
+```
+
+| Field | Meaning |
+| --- | --- |
+| `key` | The `root_cause_key` that fired. |
+| `cluster` | `{key, label, mechanism, rounds, findings: [{finding_key, file, round}], files}`, taken from the counted rounds' rows. |
+| `status` | One of the four below. |
+| `stop_round`, `stop_head_oid` | Ledger round count and HEAD when the stop was recorded. |
+| `triage_start_oid` | HEAD when triage began. Absent before `--begin-triage` and after `--reopen`. |
+| `reopened` | `true` once the user approved a fix for an escalated stop. |
+| `escalation_reason` | Set on escalation: `needs_input`, `stop_round_uncommitted`, `dirty_tree`, `retired_key`, `interrupted_triage`, `missing_evidence` or `redesign_ci_unverified`. |
+| `triage_round` | Set on `triaged` and `waived`: the stop round. The key is retired up to that round; the latest value governs. |
+| `triage_commit`, `triage_path` | Set on `triaged`: the commit of the fix, and `fixer` or `redesign`. |
+
+Statuses:
+
+```list gauntlet-root-cause-stop-statuses
+pending_triage
+escalated
+triaged
+waived
+```
+
+`pending_triage` and `escalated` are open, and at most one stop is open. The allowed transitions are `--record` to `pending_triage` (`escalated` for a retired key), `--begin-triage` within `pending_triage`, `--escalate` and `--mark-triaged` from `pending_triage`, `--reopen` and `--resolve --as waived` from `escalated`. Any other call leaves the file unchanged.
+
+## Triage report
+
+`root-cause-stop.sh --write-triage-report` writes the post-stop fixer's report, one JSON object, to `.gauntlet/<ledger-stem>/round-N/triage-report.json`, where N is the stop round. The design delta sink collects its `design_deltas`. Its claims are not added to the ledger.
+
+## Mixed skein versions
+
+Resuming a run with an older skein build after a root-cause stop or triage is unsupported: an older build ignores `epoch_floor` and the stop record. The ledger stays at schema 2.
 
 ## Derived findings file
 
@@ -383,6 +443,8 @@ fix_oid
 root_cause_key
 ```
 
+The Pi gauntlet records no root causes, so its `root_cause_key` stays null. The root-cause stop rule and its triage are Claude and Codex only, pending a follow-up plan.
+
 Pi has no later-pass confirmation, no regression terminal and no persisted quarantine record, so it emits two statuses, in precedence order:
 
 ```list pi-findings-statuses
@@ -395,7 +457,7 @@ open
 ## What is not promised
 
 - `deferred` sees only quarantine that a `quarantine.jsonl` file or `open-guardrail8.jsonl` still records. A finding quarantined only in a round without `quarantine.jsonl` (a run older than that file, or a deleted round directory) prints `open`.
-- `root_cause_key` is always null in every file.
+- A Pi `root_cause_key` is always null.
 - A ledger without key-tracking cannot tell `claimed` or `fixed` from `open`; the findings file records `tracking: false`.
 - The gauntlet's `fix_oid` assumes the fixer commits its fixes. An uncommitted fix records null.
 - Conduct attribution of reviewer findings is approximate. The reviewer reads the staged diff before the boundary commit, and nothing in conduct pins the tree between the review and the commit, so a finding is "raised against" the phase and its `commit_sha`, not proven to be in it.

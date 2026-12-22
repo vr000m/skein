@@ -10,7 +10,8 @@
 # Pass the convergence ledger as .gauntlet/<ledger-stem>.json (absolute or
 # relative to cwd). The round directory is derived by removing .json.
 # Default: atomically replace the sibling <ledger-stem>.findings.json.
-# --table: print Markdown from that persisted file, with ledger footnotes.
+# --table: print Markdown from that persisted file, with ledger footnotes and
+#   one line per recorded root-cause stop.
 # --schema: print JSON with schema_version, fields, finding_fields, statuses.
 # Exit 0 on success, 1 on state/I/O errors, 2 on invalid arguments.
 # Errors leave stdout empty and preserve any prior findings file.
@@ -352,7 +353,7 @@ derive_findings() {
 }
 
 render_table() {
-	local report round quarantine_path legacy_quarantine=0
+	local report round quarantine_path legacy_quarantine=0 stops
 	report="$(read_object "$output_path")" || exit 1
 	for ((round = 1; round <= round_count; round++)); do
 		guard_directory "$run_dir/round-$round"
@@ -366,7 +367,10 @@ render_table() {
 			break
 		fi
 	done
-	jq -er --argjson legacy_quarantine "$legacy_quarantine" --argjson rounds "$round_count" '
+	stops="$("$SCRIPT_DIR/root-cause-stop.sh" --clusters --ledger "$ledger_path")" ||
+		fail "cannot read the root-cause stops of $ledger_path"
+	stops="$(jq -cs . <<<"$stops")" || fail "cannot collect the root-cause stops of $ledger_path"
+	jq -er --argjson legacy_quarantine "$legacy_quarantine" --argjson rounds "$round_count" --argjson stops "$stops" '
 		def cell:
 			# Bidi marks, embeddings, overrides and isolates in untrusted
 			# finding text would reorder how a reader sees the row.
@@ -381,7 +385,10 @@ render_table() {
 			(.findings[] | "| \(.id | cell) | \(.status | cell) | \((.file // "—") | cell) | \((.summary // "—") | short | cell) |"),
 			(if .tracking or $rounds == 0 or (.findings | length) == 0 then empty
 			 else "", "Key tracking was unavailable. Only open and deferred statuses are shown." end),
-			(if $legacy_quarantine > 0 then "", "The last round recorded \($legacy_quarantine) quarantined findings. Rounds without a per-finding quarantine file can list some of them as open." else empty end)
+			(if $legacy_quarantine > 0 then "", "The last round recorded \($legacy_quarantine) quarantined findings. Rounds without a per-finding quarantine file can list some of them as open." else empty end),
+			(if ($stops | length) > 0 then "", ($stops[]
+				| "- Root-cause stop \(.key[0:8] | cell) (\(.status | cell)), rounds \([.rounds[]? | tostring] | join(", ") | cell): \((.label // "—") | cell): \((.mechanism // "—") | cell)")
+			 else empty end)
 		] | join("\n") end
 	' <<<"$report"
 }

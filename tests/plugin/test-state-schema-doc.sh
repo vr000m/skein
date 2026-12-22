@@ -130,6 +130,52 @@ jq -c '.claimed[]' "$RC_ROUND/fixer-report.json" |
 jq -r 'keys_unsorted[]' "$RC_ROUND/root-causes.jsonl" >"$WORK/rc-row.txt"
 assert_list "gauntlet-root-cause-row-fields" "$PAGE" gauntlet-root-cause-row-fields "$WORK/rc-row.txt" ordered
 
+# --- root-cause stop record: one stop driven through every entry field --------
+RS_CHECKOUT="$WORK/root-cause-stop"
+RS_LEDGER="$RS_CHECKOUT/.gauntlet/ledger.json"
+RS_RUN="$RS_CHECKOUT/.gauntlet/ledger"
+git init -q "$RS_CHECKOUT"
+rs_git() { git -C "$RS_CHECKOUT" -c user.name=t -c user.email=t@example.invalid "$@"; }
+rs_git commit -q --allow-empty -m base
+mkdir -p "$RS_CHECKOUT/.gauntlet"
+(cd "$RS_CHECKOUT" && "$LIB/convergence-ledger.sh" --init --ledger "$RS_LEDGER" --target t >/dev/null)
+for rs_n in 1 2; do
+	mkdir -p "$RS_RUN/round-$rs_n"
+	printf '{"v":1,"finding_key":"fk","file":"a.sh","root_cause_key":"%s","label":"other","mechanism":"m","text":"t","round":%s}\n' \
+		"$(printf '1%.0s' {1..64})" "$rs_n" >"$RS_RUN/round-$rs_n/root-causes.jsonl"
+	(cd "$RS_CHECKOUT" && "$LIB/convergence-ledger.sh" --ledger "$RS_LEDGER" --target t \
+		--count "$((3 - rs_n))" --structural 0 --local 1 --pass-type full --quarantine 0 >/dev/null)
+done
+rs() { "$LIB/root-cause-stop.sh" "$@" --ledger "$RS_LEDGER" >/dev/null; }
+rs_head() { rs_git rev-parse HEAD; }
+rs --record --head-oid "$(rs_head)"
+rs --escalate --reason needs_input
+rs --reopen
+rs --begin-triage --start-oid "$(rs_head)"
+rs_git commit -q --allow-empty -m fix
+rs --mark-triaged --commit "$(rs_head)" --path fixer
+jq -r 'keys_unsorted[]' "$RS_RUN/root-cause-stop.json" >"$WORK/rs-root.txt"
+jq -r '.stops[0] | keys_unsorted[]' "$RS_RUN/root-cause-stop.json" >"$WORK/rs-entry.txt"
+grep -A2 '\.status | \. == ' "$LIB/root-cause-stop.sh" | grep -oE '\. == "[a-z_]+"' |
+	cut -d'"' -f2 >"$WORK/rs-status.txt"
+assert_list "gauntlet-root-cause-stop-root-fields" "$PAGE" gauntlet-root-cause-stop-root-fields "$WORK/rs-root.txt" ordered
+assert_list "gauntlet-root-cause-stop-entry-fields" "$PAGE" gauntlet-root-cause-stop-entry-fields "$WORK/rs-entry.txt" set
+assert_list "gauntlet-root-cause-stop-statuses" "$PAGE" gauntlet-root-cause-stop-statuses "$WORK/rs-status.txt" set
+
+# shellcheck disable=SC2016  # the backticks are Markdown, not expansions
+for rs_sentence in \
+	'`.gauntlet/<ledger-stem>/round-N/triage-report.json`' \
+	'`epoch_floor` is an optional root key' \
+	'must be from 1 to the round count + 1' \
+	'Resuming a run with an older skein build after a root-cause stop or triage is unsupported' \
+	'The Pi gauntlet records no root causes, so its `root_cause_key` stays null. The root-cause stop rule and its triage are Claude and Codex only'; do
+	if grep -qF -- "$rs_sentence" "$PAGE"; then
+		pass "the page states: $rs_sentence"
+	else
+		fail "the page lacks: $rs_sentence"
+	fi
+done
+
 # --- findings-ledger.sh --schema and a fixture findings.json ----------------
 SCHEMA="$WORK/schema.json"
 bash "$LIB/findings-ledger.sh" --schema >"$SCHEMA"

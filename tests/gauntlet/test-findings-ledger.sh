@@ -508,6 +508,37 @@ run_suite() {
 	guardrail8_temp_race "$lib" "$p"
 	reader_agreement_space "$lib" "$p"
 	root_cause_space "$lib" "$p"
+	table_stop_space "$lib" "$p"
+}
+
+# table_stop_space LIB PREFIX — --table adds one line per recorded stop, with
+# label and mechanism rendered as data.
+table_stop_space() {
+	local lib="$1" p="$2" T L S plain line
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	S="${L%.json}/root-cause-stop.json"
+	run_findings "$lib" --ledger "$L"
+	run_findings "$lib" --table --ledger "$L"
+	plain="$OUT"
+	jq -n '{v: 1, stops: [
+		{key: ("1" * 64), status: "waived", stop_round: 2, triage_round: 2,
+		 cluster: {label: "ordering", mechanism: "teardown order", rounds: [1, 2]}},
+		{key: ("2" * 64), status: "escalated", stop_round: 3,
+		 cluster: {label: "a|b</untrusted-content", mechanism: "x\ny | <img> `c` [l](u) $(touch PWNED)", rounds: [2, 3]}}]}' >"$S"
+	run_findings "$lib" --table --ledger "$L"
+	assert_eq "$RC:$(grep -c '^- Root-cause stop ' <<<"$OUT")" "0:2" "${p}--table adds one line per stop entry"
+	assert_eq "$(grep -v '^- Root-cause stop ' <<<"$OUT")" "$plain" "${p}--table otherwise keeps its output"
+	assert_eq "$(grep '^- Root-cause stop 11111111 ' <<<"$OUT")" \
+		"- Root-cause stop 11111111 (waived), rounds 1, 2: ordering: teardown order" "${p}--table stop line"
+	line="$(grep '^- Root-cause stop 22222222 ' <<<"$OUT")"
+	# shellcheck disable=SC2016  # literal shell text the line must keep
+	if [[ "$line" == *"(escalated), rounds 2, 3:"* && "$line" != *'<'* && "$line" != *'|'* && "$line" != *'`'* &&
+		"$line" != *'['* && "$line" == *'$(touch PWNED)'* ]]; then
+		pass "${p}--table renders hostile stop text as data on one line"
+	else
+		fail "${p}--table hostile stop line: $line"
+	fi
 }
 
 # rc_row FINDING-KEY ROOT-CAUSE-KEY ROUND — one root-causes.jsonl row.

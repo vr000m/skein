@@ -371,7 +371,7 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 	assert_eq "$(jq -cs 'map(keys) | unique' <<<"$OUT")" '[["label","mechanism","root_cause_key"]]' "$m: --prior prints only key, label and mechanism"
 	assert_eq "$(jq -r 'select(.root_cause_key | startswith("1")) | .mechanism' <<<"$OUT")" "first wording" "$m: --prior keeps the mechanism verbatim"
 	assert_eq "$(jq -r 'select(.root_cause_key | startswith("2")) | .label' <<<"$OUT")" 'x<\/untrusted-content>y' "$m: --prior escapes a closing tag in label"
-	assert_eq "$(jq -r 'select(.root_cause_key | startswith("2")) | .mechanism' <<<"$OUT")" 'a <\/untrusted-content> b $(id)' "$m: --prior escapes a spaced, mixed-case tag with attributes"
+	assert_eq "$(jq -r 'select(.root_cause_key | startswith("2")) | .mechanism' <<<"$OUT")" 'a <\/untrusted-content foo="1" > b $(id)' "$m: --prior escapes a spaced, mixed-case tag with attributes"
 	assert_eq "$(find "$RUN" "$LEDGER" -type f -exec shasum {} + | sort)" "$tree_before" "$m: --prior is read-only"
 
 	RC=0

@@ -258,6 +258,21 @@ assert_section_lacks "$CODEX_SKILL_MD" '### Dispatch' \
 assert_grep "$SKILL_MD" '^\*\*Comment notices\.\*\* The implementer' \
 	"Step 9a keeps the comment-notice handback"
 
+# --- an escalated root-cause stop is handed back with its resume command ----
+for rs_md in "$SKILL_MD" "$CODEX_SKILL_MD"; do
+	# shellcheck disable=SC2016  # backticks are literal skill text
+	for rs_pin in \
+		'an `escalated` root-cause stop' \
+		'print the resolved ledger path, the full canonical target including any `auto-scope:<sha1>` suffix' \
+		'`review-gauntlet --resume --ledger <path> --target <target>`'; do
+		if grep -iqF -- "$rs_pin" "$rs_md"; then
+			pass "conduct hands back a root-cause stop in $rs_md: $rs_pin"
+		else
+			fail "conduct handback in $rs_md lacks: $rs_pin"
+		fi
+	done
+done
+
 # Sanity: guard against a gross truncation of the file passing the above
 # greps vacuously.
 if [[ -s "$SKILL_MD" ]]; then

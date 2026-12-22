@@ -27,6 +27,7 @@ set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 SKILL_MD="$ROOT_DIR/plugins/skein/skills/fan-out/SKILL.md"
+CODEX_SKILL_MD="$ROOT_DIR/plugins/skein-codex/skills/fan-out/SKILL.md"
 
 pass_count=0
 fail_count=0
@@ -163,6 +164,25 @@ if grep -Eqi -- 'no gauntlet|unchanged|opt.in' <<<"$phase6_to_7"; then
 else
 	fail "Phase 6 section does not document strict opt-in behaviour"
 fi
+
+# --- an escalated root-cause stop is handed back with its resume command ----
+require_file "$CODEX_SKILL_MD" || exit 1
+for rs_md in "$SKILL_MD" "$CODEX_SKILL_MD"; do
+	# shellcheck disable=SC2016  # backticks are literal skill text
+	for rs_pin in \
+		'an `escalated` root-cause stop' \
+		'print the resolved ledger path, the full canonical target including any `auto-scope:<sha1>` suffix' \
+		'`review-gauntlet --resume --ledger <path> --target <target>`'; do
+		if grep -iqF -- "$rs_pin" "$rs_md"; then
+			pass "fan-out hands back a root-cause stop in $rs_md: $rs_pin"
+		else
+			fail "fan-out handback in $rs_md lacks: $rs_pin"
+		fi
+	done
+	# shellcheck disable=SC2016  # backticks are literal skill text
+	assert_grep "$rs_md" 'an `escalated` root-cause stop, hand back as `awaiting_user`' \
+		"fan-out hands an escalated stop back as awaiting_user in $rs_md"
+done
 
 # --- Sanity: guard against a gross truncation of the file passing the
 # above greps vacuously. -----------------------------------------------

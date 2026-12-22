@@ -2204,13 +2204,15 @@ r7g2b_extra="$(
 r7g2b_expected="finding-key.sh
 claimed-findings.sh
 root-cause-key.sh
+decisions-active.sh
+lib/decisions-common.sh
 render-report.py
 report-hook.sh"
 if [[ "$r7g2b_extra" != "$r7g2b_expected" ]]; then
 	r7g2b_bad="$r7g2b_bad [bundle_extra_for review-gauntlet = '$r7g2b_extra', expected '$r7g2b_expected']"
 fi
 if [[ -z "$r7g2b_bad" ]]; then
-	pass "R7-G2b: the authored guard sources no generated lib, and review-gauntlet's bundle extras are still exactly finding-key.sh + claimed-findings.sh + root-cause-key.sh + the report pair"
+	pass "R7-G2b: the authored guard sources no generated lib, and review-gauntlet's bundle extras are still exactly finding-key.sh + claimed-findings.sh + root-cause-key.sh + the decision selector pair + the report pair"
 else
 	fail "R7-G2b:$r7g2b_bad"
 fi

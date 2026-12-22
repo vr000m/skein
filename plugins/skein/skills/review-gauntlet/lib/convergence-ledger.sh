@@ -39,8 +39,8 @@
 # A fresh ledger has zero rounds, so any pre-existing `<ledger-stem>/` is a
 # prior run's stale round dir and would collide with the new run's `round-1/`.
 # Both `--init` and `--init --force` therefore remove it, including the
-# writer-owned `open-guardrail8.jsonl`, `seam-tripwire.json`, and
-# `.seam-tripwire.tmp` files, and remove the stale siblings
+# writer-owned `open-guardrail8.jsonl`, `seam-tripwire.json`,
+# `.seam-tripwire.tmp`, `root-cause-stop.json` and `.root-cause-stop.tmp` files, and remove the stale siblings
 # `<ledger-stem>.report.html` and `<ledger-stem>.findings.json`, after the ledger-path guards pass and right
 # before they write the fresh ledger — but only when the ledger's parent dir is
 # named `.gauntlet`. Recognized owned entries are removed individually; unknown
@@ -65,6 +65,10 @@
 # (`flock` is not available on macOS) for a hazard no current flow can
 # reach, so this is documented rather than defended. Revisit only if a
 # parallel-gauntlet mode is ever designed.
+#
+# --mark-epoch sets the top-level `epoch_floor` to the next round's index, so
+# the non-convergence epoch starts no earlier than that round. It records no
+# round, and a rerun at the same round count leaves the ledger unchanged.
 #
 #   continue | restart | confirm | success | success_with_quarantine
 #       | regression | cap | non-converge
@@ -158,7 +162,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The conductor is the source of these run-directory filenames, including its
 # exact atomic-write temp name. Keep every writer-owned file in one list so
 # cleanup validation and guarding cannot drift onto different hardcoded sets.
-RUN_DIR_OWNED_FILES=("open-guardrail8.jsonl" "seam-tripwire.json" ".seam-tripwire.tmp")
+RUN_DIR_OWNED_FILES=("open-guardrail8.jsonl" "seam-tripwire.json" ".seam-tripwire.tmp" "root-cause-stop.json" ".root-cause-stop.tmp")
 # open-guardrail8.jsonl as it stood when round N began, kept in round-N/.
 # findings-ledger.sh reads the same name.
 GUARDRAIL8_BASE="open-guardrail8.base.jsonl"
@@ -173,6 +177,7 @@ usage: convergence-ledger.sh --init --ledger <path> --target <target> [--force] 
               --review-base <oid> --review-head <oid> --review-branch <name>
        convergence-ledger.sh --run-dir --ledger <path>
        convergence-ledger.sh --prepare-round <N> --ledger <path>
+       convergence-ledger.sh --mark-epoch --ledger <path>
        convergence-ledger.sh --last-decision --ledger <path> [--target <target>] [--cap 10] [--k 2]
        convergence-ledger.sh --ledger <path> [--target <target>] --count <N> --structural <N> \
               --local <N> --pass-type <full|confirm> --quarantine <N> \
@@ -247,6 +252,13 @@ while [[ $# -gt 0 ]]; do
 			exit 2
 		fi
 		MODE="run-dir"
+		;;
+	--mark-epoch)
+		if [[ "$MODE" != "append" && "$MODE" != "mark-epoch" ]]; then
+			echo "convergence-ledger: --mark-epoch cannot be combined with another mode" >&2
+			exit 2
+		fi
+		MODE="mark-epoch"
 		;;
 	--prepare-round)
 		if [[ "$MODE" != "append" && "$MODE" != "prepare-round" ]]; then
@@ -628,11 +640,13 @@ validate_ledger_root_fields() {
 		      and (.base_oid | control_free and test("^[0-9a-f]{40}([0-9a-f]{24})?$"))
 		      and (.head_oid | control_free and test("^[0-9a-f]{40}([0-9a-f]{24})?$"))
 		      and (.branch | control_free)))
+		and (($root | has("epoch_floor") | not) or
+		     ($root.epoch_floor | is_int and . >= 1 and . <= (($root.rounds | length) + 1)))
 		and all(["cap", "k"][];
 			. as $f
 			| ($root[$f] == null) or ($root[$f] | is_int))
 	' "$ledger_path" >/dev/null 2>&1; then
-		echo "convergence-ledger: ledger at $ledger_path has malformed root fields (loop_counter must be a non-negative integer; cap and k, when present, must be non-negative integers)" >&2
+		echo "convergence-ledger: ledger at $ledger_path has malformed root fields (loop_counter must be a non-negative integer; cap and k, when present, must be non-negative integers; epoch_floor, when present, must be an integer from 1 to the round count + 1)" >&2
 		exit 2
 	fi
 }
@@ -744,7 +758,7 @@ round_dir_is_runtime_owned() {
 		[[ -f "$entry" && ! -L "$entry" ]] || return 1
 		name="${entry##*/}"
 		case "$name" in
-		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | root-causes.jsonl | .root-causes.tmp | "$GUARDRAIL8_BASE" | "$GUARDRAIL8_TMP_PREFIX".??????) ;;
+		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | root-causes.jsonl | .root-causes.tmp | triage-report.json | .triage-report.tmp | "$GUARDRAIL8_BASE" | "$GUARDRAIL8_TMP_PREFIX".??????) ;;
 		*) return 1 ;;
 		esac
 	done
@@ -1097,7 +1111,9 @@ decision_from_ledger() {
 	# 5. Non-convergence: running-minimum stall scoped to the current epoch.
 	epoch_stats="$(jq -c '
 		(.rounds | to_entries | map(select(.value.structural_tally > 0)) | last | .key) as $restart_idx
-		| (if $restart_idx == null then .rounds else .rounds[($restart_idx + 1):] end) as $epoch
+		| ([(if $restart_idx == null then 0 else $restart_idx + 1 end),
+		    ((.epoch_floor // 1) - 1)] | max) as $epoch_start
+		| .rounds[$epoch_start:] as $epoch
 		| {
 			epoch_len: ($epoch | length),
 			streak: ($epoch
@@ -1179,6 +1195,29 @@ bind_review_scope() {
 	mv -- "$tmp" "$LEDGER_PATH"
 }
 
+mark_epoch() {
+	local tmp
+	assert_fresh_ledger_path "$LEDGER_PATH"
+	if [[ ! -f "$LEDGER_PATH" || ! -r "$LEDGER_PATH" ]]; then
+		echo "convergence-ledger: ledger not found or unreadable at $LEDGER_PATH" >&2
+		exit 4
+	fi
+	validate_ledger_shape "$LEDGER_PATH"
+	validate_ledger_root_fields "$LEDGER_PATH"
+	check_target_match "$LEDGER_PATH" "$TARGET"
+	if jq -e '.epoch_floor == (.rounds | length) + 1' "$LEDGER_PATH" >/dev/null; then
+		return 0
+	fi
+	tmp="$(mktemp "$(dirname "$LEDGER_PATH")/.ledger.XXXXXX")"
+	if ! jq '.epoch_floor = (.rounds | length) + 1' "$LEDGER_PATH" >"$tmp"; then
+		rm -f -- "$tmp"
+		echo "convergence-ledger: cannot set epoch_floor" >&2
+		exit 2
+	fi
+	assert_fresh_ledger_path "$LEDGER_PATH"
+	mv -- "$tmp" "$LEDGER_PATH"
+}
+
 REVIEW_SCOPE_ARG_COUNT=$((REVIEW_BASE_SEEN + REVIEW_HEAD_SEEN + REVIEW_BRANCH_SEEN))
 validate_common_args
 gc_have_jq
@@ -1241,6 +1280,13 @@ run-dir)
 	fi
 	mkdir -p "$run_dir"
 	printf '%s\n' "$run_dir"
+	;;
+mark-epoch)
+	if [[ "$FORCE" -eq 1 || "$ROUND_ARG_SEEN" -eq 1 ]]; then
+		echo "convergence-ledger: --mark-epoch cannot use --force or round-input flags" >&2
+		exit 2
+	fi
+	mark_epoch
 	;;
 prepare-round)
 	ledger_name="${LEDGER_PATH##*/}"

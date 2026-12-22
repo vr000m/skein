@@ -130,6 +130,7 @@ gauntlet-tests-b:
     bash tests/gauntlet/test-findings-ledger.sh
     bash tests/gauntlet/test-root-cause-key.sh
     bash tests/gauntlet/test-write-root-causes.sh
+    bash tests/gauntlet/test-root-cause-stop-rule.sh
     bash tests/gauntlet/test-status-row.sh
     bash tests/gauntlet/test-render-report.sh
     bash tests/gauntlet/test-report-shape-claude.sh
