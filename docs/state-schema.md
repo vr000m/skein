@@ -152,7 +152,7 @@ root_cause_key
 | `round_found`, `round_claimed`, `round_fixed` | Round numbers. `round_claimed` is the latest claiming round; `round_fixed` is the round whose full pass promoted the key, replayed from the ledger promotion rule. Null when not applicable. Also null when the replay cannot name one round: a version 1 ledger (unstamped, or stamped 1) can hold 0.16.1 rounds that stored an omitted `--present-keys` as an empty `present_keys` without `present_supplied`, so such a round is replayed both ways and a key keeps a round only when every replay consistent with `fixed_keys` and `pending_claims` agrees. |
 | `found_at_oid` | HEAD at the start of the round that first found the finding, from `oids.json`. |
 | `fix_oid` | HEAD after the fixer and applier commits of the latest claiming round. Set only for `claimed`, `fixed` and `regressed`, and null when that round committed nothing. |
-| `root_cause_key` | Always null. Reserved so the record shape stays stable. |
+| `root_cause_key` | The key on this finding's row in the `round_claimed` round's [`root-causes.jsonl`](#per-round-root-causes). Nullable: null for a trivial or unreported claim, for an unclaimed finding, and whenever that round has no row for the key. The Pi writer always writes null. |
 
 Statuses, in precedence order (first match wins):
 

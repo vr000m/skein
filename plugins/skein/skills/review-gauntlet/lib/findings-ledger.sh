@@ -24,6 +24,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/gauntlet-common.sh"
 # shellcheck source=plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
 . "$SCRIPT_DIR/state-path-guard.sh"
+# shellcheck source=plugins/skein/skills/review-gauntlet/lib/root-causes-common.sh disable=SC1091
+. "$SCRIPT_DIR/root-causes-common.sh"
 
 LEDGER_SCHEMA_VERSION=2
 FINDINGS_SCHEMA_VERSION=1
@@ -176,7 +178,7 @@ warn_unusable_report() {
 }
 
 collect_round_files() {
-	local round dir reconciled rows quarantine oids
+	local round dir reconciled rows quarantine oids causes
 	for ((round = 1; round <= round_count; round++)); do
 		dir="$run_dir/round-$round"
 		guard_directory "$dir"
@@ -194,10 +196,12 @@ collect_round_files() {
 		fi
 		quarantine="$(read_optional_rows "$dir/quarantine.jsonl")" || return 1
 		oids="$(read_optional_object "$dir/oids.json")" || return 1
+		causes="$(root_causes_read_round "$run_dir" "$round")" || fail "cannot read $dir/root-causes.jsonl"
+		causes="$(jq -cs . <<<"$causes")" || fail "cannot collect $dir/root-causes.jsonl"
 		if [[ "$reconciled" == null || "$rows" == null ]]; then
 			rows=null
 		fi
-		printf '{"rows":%s,"quarantine":%s,"oids":%s}\n' "$rows" "$quarantine" "$oids"
+		printf '{"rows":%s,"quarantine":%s,"oids":%s,"causes":%s}\n' "$rows" "$quarantine" "$oids" "$causes"
 	done
 }
 
@@ -339,7 +343,9 @@ derive_findings() {
 							and ($claim_oids.start_oid | oid // null) != null
 							and $claim_oids.end_oid != $claim_oids.start_oid
 						then ($claim_oids.end_oid | oid // null) else null end),
-					root_cause_key: null
+					root_cause_key: (if $claim == null then null
+						else (first($files[$claim - 1].causes[] | select(.finding_key == $key) | .root_cause_key) // null)
+						end)
 				}]
 		}
 	'

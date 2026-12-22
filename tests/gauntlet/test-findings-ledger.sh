@@ -507,6 +507,133 @@ run_suite() {
 	legacy_stamp_space "$lib" "$p"
 	guardrail8_temp_race "$lib" "$p"
 	reader_agreement_space "$lib" "$p"
+	root_cause_space "$lib" "$p"
+}
+
+# rc_row FINDING-KEY ROOT-CAUSE-KEY ROUND — one root-causes.jsonl row.
+rc_row() {
+	jq -cn --arg f "$1" --arg k "$2" --argjson round "$3" \
+		'{v: 1, finding_key: $f, file: "src/x.sh", root_cause_key: $k, label: "label", mechanism: "mechanism", text: "text", round: $round}'
+}
+
+# filled_keys FILE — {finding key prefix: root_cause_key} for the non-null ones.
+filled_keys() {
+	jq -cS '[.findings[] | select(.root_cause_key != null) | {key: .key[0:6], value: .root_cause_key}] | from_entries' "$1"
+}
+
+# root_cause_space LIB PREFIX — root_cause_key comes from the root-causes.jsonl
+# of the round_claimed round and from nothing else. Claims in the main fixture:
+# round 1 a1 b2 c3 d4, round 2 18, round 3 d4 29.
+root_cause_space() {
+	local lib="$1" p="$2" T L F R ka kb k18 kold knew kother
+	ka="$(printf 'a%.0s' {1..64})"
+	kb="$(printf 'b%.0s' {1..64})"
+	k18="$(printf '1%.0s' {1..64})"
+	kold="$(printf '2%.0s' {1..64})"
+	knew="$(printf '3%.0s' {1..64})"
+	kother="$(printf '4%.0s' {1..64})"
+	local a1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+	local b2=b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+	local c3=c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+	local d4=d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4
+	local e5=e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5
+	local k1818=1818181818181818181818181818181818181818
+
+	# --- no root-cause files: byte-identical to the pre-root-cause output ---
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	F="$T/.gauntlet/ledger.findings.json"
+	R="$T/.gauntlet/ledger"
+	run_findings "$lib" --ledger "$L"
+	if cmp -s "$F" "$FIXTURES/main/expected.findings.raw.json"; then
+		pass "${p}a ledger without root-cause files derives byte-identically"
+	else
+		fail "${p}a ledger without root-cause files no longer derives byte-identically"
+	fi
+	assert_eq "$ERR" "" "${p}a missing root-causes.jsonl is not an error or a warning"
+
+	# A root_cause the fixer reported counts only once it is in a round file.
+	jq -n --arg k "$a1" --arg rc "$ka" \
+		'{claimed: [{key: $k, root_cause_key: $rc, root_cause: {label: "label", mechanism: "mechanism", text: "text"}}]}' \
+		>"$R/round-1/fixer-report.json"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(filled_keys "$F")" '{}' "${p}a root_cause in fixer-report.json with no round file leaves the key null"
+
+	# --- round files fill the key from the claiming round only -------------
+	{
+		rc_row "$a1" "$ka" 1
+		rc_row "$b2" "$kb" 1
+		rc_row "$d4" "$kold" 1
+		rc_row "$e5" "$kother" 1
+	} >"$R/round-1/root-causes.jsonl"
+	{
+		rc_row "$k1818" "$k18" 2
+		rc_row "$a1" "$kother" 2
+		rc_row "$c3" "$kother" 2
+	} >"$R/round-2/root-causes.jsonl"
+	rc_row "$d4" "$knew" 3 >"$R/round-3/root-causes.jsonl"
+	local before after want
+	before="$(cd "$R" && shasum -a 256 round-*/root-causes.jsonl)"
+	run_findings "$lib" --ledger "$L"
+	after="$(cd "$R" && shasum -a 256 round-*/root-causes.jsonl)"
+	assert_eq "$RC" "0" "${p}a run with root-cause files derives"
+	assert_eq "$ERR" "" "${p}well-formed root-cause files warn about nothing"
+	want="$(jq -cnS --arg a "$ka" --arg b "$kb" --arg c "$knew" --arg d "$k18" \
+		'{a1a1a1: $a, b2b2b2: $b, d4d4d4: $c, "181818": $d}')"
+	assert_eq "$(filled_keys "$F")" "$want" "${p}root_cause_key is the round_claimed round's row, null for every other finding"
+	assert_eq "$(jq -S '.findings |= map(.root_cause_key = null)' "$F")" \
+		"$(jq -S . "$FIXTURES/main/expected.findings.json")" "${p}root-cause files change no other field"
+	assert_eq "$(jq -r '.schema_version' "$F")" "1" "${p}schema_version stays 1 with root_cause_key filled"
+	assert_eq "$after" "$before" "${p}the derivation never writes a root-causes.jsonl"
+
+	rm -f "$R/round-3/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}an earlier round's key is not used when the claiming round has none"
+	rc_row "$c3" "$kother" 3 >"$R/round-3/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}a claiming round's file without a row for the finding leaves the key null"
+
+	# The reader takes a row's round from its directory, not from the row.
+	rc_row "$d4" "$knew" 1 >"$R/round-3/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "\"$knew\"" "${p}a row's own round field does not move it to another round"
+
+	# --- only ledger-listed rounds are read --------------------------------
+	mkdir -p "$R/round-4"
+	printf '{broken\n' >"$R/round-4/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$RC|$ERR" "0|" "${p}a round the ledger does not list is not read"
+	rm -rf "$R/round-4"
+
+	# --- shared reader: blank line, malformed rows, valid row ---------------
+	{
+		printf '\n{broken\n'
+		rc_row "$d4" "not-a-key" 3
+		printf ' \t\n'
+		rc_row "$d4" "$knew" 3
+	} >"$R/round-3/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$RC" "0" "${p}malformed root-cause rows do not fail the derivation"
+	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "\"$knew\"" "${p}the valid row beside blank and malformed rows keeps its key"
+	if [[ "$ERR" == *"skipping 2 malformed row(s)"* ]]; then
+		pass "${p}malformed root-cause rows are warned about"
+	else
+		fail "${p}malformed root-cause rows were not warned about (err='$ERR')"
+	fi
+
+	# --- shared reader: a symlinked round file is not read ------------------
+	rc_row "$d4" "$knew" 3 >"$T/outside-root-causes.jsonl"
+	rm -f "$R/round-3/root-causes.jsonl"
+	ln -s "$T/outside-root-causes.jsonl" "$R/round-3/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$RC" "0" "${p}a symlinked root-causes.jsonl does not fail the derivation"
+	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}a symlinked root-causes.jsonl supplies no key"
+	assert_eq "$(field_of "$F" a1a1a1 root_cause_key)" "\"$ka\"" "${p}a symlinked file in one round keeps the other rounds' keys"
+	if [[ "$ERR" == *warning*"round-3/root-causes.jsonl"* ]]; then
+		pass "${p}a symlinked root-causes.jsonl is warned about"
+	else
+		fail "${p}a symlinked root-causes.jsonl was not warned about (err='$ERR')"
+	fi
 }
 
 # reader_agreement_space LIB PREFIX — findings-ledger.sh publishes a findings

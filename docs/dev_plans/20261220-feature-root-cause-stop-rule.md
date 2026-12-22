@@ -438,7 +438,7 @@ Context lifecycle — what enters context at each step, and whether it clears or
 
 ## Progress
 
-- [ ] Phase 1: Capture root causes per round
+- [x] Phase 1: Capture root causes per round
 - [ ] Phase 2: Fill `root_cause_key` in the findings ledger
 - [ ] Phase 3: Stop rule, stop record and post-stop triage
 - [ ] Phase 4: Dogfood on the installed branch (operator-run)
