@@ -1,6 +1,6 @@
 # Task: Root-cause key and stop rule for review-gauntlet
 
-**Status**: Not Started
+**Status**: In Progress
 **Component**: review-skills
 **Plan format**: 2
 <!-- Informational header field. It sits above the review marker and is signed. Absence means format 1. -->
@@ -455,6 +455,9 @@ Context lifecycle — what enters context at each step, and whether it clears or
 - 2026-12-21 review-plan run 20261222T000637Z: 1 Critical, 14 Important, 12 Minor, 8 of them Contradictions (27 in all, down from 39). Verified by hand: the R7-G2b exact allowlist (`test-gate-timeout.sh:2205`), `conduct/parser.py` not stripping backticks, and an explicit `--resume` refusing a moved head (`SKILL.md:47`, stored head set at `--init`). User chose "all"; five grilled decisions accepted (R21–R25: stop-answer resume path and handback, named escalation reasons and the reopened-stop entry, `--clusters` from the stop record, post-triage crash repair, redesign-path CI). The other 22 findings took the lenses' suggested fixes, listed under R25. Findings JSON: `.review-plan/latest-claude.json` (run `.review-plan/lenses/20261222T000637Z/`).
 
 - 2026-12-22 Phase 4 dogfood deferred: the operator resumed conduct with `--no-tests` and chose to skip the operator-run dogfood. No plugin reinstall, no installed-copy `rg` check and none of cases (a)–(j) ran, so the null-`end_oid` stop-round rate is unrecorded. The stop rule is covered by the deterministic suites only; run the dogfood before relying on automatic triage.
+
+- 2026-12-23 review-gauntlet round 1 (auto-chained from conduct): 18 actionable findings (Codex 5 Important; deep-review 13; security-review 0). Halted under Guardrail 1: the first Codex-half fix compared `review_scope.branch` on the stop-answer path, against R21, and a triage-report attempt binding needed an upgrade policy. Grilled the same day, all four accepted: (D1) `--record` stores `stop_branch` and the stop-answer path requires symbolic HEAD to equal it, never `review_scope`; (D2) the sink collects a round's triage report only for a `triaged` fixer stop at that round, with per-stop report files and the legacy name still read; (D3) four findings deferred to `docs/BACKLOG.md` as known limitations and carried as gauntlet quarantine; (D4) keep the other eight fixes, rework the two, re-review, align the Claude mirror and commit only on green `just ci`. D1 and D2 are in-contract design deltas, so the marker stands.
+- Known limitations (deferred, D3): direct `--resume --ledger --target` cannot recover a run interrupted after `--check` but before `--record`, or after a waived stop; `--scope-check` reimplements the plan-scope-detect fence and heading parser with no equivalence test; `--resume --repair-triage` is a second ledger-direct entry beside the stop-answer entry; other firing keys are dropped at `--record`, so a resumed run and an uninterrupted run can record them at different rounds.
 
 ## Promoted Decisions
 

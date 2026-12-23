@@ -46,3 +46,12 @@ Convention: group by originating feature. When an item lands, move it to the rel
 ## CI restructure (from `docs/dev_plans/20261201-feature-ci-restructure.md`)
 
 - **Pin workflow action refs to commit SHAs** — `.github/workflows/ci.yml` uses `actions/checkout@v4`, `astral-sh/setup-uv@v6`, `extractions/setup-just@v3` and `actions/setup-node@v4`, which float on major tags; a retagged release changes what CI runs with no repo change. The plan and the AGENTS.md **Pins** paragraph keep action refs outside the pin policy, so pinning them is a policy change, not a fix. SHAs resolved on 2026-12-03 for the current tags: `actions/checkout` v4 `11d5960a326750d5838078e36cf38b85af677262`, `astral-sh/setup-uv` v6 `d0cc045d04ccac9d8b7881df0226f9e82c39688e`, `extractions/setup-just` v3 `f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b`, `actions/setup-node` v4 `49933ea5288caeca8642d1e84afbd3f7d6820020`. Pinning also needs `tests/ci/test-tool-pins.sh`'s `FLOATING_ACTIONS` list and the AGENTS.md wording changed. (Round 3 of `review-gauntlet`, quarantined.)
+
+## Root-cause stop rule (from `docs/dev_plans/20261220-feature-root-cause-stop-rule.md`)
+
+Deferred from review-gauntlet round 1 as quarantined Guardrail 1 conflicts with the plan; each needs a plan decision first.
+
+- **Direct resume gaps** — `--resume --ledger --target` admits only an open stop, so a run interrupted after `--check` but before `--record`, or after a waived stop, has no documented recovery once HEAD has advanced into a new auto-scope generation.
+- **Duplicate plan parser** — `root-cause-stop.sh --scope-check` reimplements `scripts/plan-scope-detect.sh`'s fence and column-zero heading logic; share one scanner (it needs a fence-membership result) or pin equivalence with a fixture test.
+- **Two ledger-direct entries** — `--resume --repair-triage` sits beside the stop-answer entry and the user must know the stop state to pick one; fold both into one entry that reads the stop record and dispatches.
+- **Other firing keys at `--record`** — only the lowest firing key is recorded; a resumed run reruns `--check` before any gate and records the next key one round earlier than an uninterrupted run would. Pick one rule and test two keys firing across a triage.
