@@ -359,7 +359,11 @@ run_quick_no_report_probe() {
 		design_delta_quick_round="$round_n"
 		run_design_delta_sink
 	) >"$repo/quick-none.out" 2>"$repo/quick-none.err"
-	grep -Fxq 'Design deltas: none' "$repo/quick-none.out"
+	# The prepared quick round names one mandatory report, so its absence is
+	# unknown collection, never a known-empty result.
+	! grep -Fq 'Design deltas: none' "$repo/quick-none.out" &&
+		grep -Fq 'warning: missing quick-mode fixer report:' "$repo/quick-none.err" &&
+		grep -Fq 'Design deltas: unknown' "$repo/quick-none.err"
 }
 
 run_quick_scope_generation_probe() {
@@ -1060,7 +1064,7 @@ else
 fi
 
 if run_quick_no_report_probe "$QUICK_FN" "$SINK_FN"; then
-	pass "quick mode without a fixer report prints Design deltas: none"
+	pass "quick mode without its prepared fixer report reports unknown, never none"
 else
 	fail "quick-mode no-report terminal output"
 fi
@@ -1171,6 +1175,18 @@ if run_quick_round_probe "$QUICK_FN" "$quick_mutant"; then
 	fail "mutation quick-round collection survived its regression probe"
 else
 	pass "mutation quick-round collection is caught by the executed sink probe"
+fi
+
+# Reverting both halves of the absent-quick-report fix must bring back the
+# known-empty claim the no-report probe forbids.
+quick_absent_mutant="$WORKDIR/quick-absent-mutant.sh"
+sed -e 's/elif \[\[ -n "${design_delta_quick_round:-}" \]\]; then/elif false; then/' \
+	-e 's/report_unknown_design_deltas "cannot identify the quick-mode fixer report"/echo "Design deltas: none"/' \
+	"$SINK_FN" >"$quick_absent_mutant"
+if ! cmp -s "$SINK_FN" "$quick_absent_mutant" && ! run_quick_no_report_probe "$QUICK_FN" "$quick_absent_mutant"; then
+	pass "mutation reverting the absent quick-report rule is caught by the no-report probe"
+else
+	fail "mutation reverting the absent quick-report rule survived the no-report probe"
 fi
 
 quick_identity_mutant="$WORKDIR/quick-identity-mutant.sh"
@@ -1299,15 +1315,19 @@ triage_report() {
 		'{claimed:[],design_deltas:[{file:"lib/t.sh",summary:$summary,decision:"d",rationale:"r",cells:"c"}]}' >"$1"
 }
 
-# stops <run-dir> <spec>... — spec is "key status path stop_round"; path - is none.
+# stops <run-dir> <spec>... — spec is "key status path stop_round [triage_round]";
+# path - is none. A closed stop's triage_round defaults to its stop_round, the
+# only value the helper's record validator accepts; pass a JSON value to break it.
 stops() {
-	local run="$1" spec key status path round
+	local run="$1" spec key status path round triage
 	shift
 	for spec in "$@"; do
-		read -r key status path round <<<"$spec"
+		read -r key status path round triage <<<"$spec"
 		jq -cn --arg k "$key" --arg s "$status" --arg p "$path" --argjson r "$round" \
+			--argjson t "${triage:-$round}" \
 			'{key: $k, cluster: {}, status: $s, stop_round: $r}
-			 + (if $p == "-" then {} else {triage_path: $p} end)'
+			 + (if $p == "-" then {} else {triage_path: $p} end)
+			 + (if $s == "triaged" or $s == "waived" then {triage_round: $t} else {} end)'
 	done | jq -cs '{v: 1, stops: .}' >"$run/root-cause-stop.json"
 }
 
@@ -1358,6 +1378,41 @@ provenance_setup() {
 	other-round)
 		stops "$1" "$TK1 triaged fixer 2"
 		triage_report "$r1/triage-report-${TK1:0:12}.json" leaked-delta
+		mkdir -p "$1/round-2"
+		triage_report "$1/round-2/triage-report-${TK1:0:12}.json" round-two-delta
+		;;
+	lone-high | lone-low | lone-key | long-integer | overflow | null-deltas)
+		stops "$1" "$TK1 triaged fixer 1"
+		case "$2" in
+		lone-high) bad='"x":"\ud800"' ;;
+		lone-low) bad='"x":["\udc00"]' ;;
+		lone-key) bad='"\udfff":1' ;;
+		long-integer) bad="\"x\":$(printf '9%.0s' {1..309})" ;;
+		overflow) bad='"x":1e400' ;;
+		null-deltas) bad='"design_deltas":null,"y":1' ;;
+		esac
+		printf '{%s,"design_deltas":[{"file":"lib/t.sh","summary":"legacy-delta","decision":"d","rationale":"r","cells":"c"}]}\n' "$bad" \
+			>"$r1/triage-report-${TK1:0:12}.json"
+		[[ "$2" != null-deltas ]] || printf '{"design_deltas":null}\n' >"$r1/triage-report-${TK1:0:12}.json"
+		;;
+	valid-pair | integer-limit)
+		stops "$1" "$TK1 triaged fixer 1"
+		if [[ "$2" == valid-pair ]]; then bad='"x":"\ud83d\ude00"'; else bad="\"x\":-$(printf '9%.0s' {1..308})"; fi
+		printf '{%s,"design_deltas":[{"file":"lib/t.sh","summary":"%s-delta","decision":"d","rationale":"r","cells":"c"}]}\n' "$bad" "$2" \
+			>"$r1/triage-report-${TK1:0:12}.json"
+		;;
+	string-round)
+		stops "$1" "$TK1 triaged fixer 1 \"1\""
+		triage_report "$r1/triage-report-${TK1:0:12}.json" legacy-delta
+		;;
+	mismatched-round)
+		stops "$1" "$TK1 triaged fixer 1 2"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" legacy-delta
+		;;
+	unlisted-round)
+		stops "$1" "$TK1 triaged fixer 3"
+		mkdir -p "$1/round-3"
+		triage_report "$1/round-3/triage-report-${TK1:0:12}.json" legacy-delta
 		;;
 	esac
 }
@@ -1369,16 +1424,19 @@ provenance_expected() {
 	keyed) grep -Fq 'Summary: "keyed-delta"' "$4" && ! grep -Fq legacy-shadowed "$4" ;;
 	legacy) grep -Fq 'Summary: "legacy-delta"' "$4" ;;
 	multiple) grep -Fq 'Summary: "first-delta"' "$4" && grep -Fq 'Summary: "second-delta"' "$4" ;;
-	multiple-legacy | missing | two-objects | nan | bad-record)
+	other-round) grep -Fq 'Summary: "round-two-delta"' "$4" && ! grep -Fq leaked-delta "$4" ;;
+	valid-pair | integer-limit) grep -Fq "Summary: \"$1-delta\"" "$4" ;;
+	multiple-legacy | missing | two-objects | nan | bad-record | string-round | mismatched-round | unlisted-round | \
+		lone-high | lone-low | lone-key | long-integer | overflow | null-deltas)
 		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq legacy-delta "$4"
 		;;
-	ordinary | not-selected | redesign | other-round)
+	ordinary | not-selected | redesign)
 		grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq leaked-delta "$4"
 		;;
 	esac
 }
 
-PROVENANCE_CELLS="keyed legacy multiple multiple-legacy missing two-objects nan bad-record ordinary not-selected redesign other-round"
+PROVENANCE_CELLS="keyed legacy multiple multiple-legacy missing two-objects nan bad-record ordinary not-selected redesign other-round string-round mismatched-round unlisted-round lone-high lone-low lone-key long-integer overflow null-deltas valid-pair integer-limit"
 
 # probe_triage_provenance <cell> [sink-fn]
 probe_triage_provenance() {
@@ -1398,7 +1456,7 @@ probe_triage_provenance() {
 		"$LIB/convergence-ledger.sh" --init --ledger "$ledger_path" --target "$canonical_target" \
 			--review-base "$base_oid" --review-head "$reviewed_head" --review-branch feature/widget >/dev/null
 		run_dir="$("$LIB/convergence-ledger.sh" --run-dir --ledger "$ledger_path")"
-		jq '.rounds = [{}]' "$ledger_path" >"$ledger_path.tmp"
+		jq '.rounds = [{}, {}]' "$ledger_path" >"$ledger_path.tmp"
 		mv "$ledger_path.tmp" "$ledger_path"
 		provenance_setup "$run_dir" "$cell"
 		PLAN_PATH=""

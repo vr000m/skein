@@ -466,6 +466,48 @@ assert_eq "$(jq -r .mechanism <<<"$prior_out")" "$EDGE_MECH" "a 120-byte mechani
 assert_eq "$(jq -c '{label, mechanism}' <<<"$prior_out" | "$KEY_SH" 2>&1)" "$(printf '%s\n' "$edge" | "$KEY_SH")" \
 	"the key writer accepts the decoded 120-byte mechanism"
 
+# --- the writer resolves its three dependencies through gc_bundled_script -----
+# Each mirror's anchor (CLAUDE_PLUGIN_ROOT, SKILL_DIR) names the bundle; an
+# anchor without the bundle, or a bundle missing one dependency, is a named
+# refusal that writes nothing, never a silent fallback to a relative path.
+mkdir -p "$WORK/anchor-empty" "$WORK/anchor-partial/skills/review-gauntlet/scripts"
+cp "$CLAUDE_DIR/scripts/finding-key.sh" "$CLAUDE_DIR/scripts/claimed-findings.sh" "$WORK/anchor-partial/skills/review-gauntlet/scripts/"
+mkdir -p "$WORK/codex-partial/scripts"
+cp "$CODEX_DIR/scripts/finding-key.sh" "$CODEX_DIR/scripts/claimed-findings.sh" "$WORK/codex-partial/scripts/"
+for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
+	use_mirror "$mirror"
+	m="${mirror#"$ROOT_DIR/plugins/"}"
+	m="${m%%/*}"
+	if [[ "$m" == skein ]]; then anchor_var=CLAUDE_PLUGIN_ROOT; else anchor_var=SKILL_DIR; fi
+	for cell in real empty partial; do
+		case "$m:$cell" in
+		skein:real) anchor="$ROOT_DIR/plugins/skein" ;;
+		skein-codex:real) anchor="$CODEX_DIR" ;;
+		*:empty) anchor="$WORK/anchor-empty" ;;
+		skein:partial) anchor="$WORK/anchor-partial" ;;
+		skein-codex:partial) anchor="$WORK/codex-partial" ;;
+		esac
+		new_run
+		c="$(claim src/a.sh 1 "a" "$good")"
+		report "$c"
+		claimed "$c"
+		RC=0
+		env -u CLAUDE_PLUGIN_ROOT -u SKILL_DIR "$anchor_var=$anchor" "$WRITER" --run-dir "$RUN" --round 1 >/dev/null 2>"$WORK/err" || RC=$?
+		ERR="$(cat "$WORK/err")"
+		case "$cell" in
+		real) assert_eq "$RC:$(rows .file)" "0:src/a.sh" "$m: bundle anchor: the real bundle writes the row" ;;
+		empty)
+			assert_eq "$RC:$([[ -e "$ROUND/root-causes.jsonl" ]] && echo written):$(grep -c 'bundled scripts dir not found' <<<"$ERR")" "1::1" \
+				"$m: bundle anchor: an anchor with no bundle is a named refusal"
+			;;
+		partial)
+			assert_eq "$RC:$([[ -e "$ROUND/root-causes.jsonl" ]] && echo written):$(grep -c 'bundled script/asset missing: .*root-cause-key.sh' <<<"$ERR")" "1::1" \
+				"$m: bundle anchor: a bundle missing root-cause-key.sh is a named refusal"
+			;;
+		esac
+	done
+done
+
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"
 [[ "$fail_count" -eq 0 ]]

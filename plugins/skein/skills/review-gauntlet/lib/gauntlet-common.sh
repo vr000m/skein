@@ -141,11 +141,11 @@ gc_normalize_finding() {
 }
 
 gc_ledger_path() {
-	local target="${1:-}"
+	local ledger_target="${1:-}"
 	local author="${2:-}"
 	local repo_root slug digest
 
-	if [[ -z "$target" ]]; then
+	if [[ -z "$ledger_target" ]]; then
 		echo "gauntlet: gc_ledger_path requires a target" >&2
 		return 2
 	fi
@@ -153,15 +153,18 @@ gc_ledger_path() {
 		echo "gauntlet: gc_ledger_path author must be 'claude' or 'codex' (got '$author')" >&2
 		return 2
 	fi
-	if ! repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+	if ! repo_root="$(
+		# shellcheck source=plugins/skein-codex/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
+		. "$GC_LIB_DIR/state-path-guard.sh" && gauntlet_checkout_root
+	)" 2>/dev/null; then
 		echo "gauntlet: gc_ledger_path must run inside a git worktree" >&2
 		return 3
 	fi
 
-	slug="$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+	slug="$(printf '%s' "$ledger_target" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
 	if [[ -z "$slug" ]]; then
 		slug="target"
 	fi
-	digest="$(printf '%s' "$target" | gc_sha1)"
+	digest="$(printf '%s' "$ledger_target" | gc_sha1)"
 	printf '%s/.gauntlet/ledger-%s-%s-%s.json\n' "$repo_root" "$author" "$slug" "${digest:0:12}"
 }

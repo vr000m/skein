@@ -22,9 +22,8 @@ unset CDPATH
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
 . "$SCRIPT_DIR/state-path-guard.sh"
-FINDING_KEY="$SCRIPT_DIR/../scripts/finding-key.sh"
-ROOT_CAUSE_KEY="$SCRIPT_DIR/../scripts/root-cause-key.sh"
-CLAIMED_FINDINGS="$SCRIPT_DIR/../scripts/claimed-findings.sh"
+# shellcheck source=plugins/skein/skills/review-gauntlet/lib/gauntlet-common.sh disable=SC1091
+. "$SCRIPT_DIR/gauntlet-common.sh"
 
 usage() {
 	echo "usage: write-root-causes.sh --run-dir <dir> --round <N> [--manifest <path>]" >&2
@@ -63,6 +62,9 @@ if [[ -z "$run_dir" || ! "$round" =~ ^[1-9][0-9]{0,14}$ ]]; then
 	exit 2
 fi
 command -v jq >/dev/null 2>&1 || fail "jq is required"
+FINDING_KEY="$(gc_bundled_script finding-key.sh)" || fail "cannot resolve finding-key.sh"
+ROOT_CAUSE_KEY="$(gc_bundled_script root-cause-key.sh)" || fail "cannot resolve root-cause-key.sh"
+CLAIMED_FINDINGS="$(gc_bundled_script claimed-findings.sh)" || fail "cannot resolve claimed-findings.sh"
 
 round_dir="$run_dir/round-$round"
 target="$round_dir/root-causes.jsonl"
@@ -82,11 +84,6 @@ keyed_rows() {
 		| if type == "object" and (.key | type == "string" and length > 0)
 		  then .key else error("expected a keyed object") end
 	' "$1" || fail "invalid keyed JSONL at $1"
-}
-
-writable() {
-	gauntlet_state_path_writable "$1" write-root-causes file ||
-		fail "refusing to write unsafe, tracked or indeterminate path $1"
 }
 
 [[ -d "$round_dir" ]] || fail "no round directory at $round_dir"
@@ -157,19 +154,8 @@ while IFS= read -r key; do
 	unreported=$((unreported + 1))
 done <<<"$claim_keys"
 
-writable "$target"
-[[ ! -e "$target" ]] || fail "already written: $target"
-writable "$tmp"
-(
-	set -C
-	: >"$tmp"
-) 2>/dev/null || fail "cannot create $tmp exclusively"
-trap 'rm -f -- "$tmp"' EXIT
-printf '%s' "$rows" >>"$tmp" || fail "cannot write $tmp"
-writable "$tmp"
-writable "$target"
-[[ ! -e "$target" ]] || fail "already written: $target"
-mv -- "$tmp" "$target" || fail "cannot create $target"
+gauntlet_guarded_atomic_write "$target" "$tmp" write-root-causes once "$rows" ||
+	fail "cannot create $target"
 
 if [[ "$unreported" -gt 0 ]]; then
 	printf 'write-root-causes: warning: %s verified substantive claim(s) without a usable root_cause\n' "$unreported" >&2

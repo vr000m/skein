@@ -28,6 +28,16 @@
 #     check (a file must have one hard link) and the trackedness query above,
 #     composed once. Exit 0 writable,
 #     1 symlink refusal, 2 wrong type, 3 tracked, 4 indeterminate.
+#   gauntlet_clean_git <git args...>
+#     Run Git with only PATH, HOME and XDG_CONFIG_HOME inherited.
+#   gauntlet_clean_command <command> [args...]
+#     Run a command with the same environment as gauntlet_clean_git.
+#   gauntlet_checkout_root
+#     Print the physical root of the current Git checkout.
+#   gauntlet_checkout_ledger_path <ledger>
+#     Guard an existing ledger in that checkout and print its canonical path.
+#   gauntlet_guarded_atomic_write <target> <temp> <label> <replace|once> <payload>
+#     Atomically publish the payload via a guarded, exclusively created temp.
 #
 # Every function here gives the same verdict under bash 3.2, bash 5 and zsh.
 #
@@ -367,19 +377,64 @@ gauntlet_assert_no_symlink() {
 # Index entries ABOVE the path are not consulted. A tracked regular file there
 # is an ancestor that is not a directory (2); below a tracked gitlink no
 # outer-tracked path exists at or below the path, so it answers 0.
-gauntlet_path_is_untracked() {
-	local target="$1" root="${2:-}" dir leaf suffix="" top="" prefix="" rel root_top root_prefix phys root_phys
-	local git_bin env_bin tracked_output
-	local -a scrub=()
-	[[ -n "$target" && "$target" != *$'\n'* ]] || return 2
+gauntlet_clean_git() {
+	local git_bin
 	git_bin="$(command -v git || true)"
+	[[ -n "$git_bin" && -x "$git_bin" ]] || return 2
+	gauntlet_clean_command "$git_bin" "$@"
+}
+
+gauntlet_clean_command() {
+	local env_bin
+	local -a scrub=()
 	env_bin="$(command -v env || true)"
-	[[ -n "$git_bin" && -x "$git_bin" && -n "$env_bin" && -x "$env_bin" ]] || return 2
+	[[ -n "$env_bin" && -x "$env_bin" ]] || return 2
 	scrub=("$env_bin" -i)
 	[[ -z "${PATH:-}" ]] || scrub+=("PATH=$PATH")
 	[[ -z "${HOME:-}" ]] || scrub+=("HOME=$HOME")
 	[[ -z "${XDG_CONFIG_HOME:-}" ]] || scrub+=("XDG_CONFIG_HOME=$XDG_CONFIG_HOME")
-	scrub+=("$git_bin")
+	"${scrub[@]}" "$@"
+}
+
+gauntlet_checkout_root() {
+	local root candidate
+	candidate="$(pwd -P)" || return 1
+	root="$(gauntlet_clean_git -C "$candidate" rev-parse --show-toplevel)" || return 1
+	# Round preparation uses the nearest physical .git boundary for ownership.
+	while [[ "$candidate" != / && ! -e "$candidate/.git" && ! -L "$candidate/.git" ]]; do
+		candidate="${candidate%/*}"
+		[[ -n "$candidate" ]] || candidate=/
+	done
+	if [[ "$candidate" == / || ! "$candidate" -ef "$root" ]]; then
+		printf '%s\n' "gauntlet: Git root does not match the current physical checkout" >&2
+		return 1
+	fi
+	printf '%s\n' "$candidate"
+}
+
+gauntlet_checkout_ledger_path() {
+	local ledger="$1" root parent
+	[[ -n "$ledger" ]] || return 1
+	[[ "$ledger" == /* ]] || ledger="$PWD/$ledger"
+	while [[ "$ledger" == *//* ]]; do ledger="${ledger//\/\///}"; done
+	while [[ "$ledger" == */./* ]]; do ledger="${ledger//\/.\///}"; done
+	gauntlet_assert_no_symlink "$ledger" checkout-ledger || return 1
+	root="$(gauntlet_checkout_root)" || return 1
+	parent="$(CDPATH='' cd -- "${ledger%/*}" && pwd -P)" || return 1
+	if [[ "${ledger##*/}" != ledger-*.json || ! -f "$ledger" || ! -r "$ledger" ||
+		"${parent##*/}" != .gauntlet || ! "$parent/.." -ef "$root" ]]; then
+		printf '%s\n' "resume requires a readable ledger in the current checkout's .gauntlet directory" >&2
+		return 1
+	fi
+	ledger="$root/.gauntlet/${ledger##*/}"
+	gauntlet_assert_no_symlink "$ledger" checkout-ledger || return 1
+	printf '%s\n' "$ledger"
+}
+
+gauntlet_path_is_untracked() {
+	local target="$1" root="${2:-}" dir leaf suffix="" top="" prefix="" rel root_top root_prefix phys root_phys
+	local tracked_output
+	[[ -n "$target" && "$target" != *$'\n'* ]] || return 2
 
 	[[ "$target" == /* ]] || target="$PWD/$target"
 	while [[ "$target" == *//* ]]; do target="${target//\/\///}"; done
@@ -401,8 +456,8 @@ gauntlet_path_is_untracked() {
 		[[ -n "$dir" ]] || dir="/"
 	done
 
-	if top="$("${scrub[@]}" -C "$dir" rev-parse --show-toplevel 2>/dev/null)"; then
-		prefix="$("${scrub[@]}" -C "$dir" rev-parse --show-prefix 2>/dev/null)" || return 2
+	if top="$(gauntlet_clean_git -C "$dir" rev-parse --show-toplevel 2>/dev/null)"; then
+		prefix="$(gauntlet_clean_git -C "$dir" rev-parse --show-prefix 2>/dev/null)" || return 2
 	else
 		top=""
 	fi
@@ -411,11 +466,11 @@ gauntlet_path_is_untracked() {
 	rel="$rel$leaf"
 
 	if [[ -n "$root" ]]; then
-		root_top="$("${scrub[@]}" -C "$root" rev-parse --show-toplevel 2>/dev/null)" || return 2
-		root_prefix="$("${scrub[@]}" -C "$root" rev-parse --show-prefix 2>/dev/null)" || return 2
+		root_top="$(gauntlet_clean_git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || return 2
+		root_prefix="$(gauntlet_clean_git -C "$root" rev-parse --show-prefix 2>/dev/null)" || return 2
 		[[ -n "$root_top" && -z "$root_prefix" ]] || return 2
 		if [[ -z "$top" ]]; then
-			! "${scrub[@]}" -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 2
+			! gauntlet_clean_git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 2
 			phys="$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd -P)" || return 2
 			root_phys="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd -P)" || return 2
 			case "${phys%/}/" in "${root_phys%/}"/*) return 2 ;; esac
@@ -430,7 +485,7 @@ gauntlet_path_is_untracked() {
 		fi
 	fi
 	[[ -n "$top" ]] || return 2
-	tracked_output="$("${scrub[@]}" -C "$top" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" || return 2
+	tracked_output="$(gauntlet_clean_git -C "$top" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" || return 2
 	[[ -z "$tracked_output" ]] || return 1
 	return 0
 }
@@ -478,3 +533,45 @@ gauntlet_state_path_writable() {
 	*) return 4 ;;
 	esac
 }
+
+# Write the complete payload via an exclusively created sibling temp. In once
+# mode an existing destination is refused. A pre-existing temp is never
+# cleaned up by this call.
+gauntlet_guarded_atomic_write() (
+	[[ "$#" -eq 5 ]] || return 1
+	local target="$1" tmp="$2" label="$3" write_mode="$4" write_payload="$5"
+	local candidate
+	[[ "$write_mode" == replace || "$write_mode" == once ]] || return 1
+	[[ "${target%/*}" == "${tmp%/*}" && "$target" != "$tmp" ]] || return 1
+	for candidate in "$target" "$tmp"; do
+		gauntlet_state_path_writable "$candidate" "$label" file || {
+			printf '%s: refusing to write unsafe, tracked or indeterminate path %s\n' "$label" "$candidate" >&2
+			return 1
+		}
+	done
+	if [[ "$write_mode" == once && -e "$target" ]]; then
+		printf '%s: already written: %s\n' "$label" "$target" >&2
+		return 1
+	fi
+	(
+		set -C
+		: >"$tmp"
+	) 2>/dev/null || {
+		printf '%s: cannot create %s exclusively\n' "$label" "$tmp" >&2
+		return 1
+	}
+	trap 'rm -f -- "$tmp"' EXIT
+	printf '%s' "$write_payload" >>"$tmp" || return 1
+	for candidate in "$tmp" "$target"; do
+		gauntlet_state_path_writable "$candidate" "$label" file || {
+			printf '%s: refusing to write unsafe, tracked or indeterminate path %s\n' "$label" "$candidate" >&2
+			return 1
+		}
+	done
+	if [[ "$write_mode" == once && -e "$target" ]]; then
+		printf '%s: already written: %s\n' "$label" "$target" >&2
+		return 1
+	fi
+	mv -f -- "$tmp" "$target" || return 1
+	trap - EXIT
+)

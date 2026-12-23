@@ -91,50 +91,40 @@ counted_rows() {
 }
 
 read_record() {
+	local count
 	if [[ ! -e "$stop_file" && ! -L "$stop_file" ]]; then
 		printf '{"v":1,"stops":[]}\n'
 		return
 	fi
 	gauntlet_assert_no_symlink "$stop_file" root-cause-stop || exit 1
 	[[ -f "$stop_file" && -r "$stop_file" ]] || fail "expected a readable regular file at $stop_file"
-	jq -ces '
+	count="$(ledger_round_count)" || exit 1
+	jq -ces --argjson count "$count" '
+		def round_number: type == "number" and (tostring | test("^[1-9][0-9]{0,14}$")) and . <= $count;
 		select(length == 1) | .[0]
 		| select(type == "object" and .v == 1 and (.stops | type == "array")
 			and all(.stops[]; type == "object"
 				and (.key | type == "string")
 				and (.cluster | type == "object")
-				and (.stop_round | type == "number")
+				and (.stop_round | round_number)
+				and (if .status == "triaged" or .status == "waived" then
+					(.triage_round | round_number) and .triage_round == .stop_round
+				else true end)
 				and (.status | . == "pending_triage" or . == "escalated"
 					or . == "triaged" or . == "waived")))
 	' "$stop_file" || fail "invalid stop record at $stop_file"
-}
-
-writable() {
-	gauntlet_state_path_writable "$1" root-cause-stop file ||
-		fail "refusing to write unsafe, tracked or indeterminate path $1"
 }
 
 # write_state <destination> <temp> <content>
 write_state() {
 	local target="$1" tmp="$2"
 	[[ -d "${target%/*}" ]] || fail "no directory at ${target%/*}"
-	writable "$target"
-	writable "$tmp"
-	(
-		set -C
-		: >"$tmp"
-	) 2>/dev/null || fail "cannot create $tmp exclusively"
-	# shellcheck disable=SC2064  # expand now: the local is gone when EXIT fires.
-	trap "rm -f -- $(printf '%q' "$tmp")" EXIT
-	printf '%s\n' "$3" >>"$tmp" || fail "cannot write $tmp"
-	writable "$tmp"
-	writable "$target"
-	mv -f -- "$tmp" "$target" || fail "cannot replace $target"
-	trap - EXIT
+	gauntlet_guarded_atomic_write "$target" "$tmp" root-cause-stop replace "$3"$'\n' ||
+		fail "cannot replace $target"
 }
 
 repo_git() {
-	env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$repo_root" "$@"
+	gauntlet_clean_git -C "$repo_root" "$@"
 }
 
 require_clean_tree() {
@@ -143,7 +133,7 @@ require_clean_tree() {
 		fail "cannot read the tracked working tree state of $repo_root"
 	[[ -z "$changes" ]] || fail "$1"
 	# Only untracked runtime state is exempt, including in repos without an ignore rule.
-	changes="$(repo_git status --porcelain --untracked-files=normal -- . ':(top,exclude).gauntlet')" ||
+	changes="$(repo_git status --porcelain --untracked-files=normal -- . ':(top,exclude).gauntlet' ':(top,exclude).deep-review')" ||
 		fail "cannot read the working tree state of $repo_root"
 	[[ -z "$changes" ]] || fail "$1"
 }
@@ -258,10 +248,13 @@ plan_scope_tokens() {
 			if (!in_fence && fence_line ~ /^(```|~~~)/) {
 				in_fence = 1
 				fence_char = substr(fence_line, 1, 1)
+				match(fence_line, /^(`+|~+)/)
+				fence_length = RLENGTH
 				next
 			}
 			if (in_fence) {
-				if (substr(fence_line, 1, 1) == fence_char && fence_line ~ /^(```|~~~)/) in_fence = 0
+				if (substr(fence_line, 1, 1) == fence_char && match(fence_line, /^(`+|~+)/) &&
+					RLENGTH >= fence_length && substr(fence_line, RLENGTH + 1) ~ /^[ \t]*$/) in_fence = 0
 				next
 			}
 		}
@@ -325,9 +318,11 @@ scope_check() {
 }
 
 record_stop() {
-	local record firing count updated branch
+	local record firing count updated branch head
 	require_ledger
 	branch="$(repo_git symbolic-ref --quiet --short HEAD)" || fail "refusing --record on detached HEAD"
+	head="$(repo_git rev-parse --verify HEAD)" || fail "cannot read HEAD of $repo_root"
+	[[ "$head_oid" == "$head" ]] || fail "entry check failed: --head-oid is not HEAD"
 	record="$(read_record)" || exit 1
 	jq -e 'all(.stops[]; .status == "triaged" or .status == "waived")' <<<"$record" >/dev/null ||
 		fail "refusing --record while a stop is open"
@@ -411,6 +406,9 @@ mark_triaged() {
 		[[ "$oid" != "$start_oid" ]] || fail "--commit equals triage_start_oid"
 		repo_git merge-base --is-ancestor "$start_oid" "$oid" || fail "--commit does not descend from triage_start_oid"
 	else
+		if jq -e '.reopened == true' <<<"$open" >/dev/null; then
+			fail "refusing --path redesign: stop was reopened"
+		fi
 		[[ -z "$start_oid" ]] || fail "refusing --path redesign: triage was begun"
 		end_oid="$(stop_round_oid "$round" end_oid)" || exit 1
 		round_start="$(stop_round_oid "$round" start_oid)" || exit 1
@@ -445,22 +443,8 @@ write_triage_report() {
 	[[ "$requested_round" == "$round" ]] || fail "--round does not match the open stop's round $round"
 	stop_key="$(jq -er '.key | select(test("\\A[0-9a-f]{64}\\z")) | .[0:12]' <<<"$open")" ||
 		fail "invalid stop key in $stop_file"
-	report="$(python3 -I -S -c '
-import json
-import sys
-
-def reject_constant(token):
-    raise ValueError(token)
-
-try:
-    report = json.loads(sys.stdin.buffer.read().decode("utf-8"), parse_constant=reject_constant)
-    if not isinstance(report, dict):
-        sys.exit(1)
-    print(json.dumps(report, allow_nan=False, separators=(",", ":")))
-except (ValueError, RecursionError):
-    sys.exit(1)
-')" ||
-		fail "expected one JSON object on stdin"
+	report="$(python3 -I -S "$SCRIPT_DIR/report-json.py" report)" ||
+		fail "expected one JSON object on stdin with an array-valued design_deltas field if present"
 	dir="$run_dir/round-$round"
 	write_state "$dir/triage-report-$stop_key.json" "$dir/.triage-report-$stop_key.tmp" "$report"
 }

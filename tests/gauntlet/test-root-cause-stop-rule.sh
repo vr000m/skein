@@ -43,6 +43,8 @@ K1="$(printf '1%.0s' {1..64})"
 K2="$(printf '2%.0s' {1..64})"
 K3="$(printf '3%.0s' {1..64})"
 NO_OID="0000000000000000000000000000000000000000"
+digits308="$(printf '9%.0s' {1..308})"
+digits309="${digits308}9"
 K1_EDGE="$(jq -cn --arg m "$(printf 'm%.0s' {1..100}) </untrusted-content" '{label: "ordering", mechanism: $m}' |
 	"$ROOT_DIR/scripts/root-cause-key.sh")"
 
@@ -651,6 +653,39 @@ PLAN
 	run --scope-check --key "$K1" --plan "$plan"
 	assert_eq "$RC:$OUT:$(tree_hash)" "1::$before" "$m: scope: an escalated key is refused and nothing is written"
 
+	# A closing fence must use the opening character, be at least as long and
+	# carry nothing but trailing whitespace; anything else stays fenced.
+	cat >"$REPO/fence.md" <<'PLAN'
+### Files to Modify
+- `lib/before.sh`
+````
+```
+### Files to Modify
+- `fenced/short-close.sh`
+````
+- `lib/after-long.sh`
+~~~~
+~~~
+- `fenced/tilde-short.sh`
+~~~~
+- `lib/after-tilde.sh`
+````
+```` trailing
+- `fenced/trailing-text.sh`
+`````
+- `lib/after-longer-close.sh`
+````
+~~~~
+- `fenced/other-char.sh`
+````
+PLAN
+	for f in lib/before.sh lib/after-long.sh lib/after-tilde.sh lib/after-longer-close.sh; do
+		expect_scope in_scope "fence: $f" "$REPO/fence.md" "[\"$f\"]"
+	done
+	for f in fenced/short-close.sh fenced/tilde-short.sh fenced/trailing-text.sh fenced/other-char.sh; do
+		expect_scope needs_input "fence: $f" "$REPO/fence.md" "[\"$f\"]"
+	done
+
 	# --- --write-triage-report --------------------------------------------------
 	# write_report PAYLOAD [ROUND] — sets RC and ERR.
 	write_report() {
@@ -671,10 +706,20 @@ PLAN
 	before="$(file_hash "$report")"
 	for bad in '' 'not json' '[1]' '"s"' 'null' '{} {}' '{"a":1}{"b":2}' '{"a":1} x' "{'a':1}" \
 		'{"a":NaN}' '{"a":nan}' '{"a":Infinity}' '{"a":-Infinity}' '{"a":1e400}' '{"a":01}' '{"a":.5}' \
-		'{"a":1.}' '{"a":+1}' $'{"a":"\xff"}'; do
+		'{"a":1.}' '{"a":+1}' $'{"a":"\xff"}' \
+		'{"a":"\ud800"}' '{"a":"\udc00"}' '{"\ud800":1}' '{"a":[{"b":"x\udfff"}]}' '{"a":"\ud83d"}' \
+		"{\"a\":$digits309}" "{\"a\":-$digits309}" '{"a":-1e400}' \
+		'{"design_deltas":null}' '{"design_deltas":{}}' '{"design_deltas":"x"}' '{"design_deltas":1}'; do
 		write_report "$bad"
 		assert_eq "$RC:$(file_hash "$report"):$(reports)" "1:$before:$report" \
 			"$m: triage report rejects stdin $(printf '%q' "$bad") and keeps the stored report"
+	done
+
+	# The same parser accepts a valid surrogate pair and the largest integer token.
+	for good in '{"a":"\ud83d\ude00","design_deltas":[]}' "{\"a\":$digits308}" "{\"a\":-$digits308}" '{"a":1.5e308}'; do
+		write_report "$good"
+		assert_eq "$RC:$(jq -c . "$report" 2>/dev/null)" "0:$(jq -c . <<<"$good")" \
+			"$m: triage report accepts and stores $(printf '%.40s' "$good")"
 	done
 
 	# The round and owner come from the open, begun pending_triage stop.
@@ -780,9 +825,12 @@ PLAN
 
 	# --- the clean-tree check: tracked changes anywhere, untracked outside .gauntlet
 	for mutator in begin-triage reopen; do
-		for cell in clean modified staged untracked gauntlet-modified gauntlet-staged gauntlet-new-staged gauntlet-untracked; do
+		for cell in clean modified staged untracked gauntlet-modified gauntlet-staged gauntlet-new-staged gauntlet-untracked \
+			deep-review-untracked deep-review-modified deep-review-new-staged; do
 			pending
 			commit_file .gauntlet/note.txt note
+			mkdir -p "$REPO/.deep-review"
+			commit_file .deep-review/note.txt note
 			[[ "$mutator" == begin-triage ]] || ok --escalate --reason needs_input
 			case "$cell" in
 			clean) ;;
@@ -802,10 +850,20 @@ PLAN
 				git -C "$REPO" add -f .gauntlet/new.txt
 				;;
 			gauntlet-untracked) printf 'runtime\n' >"$RUN/scratch.json" ;;
+			# The deep-review gate writes this every round, and a target repo need not ignore it.
+			deep-review-untracked)
+				mkdir -p "$REPO/.deep-review/lenses/run-1"
+				printf 'runtime\n' >"$REPO/.deep-review/lenses/run-1/result.json"
+				;;
+			deep-review-modified) printf 'dirt\n' >>"$REPO/.deep-review/note.txt" ;;
+			deep-review-new-staged)
+				printf 'dirt\n' >"$REPO/.deep-review/new.txt"
+				git -C "$REPO" add -f .deep-review/new.txt
+				;;
 			esac
 			if [[ "$mutator" == begin-triage ]]; then args=(--begin-triage --start-oid "$(head_oid)"); else args=(--reopen); fi
 			case "$cell" in
-			clean | gauntlet-untracked)
+			clean | gauntlet-untracked | deep-review-untracked)
 				ok "${args[@]}"
 				assert_eq "$RC" "0" "$m: clean tree: --$mutator accepts $cell"
 				;;
@@ -902,6 +960,107 @@ PLAN
 		done
 	done
 
+	# --- --record records only the live HEAD -----------------------------------
+	new_run
+	add_round "$(row "$K1")"
+	add_round "$(row "$K1")"
+	refused "--record with a stale --head-oid" --record --head-oid "$(git -C "$REPO" rev-parse HEAD~1)"
+	refused "--record with a nonexistent --head-oid" --record --head-oid "$NO_OID"
+	ok --record --head-oid "$(head_oid)"
+	assert_eq "$RC:$(field stop_head_oid)" "0:$(head_oid)" "$m: --record accepts the live HEAD"
+
+	# --- a reopened stop closes only through the fixer path ----------------------
+	# Cells: {automatic, reopened} x {not begun, begun} x {fixer, redesign}.
+	for origin in automatic reopened; do
+		for begun in no yes; do
+			for path in fixer redesign; do
+				pending
+				end="$(head_oid)"
+				if [[ "$origin" == reopened ]]; then
+					ok --escalate --reason needs_input
+					ok --reopen
+				fi
+				commit="$end"
+				if [[ "$begun" == yes ]]; then
+					ok --begin-triage --start-oid "$(head_oid)"
+					commit_file tracked.txt fix
+					[[ "$path" == redesign ]] || commit="$(head_oid)"
+				fi
+				label="$origin stop, begun=$begun, --path $path"
+				if [[ "$begun:$path" == yes:fixer || "$origin:$begun:$path" == automatic:no:redesign ]]; then
+					ok --mark-triaged --commit "$commit" --path "$path"
+					assert_eq "$RC:$(field status):$(field triage_path)" "0:triaged:$path" "$m: closes: $label"
+				else
+					refused "$label" --mark-triaged --commit "$commit" --path "$path"
+				fi
+			done
+		done
+	done
+
+	# --- the record validator owns every round boundary --------------------------
+	# Cells: status x stop_round x triage_round over a two-round ledger. A round
+	# is a positive integer within the ledger; a closed stop's triage_round
+	# equals its stop_round, so a malformed boundary can never retire a key.
+	new_run
+	add_round "$(row "$K1")"
+	add_round "$(row "$K1")"
+	for status in pending_triage escalated triaged waived; do
+		for stop_round in 2 1 0 3 '"2"' 2.5 null; do
+			for triage_round in absent 2 1 '"2"' null; do
+				jq -cn --arg k "$K1" --arg s "$status" --argjson r "$stop_round" --arg t "$triage_round" \
+					'{v: 1, stops: [{key: $k, cluster: {files: ["a.sh"]}, status: $s, stop_round: $r}
+						+ (if $t == "absent" then {} else {triage_round: ($t | fromjson)} end)]}' >"$STOP_FILE"
+				want=1
+				case "$stop_round" in 1 | 2)
+					case "$status" in
+					pending_triage | escalated) want=0 ;;
+					*) [[ "$triage_round" != "$stop_round" ]] || want=0 ;;
+					esac
+					;;
+				esac
+				run --clusters
+				clusters_rc="$RC"
+				run --check
+				assert_eq "$clusters_rc:$RC" "$want:$want" \
+					"$m: record validator: $status stop_round=$stop_round triage_round=$triage_round"
+			done
+		done
+	done
+
+	# A string retirement round once sorted above every number in jq, hiding
+	# every later recurrence of the key; it must now refuse, never print none.
+	jq -cn --arg k "$K1" '{v: 1, stops: [{key: $k, cluster: {files: ["a.sh"]}, status: "waived", stop_round: 2, triage_round: "2"}]}' >"$STOP_FILE"
+	add_round "$(row "$K1")"
+	run --check
+	assert_eq "$RC:$OUT" "1:" "$m: a string triage_round refuses --check instead of suppressing the recurrence"
+
+	# --- inherited Git environment cannot hide a dirty tree ----------------------
+	printf '*\n' >"$WORK/exclude-all"
+	printf '[core]\n\texcludesFile = %s\n' "$WORK/exclude-all" >"$WORK/hostile.gitconfig"
+	for mutator in begin-triage reopen; do
+		for hostile in config-count config-parameters config-global; do
+			for tree in clean untracked; do
+				pending
+				[[ "$mutator" == begin-triage ]] || ok --escalate --reason needs_input
+				[[ "$tree" == clean ]] || printf 'dirt\n' >"$REPO/untracked.txt"
+				case "$hostile" in
+				config-count) hostile_env=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile "GIT_CONFIG_VALUE_0=$WORK/exclude-all") ;;
+				config-parameters) hostile_env=("GIT_CONFIG_PARAMETERS='core.excludesfile'='$WORK/exclude-all'") ;;
+				config-global) hostile_env=("GIT_CONFIG_GLOBAL=$WORK/hostile.gitconfig") ;;
+				esac
+				if [[ "$mutator" == begin-triage ]]; then args=(--begin-triage --start-oid "$(head_oid)"); else args=(--reopen); fi
+				before="$(stop_hash)"
+				RC=0
+				env "${hostile_env[@]}" "$STOP" "${args[@]}" --ledger "$LEDGER" >/dev/null 2>"$WORK/err" || RC=$?
+				if [[ "$tree" == clean ]]; then
+					assert_eq "$RC" "0" "$m: inherited Git env: --$mutator accepts a clean tree under $hostile"
+				else
+					assert_eq "$RC:$(stop_hash)" "1:$before" "$m: inherited Git env: --$mutator refuses an untracked file under $hostile"
+				fi
+			done
+		done
+	done
+
 	# --- usage errors -----------------------------------------------------------
 	pending
 	oid="$(head_oid)"
@@ -927,6 +1086,175 @@ PLAN
 	RC=0
 	"$STOP" --check --ledger "$REPO/ledger.json" >/dev/null 2>&1 || RC=$?
 	assert_eq "$RC" "2" "$m: usage error: a ledger outside .gauntlet"
+done
+
+# --- state-path-guard helpers the stop path relies on, per mirror -------------
+for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
+	use_mirror "$lib"
+	m="${lib#"$ROOT_DIR/plugins/"}"
+	m="${m%%/*}"
+	GUARD="$lib/state-path-guard.sh"
+
+	# A resume ledger binds to the current physical checkout, and every
+	# accepted spelling comes back in the one form --prepare-round accepts.
+	new_run
+	own="$REPO/.gauntlet/ledger-claude-t-000000000000.json"
+	cp "$LEDGER" "$own"
+	mkdir -p "$REPO/sub/dir"
+	FOREIGN="$(mktemp -d "$WORK/foreign.XXXXXX")"
+	git -C "$FOREIGN" init -q
+	git -C "$FOREIGN" commit -q --allow-empty -m base
+	mkdir -p "$FOREIGN/.gauntlet"
+	cp "$own" "$FOREIGN/.gauntlet/${own##*/}"
+	mkdir -p "$WORK/elsewhere"
+	cp "$own" "$WORK/elsewhere/${own##*/}"
+	ln -s "$WORK/elsewhere" "$REPO/.gauntlet-link"
+	# checkout_cell CWD LEDGER [ENV...] — sets RC and OUT.
+	checkout_cell() {
+		local cwd="$1" ledger="$2"
+		shift 2
+		RC=0
+		OUT="$(cd "$cwd" && env "$@" bash -c '. "$1" && gauntlet_checkout_ledger_path "$2"' _ "$GUARD" "$ledger" 2>/dev/null)" || RC=$?
+	}
+	for spelling in "$own" ".gauntlet/${own##*/}" "./.gauntlet/${own##*/}" ".gauntlet//${own##*/}" \
+		"./.gauntlet/./${own##*/}" "$REPO//.gauntlet/${own##*/}"; do
+		checkout_cell "$REPO" "$spelling"
+		prepare_rc=0
+		[[ "$RC" -ne 0 ]] || (cd "$REPO" && "$LEDGER_SH" --prepare-round 1 --ledger "$OUT" >/dev/null 2>&1) || prepare_rc=$?
+		assert_eq "$RC:$OUT:$prepare_rc" "0:$own:0" "$m: checkout ledger: '${spelling//$REPO/REPO}' is canonical and --prepare-round accepts it"
+	done
+	checkout_cell "$REPO/sub/dir" "$own"
+	assert_eq "$RC:$OUT" "0:$own" "$m: checkout ledger: accepted from a nested directory of the checkout"
+	for cell in foreign elsewhere symlinked-dir missing not-a-ledger parent-traversal; do
+		case "$cell" in
+		foreign) ledger="$FOREIGN/.gauntlet/${own##*/}" ;;
+		elsewhere) ledger="$WORK/elsewhere/${own##*/}" ;;
+		symlinked-dir) ledger="$REPO/.gauntlet-link/${own##*/}" ;;
+		missing) ledger="$REPO/.gauntlet/ledger-claude-absent-000000000000.json" ;;
+		not-a-ledger) ledger="$REPO/.gauntlet/notes.json" && printf '{}\n' >"$ledger" ;;
+		parent-traversal) ledger="$REPO/sub/../.gauntlet/${own##*/}" ;;
+		esac
+		checkout_cell "$REPO" "$ledger"
+		assert_eq "$RC:$OUT" "1:" "$m: checkout ledger: refuses a $cell ledger"
+	done
+	# Inherited repository variables cannot redirect either side of the comparison.
+	for hostile in "GIT_DIR=$FOREIGN/.git" "GIT_WORK_TREE=$FOREIGN"; do
+		checkout_cell "$REPO" "$own" "$hostile"
+		assert_eq "$RC:$OUT" "0:$own" "$m: checkout ledger: ${hostile%%=*} does not move the checkout"
+		checkout_cell "$REPO" "$FOREIGN/.gauntlet/${own##*/}" "$hostile"
+		assert_eq "$RC:$OUT" "1:" "$m: checkout ledger: ${hostile%%=*} does not admit the foreign ledger"
+	done
+	# The target-derived ledger of ordinary resume is the current checkout's too.
+	for hostile in "GIT_DIR=$FOREIGN/.git GIT_WORK_TREE=$FOREIGN" "GIT_WORK_TREE=$FOREIGN"; do
+		# shellcheck disable=SC2086  # the cell is a list of assignments
+		got="$(cd "$REPO" && env $hostile bash -c '. "$1" && gc_ledger_path branch:t claude' _ "$lib/gauntlet-common.sh" 2>/dev/null)" || got="rc=$?"
+		assert_eq "${got%/*}" "$REPO/.gauntlet" "$m: gc_ledger_path ignores ${hostile//$FOREIGN/FOREIGN}"
+	done
+
+	# gauntlet_guarded_atomic_write publishes the whole payload or nothing.
+	# Cells: mode x destination x payload x write outcome.
+	dir="$REPO/.gauntlet/aw"
+	mkdir -p "$dir"
+	for mode in replace once; do
+		for dest in absent existing; do
+			for payload in "rows"$'\n' "no newline" ""; do
+				for outcome in ok write-fails; do
+					rm -f -- "$dir/t.json" "$dir/.t.tmp"
+					[[ "$dest" == absent ]] || printf 'old\n' >"$dir/t.json"
+					before="$(file_hash "$dir/t.json")"
+					RC=0
+					if [[ "$outcome" == ok ]]; then
+						bash -c '. "$1" && gauntlet_guarded_atomic_write "$2" "$3" t "$4" "$5"' _ "$GUARD" \
+							"$dir/t.json" "$dir/.t.tmp" "$mode" "$payload" 2>/dev/null || RC=$?
+					else
+						# The payload write fails after a partial write.
+						bash -c '. "$1"; printf() { builtin printf "%s" "${2:0:1}"; return 1; }
+							gauntlet_guarded_atomic_write "$2" "$3" t "$4" "$5"' _ "$GUARD" \
+							"$dir/t.json" "$dir/.t.tmp" "$mode" "$payload" 2>/dev/null || RC=$?
+					fi
+					label="$mode, $dest destination, $(printf '%q' "$payload"), $outcome"
+					got="$RC:$([[ ! -e "$dir/.t.tmp" ]] || echo temp-left)"
+					if [[ "$outcome" == ok && ! ("$mode" == once && "$dest" == existing) ]]; then
+						published="$(
+							cat "$dir/t.json"
+							printf x
+						)"
+						assert_eq "$got:$published" "0::${payload}x" "$m: atomic write publishes exactly the payload: $label"
+					else
+						assert_eq "$got:$(file_hash "$dir/t.json")" "1::$before" "$m: atomic write leaves the destination unchanged: $label"
+					fi
+				done
+			done
+		done
+	done
+	printf 'left by a killed writer\n' >"$dir/.t.tmp"
+	printf 'old\n' >"$dir/t.json"
+	RC=0
+	bash -c '. "$1" && gauntlet_guarded_atomic_write "$2" "$3" t replace new' _ "$GUARD" "$dir/t.json" "$dir/.t.tmp" 2>/dev/null || RC=$?
+	assert_eq "$RC:$(cat "$dir/t.json"):$(cat "$dir/.t.tmp")" "1:old:left by a killed writer" \
+		"$m: atomic write refuses an occupied temp and leaves both files alone"
+	# A producer that dies mid-stream on stdin is not a payload: nothing is published from it.
+	rm -f -- "$dir/.t.tmp" "$dir/t.json"
+	RC=0
+	{
+		printf 'part'
+		exit 1
+	} | bash -c '. "$1" && gauntlet_guarded_atomic_write "$2" "$3" t once "complete"' _ "$GUARD" "$dir/t.json" "$dir/.t.tmp" 2>/dev/null ||
+		RC="${PIPESTATUS[1]}"
+	assert_eq "$RC:$(cat "$dir/t.json")" "0:complete" "$m: atomic write ignores stdin and publishes only its payload argument"
+done
+
+# --- report-json.py: publication and collection share one verdict -------------
+# Every payload gets the same accept/refuse answer from `report` mode (the
+# triage-report writer) and `deltas` mode (the design-delta sink), so a report
+# that publishes is always collectable and one the sink refuses never publishes.
+for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
+	m="${lib#"$ROOT_DIR/plugins/"}"
+	m="${m%%/*}"
+	while IFS='|' read -r want payload; do
+		[[ -n "$want" ]] || continue
+		payload="${payload//@309@/$digits309}"
+		payload="${payload//@308@/$digits308}"
+		report_rc=0
+		printf '%s' "$payload" | python3 -I -S "$lib/report-json.py" report >/dev/null 2>&1 || report_rc=$?
+		deltas_rc=0
+		printf '%s' "$payload" | python3 -I -S "$lib/report-json.py" deltas probe >/dev/null 2>&1 || deltas_rc=$?
+		[[ "$report_rc" -eq 0 ]] && report_v=accept || report_v=refuse
+		[[ "$deltas_rc" -eq 0 ]] && deltas_v=accept || deltas_v=refuse
+		assert_eq "$report_v:$deltas_v" "$want:$want" "$m: report-json.py both modes $want $(printf '%.48s' "$payload")"
+	done <<'CELLS'
+accept|{}
+accept|{"design_deltas":[]}
+accept|{"design_deltas":[{"file":"a","summary":"s"}],"claimed":[]}
+accept|{"a":"\ud83d\ude00"}
+accept|{"a":@308@}
+accept|{"a":-@308@}
+accept|{"a":1.5e308}
+refuse|{"design_deltas":null}
+refuse|{"design_deltas":{}}
+refuse|{"design_deltas":"x"}
+refuse|{"design_deltas":1}
+refuse|{"design_deltas":true}
+refuse|{"a":"\ud800"}
+refuse|{"a":"\udc00"}
+refuse|{"\ud800":1}
+refuse|{"a":[[{"b":"\udfff"}]]}
+refuse|{"design_deltas":[{"summary":"\ud83d"}]}
+refuse|{"a":@309@}
+refuse|{"a":-@309@}
+refuse|{"a":1e400}
+refuse|{"a":NaN}
+refuse|{"a":-Infinity}
+refuse|[]
+refuse|null
+refuse|{} {}
+refuse|
+CELLS
+	# Mode-specific output: report mode re-serializes the object, deltas mode the array.
+	out="$(printf '%s' '{"design_deltas":[{"f":1}],"z":"\ud83d\ude00"}' | python3 -I -S "$lib/report-json.py" report)"
+	assert_eq "$(jq -c . <<<"$out")" "$(jq -cn '{design_deltas: [{f: 1}], z: "😀"}')" "$m: report mode keeps the whole object and the surrogate pair"
+	out="$(printf '%s' '{"design_deltas":[{"f":1}]}' | python3 -I -S "$lib/report-json.py" deltas probe)"
+	assert_eq "$out" '[{"f":1}]' "$m: deltas mode prints the array alone"
 done
 
 assert_eq "$(cmp -s "$CLAUDE_LIB/root-cause-stop.sh" "$CODEX_LIB/root-cause-stop.sh" && echo same)" "same" \

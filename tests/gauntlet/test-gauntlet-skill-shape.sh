@@ -1508,9 +1508,11 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'resolved_base_oid="$("${scope_git[@]}" merg
 	"Codex mirror: initial PR scope persists the merge base"
 assert_grep_fixed "$CODEX_SKILL_MD" '--head "$resolver_head"' \
 	"Codex mirror: plan resolution diffs the reviewed head"
-assert_grep_fixed "$CODEX_SKILL_MD" 'malformed fixer report skipped' \
+assert_grep_fixed "$CODEX_SKILL_MD" '/lib/report-json.py deltas "$report" < "$report")"; then' \
+	"Codex mirror: the sink parses each selected report with the shared report parser"
+assert_grep_fixed "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/report-json.py" 'malformed fixer report skipped' \
 	"Codex mirror: malformed fixer reports warn and skip independently"
-assert_grep_fixed "$CODEX_SKILL_MD" 'non-array design_deltas skipped' \
+assert_grep_fixed "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/report-json.py" 'non-array design_deltas skipped' \
 	"Codex mirror: non-array design deltas warn and skip independently"
 assert_grep_fixed "$CODEX_SKILL_MD" 'if [[ "$collection_complete" != true ]]; then' \
 	"Codex mirror: incomplete selected-report collection cannot become a known empty array"
@@ -2070,9 +2072,11 @@ assert_grep_fixed "$SKILL_MD" 'branch_name="${canonical_target#branch:}"' \
 	"Claude mirror: terminal sink derives an explicit branch from the review target"
 assert_grep_fixed "$SKILL_MD" '--head "$resolver_head"' \
 	"Claude mirror: plan resolution diffs the reviewed head"
-assert_grep_fixed "$SKILL_MD" 'malformed fixer report skipped' \
+assert_grep_fixed "$SKILL_MD" '/lib/report-json.py deltas "$report" < "$report")"; then' \
+	"Claude mirror: the sink parses each selected report with the shared report parser"
+assert_grep_fixed "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/report-json.py" 'malformed fixer report skipped' \
 	"Claude mirror: malformed fixer reports warn and skip independently"
-assert_grep_fixed "$SKILL_MD" 'non-array design_deltas skipped' \
+assert_grep_fixed "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/report-json.py" 'non-array design_deltas skipped' \
 	"Claude mirror: non-array design deltas warn and skip independently"
 assert_grep_fixed "$SKILL_MD" 'if [[ "$collection_complete" != true ]]; then' \
 	"Claude mirror: incomplete selected-report collection cannot become a known empty array"
@@ -2701,12 +2705,12 @@ for rs_md in "$SKILL_MD" "$CODEX_SKILL_MD"; do
 		assert_grep_fixed "$rs_md" "$rs_needle" "stop round 1 ($rs_label): $rs_name"
 	done <<'PINS'
 stop_branch field|`stop_branch` is the output of `git symbolic-ref --short HEAD` in that checkout. Recording a stop requires a symbolic HEAD. Legacy entries can omit `stop_branch`.
-resume branch check|If the entry has `stop_branch`, require `git symbolic-ref --short HEAD` in the stop's checkout to succeed and equal the stored value exactly. Refuse recovery on a mismatch or detached HEAD before any state write or gate. Legacy entries without `stop_branch` skip this check.
+resume branch check|If the entry has `stop_branch`, require `git symbolic-ref --short HEAD` in the stop's checkout to succeed and equal the stored value exactly. Run that check and the resume HEAD and reachability checks through `gauntlet_clean_git` in the validated ledger checkout root. Refuse recovery on a mismatch or detached HEAD before any state write or gate. Legacy entries without `stop_branch` skip this check.
 no review_scope on stop answers|The stop-answer path never compares `review_scope`.
 helpers enforce the branch|The helpers independently enforce the stop branch for `--begin-triage`, `--reopen`, `--write-triage-report` and both paths of `--mark-triaged`.
 pre-commit branch check|Immediately before committing, reread the guarded stop record and apply the stop branch check to its single open stop.
 reachability on both paths|`--mark-triaged` requires C to be a commit object reachable from HEAD on either path.
-clean tree covers tracked .gauntlet|The clean-tree check covers tracked changes under `.gauntlet` and exempts its untracked runtime state.
+clean tree covers tracked .gauntlet|The clean-tree check covers tracked changes under `.gauntlet` and `.deep-review` and exempts their untracked runtime state.
 keyed report write|then writes `round-N/triage-report-<12hex>.json` atomically using `.triage-report-<12hex>.tmp` in that round.
 strict report input|requires exactly one strict JSON object on stdin
 sink collects after triage|The sink collects this report's `design_deltas` only after the owning stop is `triaged` with `triage_path: fixer` in that round.
@@ -2720,13 +2724,13 @@ sink fallback only for a lone stop|if [[ "$triage_keys" == "$triage_key" && ! -e
 sink missing triage report|echo "warning: missing triage report: $report" >&2
 runtime-owned keyed names|`round_dir_is_runtime_owned` recognizes `triage-report-<12hex>.json` and `.triage-report-<12hex>.tmp` alongside the root-cause round files. It also recognizes the legacy `triage-report.json` and `.triage-report.tmp`.
 manual temp recovery|If a stop mutator refuses because `.root-cause-stop.tmp` or `round-N/.triage-report-<12hex>.tmp` exists, the operator confirms that no gauntlet or helper process is running and that the exact file is untracked in the ledger checkout, then removes that file and resumes.
-selector path input|Otherwise run from the repo root with one verbatim `p <path>` line per path in the quoted here-document. The prefix prevents a path from ending the here-document.
-selector call|scripts/decisions-active.sh --temp-output --paths-stdin <<'SKEIN_PATHS' || selector_exit=$?
+selector path input|Otherwise run from the verified ledger checkout root with one verbatim `p <path>` line per path in the quoted here-document.
+selector call|scripts/decisions-active.sh --temp-output --paths-stdin <<'SKEIN_PATHS'
 selector output bound literally|selector_output='<literal path from selector-output=>'
 selector read then cleanup|cat -- "$selector_output" || selector_read_exit=$?
 selector cleanup after read|rm -f -- "$selector_output" || true
 selector read status returned|exit "$selector_read_exit"
-selector exit meanings|Exit 0 with empty output means no applicable records. Exit 3 means partial coverage and can supply usable records. Exit 2 means no paths or an invalid invocation. Exit 4 rejects the path input. Exits 5 and 6 mean temp creation or escaping failed.
+selector exit meanings|Exit 0 with a successful output read and empty output means no applicable records. Exit 3 means partial coverage and can supply usable records for the user's decision. Exit 2 means no paths or an invalid invocation. Exit 4 rejects the path input. Exits 5 and 6 mean temp creation or escaping failed.
 degraded coverage report|report `Decision records: degraded (<reason>)` using the status and stderr
 prompt transport|It escapes angle brackets and non-ASCII characters in the serialized JSON, so even a partial closing tag stays escaped and decoding recovers the original field values.
 stop history warns|If stop history cannot be read, print a warning and keep the per-finding table.
@@ -2760,6 +2764,81 @@ PINS
 	done
 	rm -rf -- "$rs_dir"
 done
+
+# ---------------------------------------------------------------------------
+# Round 2 of the root-cause stop gauntlet: checkout binding, the record
+# validator before routing, live-HEAD records, reopened stops, complete
+# decision coverage, the clean selector and the shared report parser.
+for rs_md in "$SKILL_MD" "$CODEX_SKILL_MD"; do
+	rs_label="$(basename "$(dirname "$(dirname "$(dirname "$rs_md")")")")"
+	while IFS='|' read -r rs_name rs_needle; do
+		assert_grep_fixed "$rs_md" "$rs_needle" "stop round 2 ($rs_label): $rs_name"
+	done <<'PINS'
+checkout guard call|ledger_path="$(gauntlet_checkout_ledger_path "$ledger_path")" || exit 1
+checkout root from the guard|checkout_root="${ledger_path%/.gauntlet/*}"
+every resume route is guarded|For ordinary resume and implicit auto-chain resume, run the same guard on the selected existing ledger before routing any stop.
+canonical path retained|Retain the returned canonical ledger path for every subsequent helper, including `--prepare-round`.
+target ledger refuses on failure|ledger_path="$(gc_ledger_path "$canonical_target"
+validator before routing|root-cause-stop.sh --clusters --ledger "$ledger_path"` to enforce the helper's record validator before routing from the guarded record.
+sink runs the validator|/lib/root-cause-stop.sh --clusters --ledger "$ledger_path" >/dev/null ||
+round field rule|Round fields must be positive integers of at most 15 digits within the ledger round count, and every closed stop must have `triage_round` equal to `stop_round`.
+record takes the live HEAD|`--record` requires its supplied `--head-oid` to equal `git rev-parse --verify HEAD` in the ledger checkout.
+record HEAD from the bound checkout|using HEAD from `gauntlet_clean_git -C "$checkout_root" rev-parse --verify HEAD`.
+reopened stop closes by fixer only|A reopened stop may close only through the fixer path or a subsequent escalation and waiver.
+triage guards the checkout|Apply the checkout guard from Target and Resume Ledger before entering triage and before any later stop-state mutation, including escalation and pre-commit.
+concrete cluster paths selected|include every concrete file from the `--show` cluster, even if covered by a directory scope token.
+selector runs in the checkout|CDPATH='' cd -- "$checkout_root" || exit 1
+selector runs scrubbed|gauntlet_clean_command
+selector subshell status|) || selector_exit=$?
+complete coverage required|Automatic triage, including automatic redesign acceptance, requires exit 0 and a successful read of the complete selection.
+incomplete coverage escalates|report `Decision records: degraded (<reason>)` using the status and stderr, classify as `needs_input` and go to step 3.
+deep-review exempt too|The clean-tree check covers tracked changes under `.gauntlet` and `.deep-review` and exempts their untracked runtime state.
+triage report array deltas|requires exactly one strict JSON object on stdin with an array-valued `design_deltas` field when present.
+publication required|Require a successful publication before proceeding.
+shared report parser|The triage-report writer and this sink both use `lib/report-json.py` to reject unpaired Unicode surrogates in keys and values, non-finite numbers and integer tokens longer than 308 digits anywhere in the report.
+repair needs a reachable triage commit|`gauntlet_clean_git merge-base --is-ancestor <oid> HEAD` succeeds). Refuse repair if either check fails.
+gate checkout through the clean helper|repo_root="$(gauntlet_clean_git rev-parse --show-toplevel)" || exit 1
+PINS
+	assert_not_grep "$rs_md" 'python3 -I -S -c' "stop round 2 ($rs_label): no inline report parser remains beside report-json.py"
+	assert_not_grep "$rs_md" '^ *"[^"]*"/(skills/review-gauntlet/)?scripts/decisions-active\.sh --temp-output' \
+		"stop round 2 ($rs_label): the triage selector never runs with the inherited environment"
+
+	# Execute the selector fence from a checkout whose environment points Git at
+	# another repository: the records still come from the bound ledger checkout.
+	rs_sel_fence="$(awk '/^   \. .*lib\/state-path-guard\.sh$/{on=1} on{sub(/^   /, ""); print} on && /^printf .selector-exit=/{exit}' "$rs_md")"
+	rs_dir="$(mktemp -d)"
+	rs_dir="$(cd "$rs_dir" && pwd -P)"
+	for rs_repo in own foreign; do
+		git -C "$rs_dir" init -q "$rs_repo"
+		git -C "$rs_dir/$rs_repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+	done
+	mkdir -p "$rs_dir/own/docs/decisions" "$rs_dir/own/docs/dev_plans" "$rs_dir/own/.gauntlet"
+	printf '# Plan\n' >"$rs_dir/own/docs/dev_plans/plan.md"
+	printf '# Bound\n\n**Status**: active\n**Date**: 2026-11-24\n**Applies to**: lib/foo.sh\n**Supersedes**: none\n**Superseded by**: none\n**Source plan**: docs/dev_plans/plan.md\n\n## Decision\nKeep it.\n## Why\nBecause.\n' \
+		>"$rs_dir/own/docs/decisions/20260101-bound.md"
+	printf '{"rounds":[]}\n' >"$rs_dir/own/.gauntlet/ledger-claude-t-000000000000.json"
+	if [[ "$rs_label" == skein ]]; then
+		rs_anchor=(CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/skein")
+	else
+		rs_anchor=(SKILL_DIR="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet")
+	fi
+	rs_script="ledger_path=.gauntlet/ledger-claude-t-000000000000.json
+${rs_sel_fence/p <path>/p lib/foo.sh}"
+	rs_rc=0
+	rs_out="$(cd "$rs_dir/own" && env "${rs_anchor[@]}" GIT_DIR="$rs_dir/foreign/.git" GIT_WORK_TREE="$rs_dir/foreign" \
+		bash -c "$rs_script" 2>/dev/null)" || rs_rc=$?
+	rs_file="$(sed -n 's/^selector-output=//p' <<<"$rs_out")"
+	if [[ -n "$rs_sel_fence" && "$rs_rc" -eq 0 ]] && grep -Fxq 'selector-exit=0' <<<"$rs_out" &&
+		[[ -n "$rs_file" ]] && grep -Fq '20260101-bound.md' "$rs_file"; then
+		pass "stop round 2 ($rs_label): the selector fence reads the bound checkout's decisions under a redirected Git env"
+	else
+		fail "stop round 2 ($rs_label): selector fence under a redirected Git env (rc=$rs_rc out=$rs_out)"
+	fi
+	[[ -z "$rs_file" ]] || rm -f -- "$rs_file"
+	rm -rf -- "$rs_dir"
+done
+assert_grep_fixed "$CODEX_SKILL_MD" 'echo "warning: missing quick-mode fixer report: $report" >&2' \
+	"stop round 2 (skein-codex): an absent prepared quick-mode report is incomplete collection"
 
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"
