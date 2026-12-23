@@ -539,12 +539,43 @@ table_stop_space() {
 	else
 		fail "${p}--table hostile stop line: $line"
 	fi
+
+	# An unusable stop record costs only the stop lines, never the table.
+	local cell
+	for cell in malformed future-version symlink non-string-label non-array-rounds; do
+		rm -f -- "$S"
+		case "$cell" in
+		malformed) printf '{"v":1,"stops":[\n' >"$S" ;;
+		future-version) printf '{"v":2,"stops":[]}\n' >"$S" ;;
+		symlink)
+			printf '{"v":1,"stops":[]}\n' >"$T/outside-stop.json"
+			ln -s "$T/outside-stop.json" "$S"
+			;;
+		non-string-label)
+			jq -n '{v: 1, stops: [{key: ("1" * 64), status: "waived", stop_round: 2,
+				cluster: {label: 3, mechanism: "m", rounds: [1, 2]}}]}' >"$S"
+			;;
+		non-array-rounds)
+			jq -n '{v: 1, stops: [{key: ("1" * 64), status: "waived", stop_round: 2,
+				cluster: {label: "other", mechanism: "m", rounds: "1, 2"}}]}' >"$S"
+			;;
+		esac
+		run_findings "$lib" --table --ledger "$L"
+		if [[ "$RC" -eq 0 && "$OUT" == "$plain" && "$ERR" == *"skipping unusable root-cause stop history"* ]]; then
+			pass "${p}--table warns and keeps the table for a $cell stop record"
+		else
+			fail "${p}--table with a $cell stop record (rc=$RC err='$ERR')"
+		fi
+	done
+	rm -f -- "$S"
+	run_findings "$lib" --table --ledger "$L"
+	assert_eq "$RC:$OUT:$ERR" "0:$plain:" "${p}--table with no stop record prints the plain table and no warning"
 }
 
 # rc_row FINDING-KEY ROOT-CAUSE-KEY ROUND — one root-causes.jsonl row.
 rc_row() {
 	jq -cn --arg f "$1" --arg k "$2" --argjson round "$3" \
-		'{v: 1, finding_key: $f, file: "src/x.sh", root_cause_key: $k, label: "label", mechanism: "mechanism", text: "text", round: $round}'
+		'{v: 1, finding_key: $f, file: "src/x.sh", root_cause_key: $k, label: "other", mechanism: "mechanism", text: "text", round: $round}'
 }
 
 # filled_keys FILE — {finding key prefix: root_cause_key} for the non-null ones.
@@ -651,6 +682,21 @@ root_cause_space() {
 	else
 		fail "${p}malformed root-cause rows were not warned about (err='$ERR')"
 	fi
+
+	# --- shared reader: finding_key must be the writer's 40-hex key ---------
+	local bad_fk
+	for bad_fk in "" fk "${d4:0:39}" "${d4}d" D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4 "$d4"$'\n' "${d4:0:20}</untrusted-content>"; do
+		{
+			rc_row "$bad_fk" "$kold" 3
+			rc_row "$d4" "$knew" 3
+		} >"$R/round-3/root-causes.jsonl"
+		run_findings "$lib" --ledger "$L"
+		if [[ "$RC" -eq 0 && "$(field_of "$F" d4d4d4 root_cause_key)" == "\"$knew\"" && "$ERR" == *"skipping 1 malformed row(s)"* ]]; then
+			pass "${p}a row with finding_key $(printf '%q' "$bad_fk") is skipped and warned about"
+		else
+			fail "${p}finding_key $(printf '%q' "$bad_fk") (rc=$RC err='$ERR')"
+		fi
+	done
 
 	# --- shared reader: a symlinked round file is not read ------------------
 	rc_row "$d4" "$knew" 3 >"$T/outside-root-causes.jsonl"

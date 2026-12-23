@@ -132,6 +132,7 @@ cluster
 status
 stop_round
 stop_head_oid
+stop_branch
 triage_start_oid
 reopened
 escalation_reason
@@ -146,6 +147,7 @@ triage_path
 | `cluster` | `{key, label, mechanism, rounds, findings: [{finding_key, file, round}], files}`, taken from the counted rounds' rows. |
 | `status` | One of the four below. |
 | `stop_round`, `stop_head_oid` | Ledger round count and HEAD when the stop was recorded. |
+| `stop_branch` | `git symbolic-ref --short HEAD` in the ledger's checkout at `--record`, which refuses a detached HEAD. `--begin-triage`, `--reopen`, `--write-triage-report`, both `--mark-triaged` paths, stop recovery on resume and the conductor's pre-commit check require the current symbolic HEAD to equal it. Entries written before this field have none and skip the branch check. The stop-answer path never compares the ledger's `review_scope`. |
 | `triage_start_oid` | HEAD when triage began. Absent before `--begin-triage` and after `--reopen`. |
 | `reopened` | `true` once the user approved a fix for an escalated stop. |
 | `escalation_reason` | Set on escalation: `needs_input`, `stop_round_uncommitted`, `dirty_tree`, `retired_key`, `interrupted_triage`, `missing_evidence` or `redesign_ci_unverified`. |
@@ -165,7 +167,11 @@ waived
 
 ## Triage report
 
-`root-cause-stop.sh --write-triage-report` writes the post-stop fixer's report, one JSON object, to `.gauntlet/<ledger-stem>/round-N/triage-report.json`, where N is the stop round. The design delta sink collects its `design_deltas`. Its claims are not added to the ledger.
+`root-cause-stop.sh --write-triage-report --round N` writes the post-stop fixer's report to `.gauntlet/<ledger-stem>/round-N/triage-report-<12hex>.json` through the noclobber temp `round-N/.triage-report-<12hex>.tmp`. It acts only on the one open `pending_triage` stop whose triage has begun, on that stop's branch. N must equal the stop's `stop_round`, and `<12hex>` is the first 12 hex characters of the stop's `root_cause_key`, so two stops at one round keep separate reports. Stdin must be exactly one strict JSON object: a second value, `NaN`, `Infinity`, an out-of-range number or invalid UTF-8 is refused and an existing report is kept. Its claims are not added to the ledger.
+
+The design delta sink selects triage reports from the stop record, never from file presence. For each ledger round it reads one report per stop with `status: triaged`, `triage_path: fixer` and `stop_round` equal to that round, preferring the keyed name. The legacy `round-N/triage-report.json`, written before keyed names, stands in only when exactly one stop qualifies for that round and its keyed report is absent. A selected report that is missing, unsafe, not one strict JSON object, or whose `design_deltas` is not an array makes the collection incomplete, so the sink reports `Design deltas: unknown`. A missing ordinary `fixer-report.json` stays a known empty contribution.
+
+A killed writer can leave `.root-cause-stop.tmp` or a `round-N/.triage-report-<12hex>.tmp`, and every later write to that file refuses. Nothing removes it automatically: the operator confirms no gauntlet or helper process is running and the exact file is untracked, removes it, and resumes.
 
 ## Mixed skein versions
 

@@ -19,8 +19,8 @@
 # Pass the convergence ledger as .gauntlet/<ledger-stem>.json. The stop record
 # is <ledger-stem>/root-cause-stop.json. --prior, --check, --clusters, --show
 # and --scope-check are read-only. The mutators act on the one open stop
-# (pending_triage or escalated). Printed label, mechanism and file values have
-# every closing untrusted-content tag escaped.
+# (pending_triage or escalated). Embed rendered JSON directly in prompts so
+# its escapes stay intact.
 # Exit 0 on success, 1 on a refused transition or a state/I/O error, 2 on
 # invalid arguments.
 # shellcheck disable=SC2016  # jq programs use jq variables, not shell variables.
@@ -37,11 +37,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ESCALATION_REASONS="needs_input stop_round_uncommitted dirty_tree retired_key interrupted_triage missing_evidence redesign_ci_unverified"
 
-# A prefix match: a closing tag left open at the end of a field has no `>`.
-JQ_ESCAPED='def escaped:
-	if type == "string"
-	then gsub("<\\s*/\\s*untrusted-content\\b"; "<\\/untrusted-content"; "i")
-	else . end;'
+prompt_json() {
+	# Escape after serialization so decoding recovers the original field bytes.
+	jq -ac "$@" | sed -e 's/</\\u003c/g' -e 's/>/\\u003e/g'
+}
 
 usage() {
 	cat >&2 <<'USAGE'
@@ -140,10 +139,21 @@ repo_git() {
 
 require_clean_tree() {
 	local changes
-	# .gauntlet holds this run's own state and is not ignored in every repo.
-	changes="$(repo_git status --porcelain --untracked-files=normal -- . ':(exclude).gauntlet')" ||
+	changes="$(repo_git status --porcelain --untracked-files=no --ignore-submodules=none)" ||
+		fail "cannot read the tracked working tree state of $repo_root"
+	[[ -z "$changes" ]] || fail "$1"
+	# Only untracked runtime state is exempt, including in repos without an ignore rule.
+	changes="$(repo_git status --porcelain --untracked-files=normal -- . ':(top,exclude).gauntlet')" ||
 		fail "cannot read the working tree state of $repo_root"
 	[[ -z "$changes" ]] || fail "$1"
+}
+
+require_stop_branch() {
+	local current
+	jq -e 'has("stop_branch") | not' <<<"$open" >/dev/null && return 0
+	current="$(repo_git symbolic-ref --quiet --short HEAD)" || fail "HEAD is detached from the stop branch"
+	jq -e --arg current "$current" '.stop_branch == $current' <<<"$open" >/dev/null ||
+		fail "HEAD does not match stop_branch in $stop_file"
 }
 
 stop_round_oid() {
@@ -159,10 +169,10 @@ prior() {
 	[[ -e "$ledger_path" || -L "$ledger_path" ]] || return 0
 	count="$(ledger_round_count)" || exit 1
 	rows="$(counted_rows "$count")" || exit 1
-	printf '%s' "$rows" | jq -cs "$JQ_ESCAPED"'
+	printf '%s' "$rows" | prompt_json -s '
 		reduce .[] as $row ([];
 			if any(.[]; .root_cause_key == $row.root_cause_key) then .
-			else . + [$row | {root_cause_key, label: (.label | escaped), mechanism: (.mechanism | escaped)}] end)
+			else . + [$row | {root_cause_key, label, mechanism}] end)
 		| .[]
 	'
 }
@@ -211,23 +221,19 @@ check() {
 	local record firing
 	record="$(read_record)" || exit 1
 	firing="$(firing_cluster "$record")" || exit 1
-	jq -r "$JQ_ESCAPED"'
-		if . == null then "none"
-		else .cluster + {other_keys}
-			| .label |= escaped | .mechanism |= escaped
-			| .findings[].file |= escaped | .files[] |= escaped
-			| tojson
-		end
-	' <<<"$firing"
+	if [[ "$firing" == null ]]; then
+		printf 'none\n'
+		return
+	fi
+	prompt_json '.cluster + {other_keys}' <<<"$firing"
 }
 
 clusters() {
 	local record
 	record="$(read_record)" || exit 1
-	jq -c "$JQ_ESCAPED"'
+	prompt_json '
 		.stops[]
-		| {key, label: (.cluster.label | escaped), mechanism: (.cluster.mechanism | escaped),
-			rounds: .cluster.rounds, status}
+		| {key, label: .cluster.label, mechanism: .cluster.mechanism, rounds: .cluster.rounds, status}
 	' <<<"$record"
 }
 
@@ -235,11 +241,9 @@ show() {
 	local record
 	require_ledger
 	record="$(read_record)" || exit 1
-	jq -ce --arg key "$key" "$JQ_ESCAPED"'
+	prompt_json -e --arg key "$key" '
 		[.stops[] | select(.key == $key)] | last // empty
 		| .cluster
-		| .label |= escaped | .mechanism |= escaped
-		| .findings[].file |= escaped | .files[] |= escaped
 	' <<<"$record" || fail "no recorded stop for that key"
 }
 
@@ -321,21 +325,23 @@ scope_check() {
 }
 
 record_stop() {
-	local record firing count updated
+	local record firing count updated branch
 	require_ledger
+	branch="$(repo_git symbolic-ref --quiet --short HEAD)" || fail "refusing --record on detached HEAD"
 	record="$(read_record)" || exit 1
 	jq -e 'all(.stops[]; .status == "triaged" or .status == "waived")' <<<"$record" >/dev/null ||
 		fail "refusing --record while a stop is open"
 	firing="$(firing_cluster "$record")" || exit 1
 	[[ "$firing" != null ]] || fail "no stop to record"
 	count="$(ledger_round_count)" || exit 1
-	updated="$(jq -c --argjson firing "$firing" --arg head "$head_oid" --argjson round "$count" '
+	updated="$(jq -c --argjson firing "$firing" --arg head "$head_oid" --arg branch "$branch" --argjson round "$count" '
 		.stops += [{
 			key: $firing.cluster.key,
 			cluster: $firing.cluster,
 			status: (if $firing.retired then "escalated" else "pending_triage" end),
 			stop_round: $round,
-			stop_head_oid: $head
+			stop_head_oid: $head,
+			stop_branch: $branch
 		} + (if $firing.retired then {escalation_reason: "retired_key"} else {} end)]
 	' <<<"$record")" || fail "cannot build the stop record"
 	write_state "$stop_file" "$stop_tmp" "$updated"
@@ -371,6 +377,7 @@ begin_triage() {
 	local head end_oid
 	load_open_stop
 	require_status pending_triage
+	require_stop_branch
 	[[ -z "$start_oid" ]] || fail "refusing --begin-triage: triage_start_oid is already set"
 	head="$(repo_git rev-parse --verify HEAD)" || fail "cannot read HEAD of $repo_root"
 	[[ "$head_oid" == "$head" ]] || fail "entry check failed: --start-oid is not HEAD"
@@ -397,6 +404,7 @@ mark_triaged() {
 	local oid end_oid round_start
 	load_open_stop
 	require_status pending_triage
+	require_stop_branch
 	oid="$(resolve_commit "$commit")" || fail "--commit does not name a commit object"
 	if [[ "$triage_path" == fixer ]]; then
 		[[ -n "$start_oid" ]] || fail "refusing --path fixer: triage was not begun"
@@ -408,8 +416,8 @@ mark_triaged() {
 		round_start="$(stop_round_oid "$round" start_oid)" || exit 1
 		[[ -n "$end_oid" && "$oid" == "$end_oid" ]] || fail "--commit is not the end_oid of round $round"
 		[[ "$oid" != "$round_start" ]] || fail "--commit equals the start_oid of round $round"
-		repo_git merge-base --is-ancestor "$oid" HEAD || fail "--commit is not an ancestor of HEAD"
 	fi
+	repo_git merge-base --is-ancestor "$oid" HEAD || fail "--commit is not reachable from HEAD"
 	update_open_stop '.status = "triaged" | .triage_commit = $commit | .triage_path = $path
 		| .triage_round = .stop_round' --arg commit "$oid" --arg path "$triage_path"
 }
@@ -417,6 +425,7 @@ mark_triaged() {
 reopen() {
 	load_open_stop
 	require_status escalated
+	require_stop_branch
 	require_clean_tree "refusing --reopen on a dirty tree: commit or discard the changes first"
 	update_open_stop '.status = "pending_triage" | .reopened = true | del(.triage_start_oid)'
 }
@@ -428,11 +437,32 @@ resolve() {
 }
 
 write_triage_report() {
-	local report
-	require_ledger
-	report="$(jq -cs 'if length == 1 and (.[0] | type == "object") then .[0]
-		else error("expected one JSON object") end')" || fail "expected one JSON object on stdin"
-	write_state "$run_dir/round-$round/triage-report.json" "$run_dir/round-$round/.triage-report.tmp" "$report"
+	local report stop_key dir requested_round="$round"
+	load_open_stop
+	require_status pending_triage
+	require_stop_branch
+	[[ -n "$start_oid" ]] || fail "refusing --write-triage-report: triage was not begun"
+	[[ "$requested_round" == "$round" ]] || fail "--round does not match the open stop's round $round"
+	stop_key="$(jq -er '.key | select(test("\\A[0-9a-f]{64}\\z")) | .[0:12]' <<<"$open")" ||
+		fail "invalid stop key in $stop_file"
+	report="$(python3 -I -S -c '
+import json
+import sys
+
+def reject_constant(token):
+    raise ValueError(token)
+
+try:
+    report = json.loads(sys.stdin.buffer.read().decode("utf-8"), parse_constant=reject_constant)
+    if not isinstance(report, dict):
+        sys.exit(1)
+    print(json.dumps(report, allow_nan=False, separators=(",", ":")))
+except (ValueError, RecursionError):
+    sys.exit(1)
+')" ||
+		fail "expected one JSON object on stdin"
+	dir="$run_dir/round-$round"
+	write_state "$dir/triage-report-$stop_key.json" "$dir/.triage-report-$stop_key.tmp" "$report"
 }
 
 mode=""

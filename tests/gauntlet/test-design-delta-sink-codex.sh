@@ -1284,6 +1284,136 @@ else
 	pass "items-temp hardlink cell catches removal of the shared single-link check"
 fi
 
+# --- triage reports are selected by the stop record ---------------------------
+# Invariant: a round contributes one strict report per `triaged` stop with
+# `triage_path: fixer` at that stop_round, keyed by the first 12 hex of its
+# key; the legacy name stands in only for a lone qualifying stop. A selected
+# report that is missing or malformed makes the collection unknown; a missing
+# ordinary fixer-report.json stays a known empty contribution.
+TK1="$(printf '1%.0s' {1..64})"
+TK2="$(printf '2%.0s' {1..64})"
+
+# triage_report <path> <summary> — a one-delta report.
+triage_report() {
+	jq -cn --arg summary "$2" \
+		'{claimed:[],design_deltas:[{file:"lib/t.sh",summary:$summary,decision:"d",rationale:"r",cells:"c"}]}' >"$1"
+}
+
+# stops <run-dir> <spec>... — spec is "key status path stop_round"; path - is none.
+stops() {
+	local run="$1" spec key status path round
+	shift
+	for spec in "$@"; do
+		read -r key status path round <<<"$spec"
+		jq -cn --arg k "$key" --arg s "$status" --arg p "$path" --argjson r "$round" \
+			'{key: $k, cluster: {}, status: $s, stop_round: $r}
+			 + (if $p == "-" then {} else {triage_path: $p} end)'
+	done | jq -cs '{v: 1, stops: .}' >"$run/root-cause-stop.json"
+}
+
+# provenance_setup <run-dir> <cell> — the stop record and reports of one cell.
+provenance_setup() {
+	local r1="$1/round-1"
+	mkdir -p "$r1"
+	case "$2" in
+	keyed)
+		stops "$1" "$TK1 triaged fixer 1"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" keyed-delta
+		triage_report "$r1/triage-report.json" legacy-shadowed
+		;;
+	legacy)
+		stops "$1" "$TK1 triaged fixer 1"
+		triage_report "$r1/triage-report.json" legacy-delta
+		;;
+	multiple)
+		stops "$1" "$TK1 triaged fixer 1" "$TK2 triaged fixer 1"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" first-delta
+		triage_report "$r1/triage-report-${TK2:0:12}.json" second-delta
+		;;
+	multiple-legacy)
+		stops "$1" "$TK1 triaged fixer 1" "$TK2 triaged fixer 1"
+		triage_report "$r1/triage-report.json" legacy-delta
+		;;
+	missing) stops "$1" "$TK1 triaged fixer 1" ;;
+	two-objects)
+		stops "$1" "$TK1 triaged fixer 1"
+		printf '{"design_deltas":[]} {"design_deltas":[]}\n' >"$r1/triage-report-${TK1:0:12}.json"
+		;;
+	nan)
+		stops "$1" "$TK1 triaged fixer 1"
+		printf '{"design_deltas":[],"n":NaN}\n' >"$r1/triage-report-${TK1:0:12}.json"
+		;;
+	bad-record) printf '{"v":1,"stops":[\n' >"$1/root-cause-stop.json" ;;
+	ordinary) ;;
+	not-selected)
+		stops "$1" "$TK1 escalated - 1" "$TK2 waived - 1"
+		triage_report "$r1/triage-report.json" leaked-delta
+		triage_report "$r1/triage-report-${TK1:0:12}.json" leaked-delta
+		triage_report "$r1/triage-report-${TK2:0:12}.json" leaked-delta
+		;;
+	redesign)
+		stops "$1" "$TK1 triaged redesign 1"
+		triage_report "$r1/triage-report.json" leaked-delta
+		;;
+	other-round)
+		stops "$1" "$TK1 triaged fixer 2"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" leaked-delta
+		;;
+	esac
+}
+
+# provenance_expected <cell> <sink-stdout> <sink-stderr-file> <plan> — 0 when the cell behaves.
+provenance_expected() {
+	grep -Fq 'rc=0' <<<"$2" || return 1
+	case "$1" in
+	keyed) grep -Fq 'Summary: "keyed-delta"' "$4" && ! grep -Fq legacy-shadowed "$4" ;;
+	legacy) grep -Fq 'Summary: "legacy-delta"' "$4" ;;
+	multiple) grep -Fq 'Summary: "first-delta"' "$4" && grep -Fq 'Summary: "second-delta"' "$4" ;;
+	multiple-legacy | missing | two-objects | nan | bad-record)
+		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq legacy-delta "$4"
+		;;
+	ordinary | not-selected | redesign | other-round)
+		grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq leaked-delta "$4"
+		;;
+	esac
+}
+
+PROVENANCE_CELLS="keyed legacy multiple multiple-legacy missing two-objects nan bad-record ordinary not-selected redesign other-round"
+
+# probe_triage_provenance <cell> [sink-fn]
+probe_triage_provenance() {
+	local cell="$1" sink_fn="${2:-$SINK_FN}" repo base_oid reviewed_head
+	repo="$WORKDIR/provenance-$cell-$RANDOM"
+	init_fixture "$repo"
+	base_oid="$(git -C "$repo" rev-parse main)"
+	reviewed_head="$(git -C "$repo" rev-parse feature/widget)"
+	(
+		cd "$repo"
+		# shellcheck source=/dev/null
+		. "$LIB/gauntlet-common.sh"
+		# shellcheck source=/dev/null
+		. "$sink_fn"
+		canonical_target=branch:feature/widget
+		ledger_path="$(gc_ledger_path "$canonical_target" codex)"
+		"$LIB/convergence-ledger.sh" --init --ledger "$ledger_path" --target "$canonical_target" \
+			--review-base "$base_oid" --review-head "$reviewed_head" --review-branch feature/widget >/dev/null
+		run_dir="$("$LIB/convergence-ledger.sh" --run-dir --ledger "$ledger_path")"
+		jq '.rounds = [{}]' "$ledger_path" >"$ledger_path.tmp"
+		mv "$ledger_path.tmp" "$ledger_path"
+		provenance_setup "$run_dir" "$cell"
+		PLAN_PATH=""
+		resolved_base_oid="$base_oid"
+		resolved_head_oid="$reviewed_head"
+		run_design_delta_sink
+		echo "rc=$?"
+	) >"$repo/provenance.out" 2>"$repo/provenance.err" || return 1
+	provenance_expected "$cell" "$(cat "$repo/provenance.out")" "$repo/provenance.err" "$repo/docs/dev_plans/$PLAN_NAME"
+}
+
+for provenance_cell in $PROVENANCE_CELLS; do
+	check "triage provenance: $provenance_cell" probe_triage_provenance "$provenance_cell"
+done
+
 # A fixer report is an input read, so a symlink at that path must be refused
 # and its external target must never be consumed as review data.
 repo="$WORKDIR/report-symlink"

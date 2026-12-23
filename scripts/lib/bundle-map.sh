@@ -6,8 +6,9 @@
 # variables/functions only; the sourcing script owns `set -euo pipefail`.
 
 # Shared pipeline bundled into every auto-fix skill (paths relative to scripts/).
-# Only scripts the installed SKILL.md invokes by anchored path belong here, so
-# "bundled" stays synonymous with "operative". render-reconciled-report.sh is
+# Only scripts the installed SKILL.md invokes by anchored path, or that an
+# authored lib/ script the SKILL.md invokes calls through ../scripts/, belong
+# here, so "bundled" stays synonymous with "operative". render-reconciled-report.sh is
 # deliberately excluded: it is the reference renderer (cited in prose, exercised
 # by tests/reconciliation/test-renderer.sh from the repo) and is never invoked
 # by an anchored "$SKILL_DIR"/scripts/... call, so it does not ship in the bundle.
@@ -153,8 +154,9 @@ bundle_applier_for() {
 # rule; it was ~45 lines of untested jq authored twice in SKILL.md prose
 # before R11 extracted it here.
 #
-# root-cause-key.sh is gauntlet-only too: lib/write-root-causes.sh derives each
-# claim's root_cause_key through it.
+# root-cause-key.sh is gauntlet-only too. Its only caller is the authored
+# lib/write-root-causes.sh, which derives each claim's root_cause_key through
+# it; that indirect invocation counts as operative under the rule above.
 #
 # review-gauntlet DELIBERATELY does not receive lib/persist-common.sh (round
 # 7, F4). That is a decision, not an oversight: the gauntlet's state-path
@@ -162,8 +164,8 @@ bundle_applier_for() {
 # dir (byte-mirrored, parity-enforced), and adding persist-common.sh here to
 # reuse persist_path_is_inside_root would break this file's own
 # `bundled == operative` rule — a file is bundled into a skill iff that
-# skill's SKILL.md invokes it, and review-gauntlet's SKILL.md invokes no
-# persist script. The two containment implementations are related by an
+# skill's SKILL.md, or an authored lib/ script it invokes, calls it, and
+# nothing in review-gauntlet invokes a persist script. The two containment implementations are related by an
 # asserted boundary (see state-path-guard.sh's header and R7-G2a in
 # tests/gauntlet/test-gate-timeout.sh), not by a shared source file.
 bundle_extra_for() {

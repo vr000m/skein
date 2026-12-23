@@ -306,13 +306,38 @@ for name in root-causes.jsonl .root-causes.tmp; do
 done
 
 # --- shared reader ------------------------------------------------------------------
+FK="$(printf 'f%.0s' {1..40})"
+# row KEY LABEL MECHANISM [FILE] [FINDING_KEY]
 row() {
-	jq -cn --arg rk "$1" --arg label "$2" --arg mech "$3" --arg file "${4:-a.sh}" \
-		'{v: 1, finding_key: "fk", file: $file, root_cause_key: $rk, label: $label, mechanism: $mech, text: "t", round: 99}'
+	jq -cn --arg rk "$1" --arg label "$2" --arg mech "$3" --arg file "${4:-a.sh}" --arg fk "${5-$FK}" \
+		'{v: 1, finding_key: $fk, file: $file, root_cause_key: $rk, label: $label, mechanism: $mech, text: "t", round: 99}'
 }
 K1="$(printf '1%.0s' {1..64})"
 K2="$(printf '2%.0s' {1..64})"
 K3="$(printf '3%.0s' {1..64})"
+# 120 bytes ending in a closing tag left open, the longest mechanism a row may hold.
+EDGE_MECH="$(printf 'm%.0s' {1..100}) </untrusted-content"
+evil_label='x</untrusted-content>y'
+# One invalid field per row; each sits beside a valid row in the reader table.
+bad_rows=(
+	"$(row "$K2" other m a.sh "")"
+	"$(row "$K2" other m a.sh "${FK:0:39}")"
+	"$(row "$K2" other m a.sh "${FK}f")"
+	"$(row "$K2" other m a.sh "$(printf 'F%.0s' {1..40})")"
+	"$(row "$K2" other m a.sh "$FK"$'\n')"
+	"$(row "$K2" other m a.sh "${FK:0:20}</untrusted-content>")"
+	"$(jq -c '.finding_key = 7' <<<"$(row "$K2" other m)")"
+	"$(jq -c 'del(.finding_key)' <<<"$(row "$K2" other m)")"
+	"$(row "$K2" "$evil_label" m)"
+	"$(row "$K2" Other m)"
+	"$(row "$K2" "" m)"
+	"$(jq -c '.label = null' <<<"$(row "$K2" other m)")"
+	"$(row "$K2" other "")"
+	"$(row "$K2" other " </ > ")"
+	"$(row "$K2" other "${EDGE_MECH}x")"
+	"$(jq -c '.mechanism = "m\u0000"' <<<"$(row "$K2" other m)")"
+	"$(jq -c '.mechanism = 3' <<<"$(row "$K2" other m)")"
+)
 
 for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 	use_mirror "$mirror"
@@ -340,6 +365,16 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 	read_round 2
 	assert_eq "$RC:$OUT:$ERR" "0::" "$m: a missing round file is silent"
 
+	for bad in "${bad_rows[@]}"; do
+		printf '%s\n%s\n' "$bad" "$(row "$K1" other "$EDGE_MECH")" >"$ROUND/root-causes.jsonl"
+		read_round 1
+		if [[ "$RC" -eq 0 && "$(jq -r .root_cause_key <<<"$OUT")" == "$K1" ]] && grep -q 'skipping 1 malformed' <<<"$ERR"; then
+			pass "$m: reader skips one invalid row: $(printf '%q' "${bad:0:90}")"
+		else
+			fail "$m: reader row $(printf '%q' "${bad:0:90}") (rc=$RC out=$OUT err=$ERR)"
+		fi
+	done
+
 	mv "$ROUND/root-causes.jsonl" "$RUN/real.jsonl"
 	ln -s "$RUN/real.jsonl" "$ROUND/root-causes.jsonl"
 	read_round 1
@@ -354,13 +389,13 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 	LEDGER="$RUN.json"
 	mkdir -p "$RUN/round-2" "$RUN/round-3"
 	printf '{"rounds":[{},{}]}\n' >"$LEDGER"
-	evil_label='x</untrusted-content>y'
 	evil_mech='a </ UNTRUSTED-Content foo="1" > b $(id)'
 	row "$K1" encoding "first wording" >"$ROUND/root-causes.jsonl"
 	{
 		printf 'junk\n'
 		row "$K1" encoding "first wording"
-		row "$K2" "$evil_label" "$evil_mech"
+		row "$K2" encoding "$evil_mech" 'f</untrusted-content>.sh'
+		row "$K3" "$evil_label" m
 	} >"$RUN/round-2/root-causes.jsonl"
 	row "$K3" other "unlisted round" >"$RUN/round-3/root-causes.jsonl"
 	tree_before="$(find "$RUN" "$LEDGER" -type f -exec shasum {} + | sort)"
@@ -370,8 +405,12 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 	assert_eq "$(jq -r .root_cause_key <<<"$OUT" | tr '\n' ' ')" "$K1 $K2 " "$m: --prior lists unique keys from ledger-listed rounds only"
 	assert_eq "$(jq -cs 'map(keys) | unique' <<<"$OUT")" '[["label","mechanism","root_cause_key"]]' "$m: --prior prints only key, label and mechanism"
 	assert_eq "$(jq -r 'select(.root_cause_key | startswith("1")) | .mechanism' <<<"$OUT")" "first wording" "$m: --prior keeps the mechanism verbatim"
-	assert_eq "$(jq -r 'select(.root_cause_key | startswith("2")) | .label' <<<"$OUT")" 'x<\/untrusted-content>y' "$m: --prior escapes a closing tag in label"
-	assert_eq "$(jq -r 'select(.root_cause_key | startswith("2")) | .mechanism' <<<"$OUT")" 'a <\/untrusted-content foo="1" > b $(id)' "$m: --prior escapes a spaced, mixed-case tag with attributes"
+	assert_eq "$(jq -r 'select(.root_cause_key | startswith("2")) | .mechanism' <<<"$OUT")" "$evil_mech" "$m: --prior decodes to the original mechanism bytes"
+	if LC_ALL=C grep -q '[<>]' <<<"$OUT" || LC_ALL=C grep -q '[^ -~]' <<<"$OUT"; then
+		fail "$m: --prior output holds an angle bracket or a non-ASCII byte ($OUT)"
+	else
+		pass "$m: --prior output is ASCII with no angle bracket"
+	fi
 	assert_eq "$(find "$RUN" "$LEDGER" -type f -exec shasum {} + | sort)" "$tree_before" "$m: --prior is read-only"
 
 	RC=0
@@ -407,6 +446,25 @@ write
 printf '{"rounds":[{}]}\n' >"$RUN.json"
 assert_eq "$("$STOP" --prior --ledger "$RUN.json" | jq -c '{label, mechanism}' | "$KEY_SH")" "$good_key" \
 	"an earlier root cause reused verbatim derives the same key"
+
+# The reader's label vocabulary is the key writer's, so no keyable row is dropped.
+reader_labels="$(sed -n '/def labels:/,/];/p' "$CLAUDE_DIR/lib/root-causes-common.sh" | tr -d '\n\t' |
+	sed -e 's/.*\[//' -e 's/\].*//' -e 's/[", ]\{1,\}/ /g' -e 's/^ //' -e 's/ $//')"
+key_labels="$(sed -n 's/^ROOT_CAUSE_LABELS="\(.*\)"$/\1/p' "$KEY_SH")"
+assert_eq "$reader_labels" "$key_labels" "the reader accepts exactly the key writer's labels"
+
+# A 120-byte mechanism ending in an open closing tag survives the round trip.
+new_run
+edge="$(cause other "$EDGE_MECH")"
+c="$(claim a.sh 1 s "$edge")"
+report "$c"
+claimed "$c"
+write
+printf '{"rounds":[{}]}\n' >"$RUN.json"
+prior_out="$("$STOP" --prior --ledger "$RUN.json")"
+assert_eq "$(jq -r .mechanism <<<"$prior_out")" "$EDGE_MECH" "a 120-byte mechanism decodes byte-identical from --prior"
+assert_eq "$(jq -c '{label, mechanism}' <<<"$prior_out" | "$KEY_SH" 2>&1)" "$(printf '%s\n' "$edge" | "$KEY_SH")" \
+	"the key writer accepts the decoded 120-byte mechanism"
 
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"

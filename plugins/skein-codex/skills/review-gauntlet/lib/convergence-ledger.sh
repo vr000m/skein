@@ -759,7 +759,7 @@ round_dir_is_runtime_owned() {
 		name="${entry##*/}"
 		case "$name" in
 		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | root-causes.jsonl | .root-causes.tmp | triage-report.json | .triage-report.tmp | "$GUARDRAIL8_BASE" | "$GUARDRAIL8_TMP_PREFIX".??????) ;;
-		*) return 1 ;;
+		*) [[ "$name" =~ ^(triage-report-[0-9a-f]{12}\.json|\.triage-report-[0-9a-f]{12}\.tmp)$ ]] || return 1 ;;
 		esac
 	done
 	# An empty directory holds nothing Git could track; it needs no Git call.

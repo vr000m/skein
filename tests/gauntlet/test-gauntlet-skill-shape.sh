@@ -2692,6 +2692,75 @@ last-round repair entry|**Last-round repair entry.** Use `review-gauntlet --resu
 every mode takes the ledger|Every `root-cause-stop.sh` mode takes `--ledger "$ledger_path"`, and the transition mutators act on the one open stop without `--key`. Invalid arguments exit 2 and refused transitions exit 1.
 PINS
 
+# ---------------------------------------------------------------------------
+# Round 1 of the root-cause stop gauntlet: stop_branch, per-stop triage
+# reports, manual temp recovery and the inline decision selector.
+for rs_md in "$SKILL_MD" "$CODEX_SKILL_MD"; do
+	rs_label="$(basename "$(dirname "$(dirname "$(dirname "$rs_md")")")")"
+	while IFS='|' read -r rs_name rs_needle; do
+		assert_grep_fixed "$rs_md" "$rs_needle" "stop round 1 ($rs_label): $rs_name"
+	done <<'PINS'
+stop_branch field|`stop_branch` is the output of `git symbolic-ref --short HEAD` in that checkout. Recording a stop requires a symbolic HEAD. Legacy entries can omit `stop_branch`.
+resume branch check|If the entry has `stop_branch`, require `git symbolic-ref --short HEAD` in the stop's checkout to succeed and equal the stored value exactly. Refuse recovery on a mismatch or detached HEAD before any state write or gate. Legacy entries without `stop_branch` skip this check.
+no review_scope on stop answers|The stop-answer path never compares `review_scope`.
+helpers enforce the branch|The helpers independently enforce the stop branch for `--begin-triage`, `--reopen`, `--write-triage-report` and both paths of `--mark-triaged`.
+pre-commit branch check|Immediately before committing, reread the guarded stop record and apply the stop branch check to its single open stop.
+reachability on both paths|`--mark-triaged` requires C to be a commit object reachable from HEAD on either path.
+clean tree covers tracked .gauntlet|The clean-tree check covers tracked changes under `.gauntlet` and exempts its untracked runtime state.
+keyed report write|then writes `round-N/triage-report-<12hex>.json` atomically using `.triage-report-<12hex>.tmp` in that round.
+strict report input|requires exactly one strict JSON object on stdin
+sink collects after triage|The sink collects this report's `design_deltas` only after the owning stop is `triaged` with `triage_path: fixer` in that round.
+sink selection rule|Select only `triaged` stops with `triage_path: fixer` and `stop_round` equal to that round.
+sink legacy fallback|When exactly one stop qualifies and its per-stop report is absent, accept the legacy `triage-report.json` for that stop. If neither eligible report exists, mark collection incomplete.
+sink strict parse|Parse exactly one strict JSON object per selected report and extract deltas from that same value.
+missing required report is unknown|A missing required triage report, an unsafe, non-regular, malformed or unreadable selected report, or a non-array `design_deltas` value makes the whole collection unknown
+sink selects triaged fixer stops|| [.stops[] | select(.status == "triaged" and .triage_path == "fixer") | {key, stop_round}]
+sink reads the keyed report|triage_report="$run_dir/round-$round_i/triage-report-$triage_key.json"
+sink fallback only for a lone stop|if [[ "$triage_keys" == "$triage_key" && ! -e "$triage_report" && ! -L "$triage_report" ]]; then
+sink missing triage report|echo "warning: missing triage report: $report" >&2
+runtime-owned keyed names|`round_dir_is_runtime_owned` recognizes `triage-report-<12hex>.json` and `.triage-report-<12hex>.tmp` alongside the root-cause round files. It also recognizes the legacy `triage-report.json` and `.triage-report.tmp`.
+manual temp recovery|If a stop mutator refuses because `.root-cause-stop.tmp` or `round-N/.triage-report-<12hex>.tmp` exists, the operator confirms that no gauntlet or helper process is running and that the exact file is untracked in the ledger checkout, then removes that file and resumes.
+selector path input|Otherwise run from the repo root with one verbatim `p <path>` line per path in the quoted here-document. The prefix prevents a path from ending the here-document.
+selector call|scripts/decisions-active.sh --temp-output --paths-stdin <<'SKEIN_PATHS' || selector_exit=$?
+selector output bound literally|selector_output='<literal path from selector-output=>'
+selector read then cleanup|cat -- "$selector_output" || selector_read_exit=$?
+selector cleanup after read|rm -f -- "$selector_output" || true
+selector read status returned|exit "$selector_read_exit"
+selector exit meanings|Exit 0 with empty output means no applicable records. Exit 3 means partial coverage and can supply usable records. Exit 2 means no paths or an invalid invocation. Exit 4 rejects the path input. Exits 5 and 6 mean temp creation or escaping failed.
+degraded coverage report|report `Decision records: degraded (<reason>)` using the status and stderr
+prompt transport|It escapes angle brackets and non-ASCII characters in the serialized JSON, so even a partial closing tag stays escaped and decoding recovers the original field values.
+stop history warns|If stop history cannot be read, print a warning and keep the per-finding table.
+PINS
+	assert_not_grep "$rs_md" 'review-plan/SKILL\.md' "stop round 1 ($rs_label): triage no longer defers to review-plan's SKILL.md"
+	assert_not_grep "$rs_md" 'rm [^|]*(\.root-cause-stop\.tmp|\.triage-report-[^ ]*\.tmp)' \
+		"stop round 1 ($rs_label): no automatic writer-temp cleanup"
+	if [[ "$(grep -c 'gets stop history from `root-cause-stop.sh --clusters' "$rs_md")" -eq 1 ]]; then
+		pass "stop round 1 ($rs_label): the --clusters paragraph appears once"
+	else
+		fail "stop round 1 ($rs_label): the --clusters paragraph does not appear exactly once"
+	fi
+
+	# Execute the selector read-and-cleanup fence with a hostile literal path
+	# under errexit and nounset: the file goes away whether the read works.
+	rs_fence="$(awk '/^ *selector_output=.<literal path from selector-output=>.$/{on=1} on{sub(/^   /, ""); print} on && /^exit "\$selector_read_exit"$/{exit}' "$rs_md")"
+	rs_dir="$(mktemp -d)"
+	for rs_read in ok fail; do
+		rs_path="$rs_dir/sel out 'q' \$x.txt"
+		printf 'records\n' >"$rs_path"
+		rs_literal="'${rs_path//\'/\'\\\'\'}'"
+		rs_script="${rs_fence/\'<literal path from selector-output=>\'/$rs_literal}"
+		[[ "$rs_read" == ok ]] || rs_script="${rs_script/cat -- /false -- }"
+		rs_rc=0
+		rs_out="$(bash -euo pipefail -c "$rs_script" 2>/dev/null)" || rs_rc=$?
+		if [[ -n "$rs_fence" && ! -e "$rs_path" && ("$rs_read:$rs_rc:$rs_out" == "ok:0:records" || ("$rs_read" == fail && "$rs_rc" -ne 0)) ]]; then
+			pass "stop round 1 ($rs_label): selector fence cleans up after a $rs_read read"
+		else
+			fail "stop round 1 ($rs_label): selector fence after a $rs_read read (rc=$rs_rc out=$rs_out left=$([[ -e "$rs_path" ]] && echo yes))"
+		fi
+	done
+	rm -rf -- "$rs_dir"
+done
+
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"
 

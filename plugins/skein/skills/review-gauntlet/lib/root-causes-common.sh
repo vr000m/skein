@@ -26,14 +26,18 @@ root_causes_read_round() {
 	fi
 	out="$(jq -cRs --argjson round "$2" '
 		def text: type == "string";
+		def labels: ["validation-gap", "contract-mismatch", "state-machine", "encoding",
+			"ordering", "path-safety", "parity-drift", "error-handling", "spec-prose",
+			"test-gap", "other"];
 		[split("\n")[] | select(test("^[ \t\r]*$") | not) | (try fromjson catch null)] as $all
 		| [$all[]
 			| select(type == "object"
-				and (.finding_key | text and length > 0)
+				and (.finding_key | text and test("\\A[0-9a-f]{40}\\z"))
 				and (.file | text)
 				and (.root_cause_key | text and test("\\A[0-9a-f]{64}\\z"))
-				and (.label | text)
-				and (.mechanism | text))
+				and (.label as $label | labels | index([$label]) != null)
+				and (.mechanism | text and utf8bytelength <= 120
+					and (explode | all(. != 0)) and test("[A-Za-z0-9]")))
 			| .round = $round] as $good
 		| (($all | length) - ($good | length)), $good[]
 	' "$file")" || return 1

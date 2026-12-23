@@ -141,8 +141,8 @@ mkdir -p "$RS_CHECKOUT/.gauntlet"
 (cd "$RS_CHECKOUT" && "$LIB/convergence-ledger.sh" --init --ledger "$RS_LEDGER" --target t >/dev/null)
 for rs_n in 1 2; do
 	mkdir -p "$RS_RUN/round-$rs_n"
-	printf '{"v":1,"finding_key":"fk","file":"a.sh","root_cause_key":"%s","label":"other","mechanism":"m","text":"t","round":%s}\n' \
-		"$(printf '1%.0s' {1..64})" "$rs_n" >"$RS_RUN/round-$rs_n/root-causes.jsonl"
+	printf '{"v":1,"finding_key":"%s","file":"a.sh","root_cause_key":"%s","label":"other","mechanism":"m","text":"t","round":%s}\n' \
+		"$(printf 'f%.0s' {1..40})" "$(printf '1%.0s' {1..64})" "$rs_n" >"$RS_RUN/round-$rs_n/root-causes.jsonl"
 	(cd "$RS_CHECKOUT" && "$LIB/convergence-ledger.sh" --ledger "$RS_LEDGER" --target t \
 		--count "$((3 - rs_n))" --structural 0 --local 1 --pass-type full --quarantine 0 >/dev/null)
 done
@@ -152,6 +152,12 @@ rs --record --head-oid "$(rs_head)"
 rs --escalate --reason needs_input
 rs --reopen
 rs --begin-triage --start-oid "$(rs_head)"
+printf '{"claimed":[],"design_deltas":[]}' | rs --write-triage-report --round 2
+if [[ -f "$RS_RUN/round-2/triage-report-111111111111.json" ]]; then
+	pass "--write-triage-report writes the page's keyed round-N/triage-report-<12hex>.json"
+else
+	fail "--write-triage-report did not write round-2/triage-report-111111111111.json"
+fi
 rs_git commit -q --allow-empty -m fix
 rs --mark-triaged --commit "$(rs_head)" --path fixer
 jq -r 'keys_unsorted[]' "$RS_RUN/root-cause-stop.json" >"$WORK/rs-root.txt"
@@ -164,7 +170,15 @@ assert_list "gauntlet-root-cause-stop-statuses" "$PAGE" gauntlet-root-cause-stop
 
 # shellcheck disable=SC2016  # the backticks are Markdown, not expansions
 for rs_sentence in \
-	'`.gauntlet/<ledger-stem>/round-N/triage-report.json`' \
+	'`.gauntlet/<ledger-stem>/round-N/triage-report-<12hex>.json` through the noclobber temp `round-N/.triage-report-<12hex>.tmp`' \
+	'`<12hex>` is the first 12 hex characters of the stop'"'"'s `root_cause_key`' \
+	'Stdin must be exactly one strict JSON object' \
+	'reads one report per stop with `status: triaged`, `triage_path: fixer` and `stop_round` equal to that round, preferring the keyed name' \
+	'stands in only when exactly one stop qualifies for that round and its keyed report is absent' \
+	'makes the collection incomplete, so the sink reports `Design deltas: unknown`' \
+	'`git symbolic-ref --short HEAD` in the ledger'"'"'s checkout at `--record`, which refuses a detached HEAD' \
+	'Entries written before this field have none and skip the branch check' \
+	'Nothing removes it automatically' \
 	'`epoch_floor` is an optional root key' \
 	'must be from 1 to the round count + 1' \
 	'Resuming a run with an older skein build after a root-cause stop or triage is unsupported' \

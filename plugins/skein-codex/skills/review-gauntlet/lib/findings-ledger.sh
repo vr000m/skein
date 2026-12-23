@@ -367,9 +367,15 @@ render_table() {
 			break
 		fi
 	done
-	stops="$("$SCRIPT_DIR/root-cause-stop.sh" --clusters --ledger "$ledger_path")" ||
-		fail "cannot read the root-cause stops of $ledger_path"
-	stops="$(jq -cs . <<<"$stops")" || fail "cannot collect the root-cause stops of $ledger_path"
+	if ! stops="$("$SCRIPT_DIR/root-cause-stop.sh" --clusters --ledger "$ledger_path")" ||
+		! stops="$(jq -ces '
+			select(all(.[]; (.key | type == "string") and (.status | type == "string")
+				and (.rounds | type == "array")
+				and (.label | type == "string") and (.mechanism | type == "string")))
+		' <<<"$stops")"; then
+		printf 'findings-ledger: warning: skipping unusable root-cause stop history for %s\n' "$ledger_path" >&2
+		stops='[]'
+	fi
 	jq -er --argjson legacy_quarantine "$legacy_quarantine" --argjson rounds "$round_count" --argjson stops "$stops" '
 		def cell:
 			# Bidi marks, embeddings, overrides and isolates in untrusted
