@@ -441,8 +441,8 @@ Context lifecycle — what enters context at each step, and whether it clears or
 - [x] Phase 1: Capture root causes per round
 - [x] Phase 2: Fill `root_cause_key` in the findings ledger
 - [x] Phase 3: Stop rule, stop record and post-stop triage
-- [ ] Phase 4: Dogfood on the installed branch (operator-run)
-- [ ] Phase 5: Changelog and full gate
+- [x] Phase 4: Dogfood on the installed branch (operator-run)
+- [x] Phase 5: Changelog and full gate
 
 ## Findings
 
@@ -453,6 +453,8 @@ Context lifecycle — what enters context at each step, and whether it clears or
 - 2026-12-21 review-plan run 20261221T092605Z: 1 Critical, 21 Important, 17 Minor, 6 of them Contradictions. Nearly all targeted post-stop triage. User chose "all"; eight grilled decisions accepted (R13–R20: committed-round entry precondition and no crash resume, `--reopen`, scope grammar, conduct and fan-out handback, null-key wording, `--prior`, schema-2 limit, diagram fixes). The other findings took the lenses' suggested fixes. Phase 4 (Pi docs) folded into Phase 3; phases renumbered (dogfood is Phase 4, changelog Phase 5); timings moved to a post-CI follow-up. One sequencing finding the reconciler dropped (no reinstall step around the dogfood build) was recovered by hand into Phase 4. Findings JSON: `.review-plan/latest-claude.json` (run `.review-plan/lenses/20261221T092605Z/`).
 
 - 2026-12-21 review-plan run 20261222T000637Z: 1 Critical, 14 Important, 12 Minor, 8 of them Contradictions (27 in all, down from 39). Verified by hand: the R7-G2b exact allowlist (`test-gate-timeout.sh:2205`), `conduct/parser.py` not stripping backticks, and an explicit `--resume` refusing a moved head (`SKILL.md:47`, stored head set at `--init`). User chose "all"; five grilled decisions accepted (R21–R25: stop-answer resume path and handback, named escalation reasons and the reopened-stop entry, `--clusters` from the stop record, post-triage crash repair, redesign-path CI). The other 22 findings took the lenses' suggested fixes, listed under R25. Findings JSON: `.review-plan/latest-claude.json` (run `.review-plan/lenses/20261222T000637Z/`).
+
+- 2026-12-22 Phase 4 dogfood deferred: the operator resumed conduct with `--no-tests` and chose to skip the operator-run dogfood. No plugin reinstall, no installed-copy `rg` check and none of cases (a)–(j) ran, so the null-`end_oid` stop-round rate is unrecorded. The stop rule is covered by the deterministic suites only; run the dogfood before relying on automatic triage.
 
 ## Promoted Decisions
 

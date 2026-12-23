@@ -4,6 +4,20 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+- `review-gauntlet` (Claude and Codex): per-round root-cause capture. Each substantive direct-edit claim carries `root_cause: {label, mechanism, text}`, and `lib/write-root-causes.sh` writes `round-N/root-causes.jsonl` for the claims the conductor verified, keyed by the new `scripts/root-cause-key.sh` hash of the label and normalised mechanism. A missing or malformed `root_cause` leaves the claim eligible and is counted in the round's `Unreported root causes: <N>` status line. Fixer briefs list earlier root causes (`root-cause-stop.sh --prior`) so that a fixer can reuse one.
+- `review-gauntlet` (Claude and Codex): a root-cause stop rule, `lib/root-cause-stop.sh`. It ends the fix loop when one key has claims in two counted rounds, or a retired key recurs after its triage; a terminal ledger decision or a seam-tripwire escalation takes precedence. Its modes are `--prior`, `--check`, `--clusters`, `--show`, `--scope-check`, `--record`, `--begin-triage`, `--escalate`, `--mark-triaged`, `--reopen`, `--resolve --as waived` and `--write-triage-report`, and the stop record is `.gauntlet/<ledger-stem>/root-cause-stop.json`. The terminal per-finding table adds one line per recorded stop.
+- `review-gauntlet` (Claude and Codex): post-stop triage. One clean-context fixer makes the structural fix, or a verified seam-tripwire redesign from the stop round stands in for it; the fixer path needs mutation-check evidence and a passing `just ci` before the commit. Triage never runs gates and never pushes. It escalates, among other cases, when a cluster file is outside the plan's scope, the fix conflicts with a decision record, the findings share no cause or a retired key recurs. `review-gauntlet --resume --ledger <path> --target <target>` answers an open stop: an escalated one is approved (`--reopen`) or waived.
+- `review-gauntlet` (Claude and Codex): `--resume --repair-triage --ledger <path> --target <target>`, which finishes a run interrupted after its last round's stop was marked triaged.
+- `review-gauntlet` (Claude and Codex): `convergence-ledger.sh --mark-epoch` sets an optional `epoch_floor` in the ledger, so the non-convergence count starts afresh after a triage. The ledger stays at `schema_version` 2.
+- `docs/state-schema.md`: the per-round root-cause rows, the stop record and its statuses, the triage report and `epoch_floor`. Resuming a run with an older skein build after a stop or triage is unsupported, as that build ignores both `epoch_floor` and the stop record.
+- `just gauntlet-tests`: three new suites, `test-root-cause-key.sh`, `test-write-root-causes.sh` and `test-root-cause-stop-rule.sh`.
+
+### Changed
+- `review-gauntlet` (Claude and Codex): `findings.json` now fills `root_cause_key`, previously always null, from the latest claiming round's row. It stays null for a trivial, unreported or unclaimed finding. `skein-pi` records no root causes and has no stop rule, so its value is still null.
+- `conduct` and `fan-out` (Claude and Codex): an `escalated` root-cause stop from an auto-chained gauntlet is handed back as `awaiting_user`, with the ledger path, the full target and the `review-gauntlet --resume` command that answers it.
+- `review-gauntlet` (Claude and Codex): the skill now bundles `decisions-active.sh`, so triage can check a proposed fix against active decision records.
+
 ## [0.17.1] - 2026-12-19
 
 ### Changed

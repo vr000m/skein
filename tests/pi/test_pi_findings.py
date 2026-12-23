@@ -813,7 +813,7 @@ def shell_table(report):
     source = FINDINGS_LEDGER_SH.read_text()
     match = re.search(
         r"jq -er --argjson legacy_quarantine \"\$legacy_quarantine\" "
-        r"--argjson rounds \"\$round_count\" '(.*?)' <<<",
+        r"--argjson rounds \"\$round_count\" --argjson stops \"\$stops\" '(.*?)' <<<",
         source,
         re.DOTALL,
     )
@@ -828,6 +828,9 @@ def shell_table(report):
             "--argjson",
             "rounds",
             "1",
+            "--argjson",
+            "stops",
+            "[]",
             match[1],
         ],
         input=json.dumps(report).encode(),
