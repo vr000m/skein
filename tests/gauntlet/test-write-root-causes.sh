@@ -375,6 +375,15 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 		fi
 	done
 
+	for mutation in 'del(.text)' '.text = 7' '.text = "bad\u0000text"'; do
+		{
+			row "$K2" other m | jq -c "$mutation"
+			row "$K1" other m
+		} >"$ROUND/root-causes.jsonl"
+		read_round 1
+		assert_eq "$RC:$(jq -r .root_cause_key <<<"$OUT")" "0:$K1" "$m: reader skips $mutation"
+	done
+
 	mv "$ROUND/root-causes.jsonl" "$RUN/real.jsonl"
 	ln -s "$RUN/real.jsonl" "$ROUND/root-causes.jsonl"
 	read_round 1
@@ -383,6 +392,21 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 	else
 		fail "$m: symlinked round file (rc=$RC out=$OUT)"
 	fi
+
+	new_run
+	accepted="$(claim a.sh 1 same "$good")"
+	rejected="$(claim a.sh 1 same "$(cause ordering "rejected evidence")")"
+	report "$rejected" "$accepted"
+	claimed "$accepted"
+	printf '%s\n' "$accepted" >"$ROUND/claimed-findings.jsonl"
+	write --verified-claims
+	assert_eq "$RC:$OUT:$(rows .root_cause_key)" "0:0:$good_key" \
+		"$m: verified report objects control root-cause selection even when keys collide"
+
+	new_run
+	claimed
+	write --verified-claims
+	assert_eq "$RC" "1" "$m: missing verified claims fail closed"
 
 	# --- --prior ------------------------------------------------------------------
 	new_run

@@ -29,15 +29,17 @@
 #     composed once. Exit 0 writable,
 #     1 symlink refusal, 2 wrong type, 3 tracked, 4 indeterminate.
 #   gauntlet_clean_git <git args...>
-#     Run Git with only PATH, HOME and XDG_CONFIG_HOME inherited.
+#     Run Git with the environment allowlist below plus author and committer identity.
 #   gauntlet_clean_command <command> [args...]
-#     Run a command with the same environment as gauntlet_clean_git.
+#     Inherit only PATH, HOME, XDG_CONFIG_HOME and TMPDIR.
 #   gauntlet_checkout_root
 #     Print the physical root of the current Git checkout.
 #   gauntlet_checkout_ledger_path <ledger>
 #     Guard an existing ledger in that checkout and print its canonical path.
 #   gauntlet_guarded_atomic_write <target> <temp> <label> <replace|once> <payload>
 #     Atomically publish the payload via a guarded, exclusively created temp.
+#   gauntlet_guarded_atomic_generate <target> <temp> <label> <replace|once> <producer> [args...]
+#     Publish the producer's stdout. An empty temp argument selects a sibling name.
 #
 # Every function here gives the same verdict under bash 3.2, bash 5 and zsh.
 #
@@ -360,10 +362,12 @@ gauntlet_assert_no_symlink() {
 # work tree is "outside" unless it lies inside a Git directory or physically
 # under the root, both indeterminate.
 #
-# GIT RUNS IN AN EMPTY ENVIRONMENT. `env -i` passes only PATH, for
+# GIT RUNS WITH AN ENVIRONMENT ALLOWLIST. `env -i` passes PATH, for
 # a `git` that is a wrapper script, and HOME and XDG_CONFIG_HOME, which locate
-# `safe.directory`; none of them changes a pathspec. Removing named variables
-# instead misses one such as GIT_LITERAL_PATHSPECS, under which Git reads the
+# `safe.directory`. TMPDIR keeps helpers' scratch files in the session's
+# writable temp directory. Git also receives the six author and committer
+# fields used by commits with `user.useConfigOnly`. None changes a pathspec.
+# Removing named variables instead misses one such as GIT_LITERAL_PATHSPECS, under which Git reads the
 # `:(icase,literal)` prefix as filename text and calls every tracked path
 # untracked. Git honours many such variables (the pathspec modes, the
 # GIT_CONFIG_* overrides, GIT_CEILING_DIRECTORIES), so a list of names to
@@ -381,7 +385,14 @@ gauntlet_clean_git() {
 	local git_bin
 	git_bin="$(command -v git || true)"
 	[[ -n "$git_bin" && -x "$git_bin" ]] || return 2
-	gauntlet_clean_command "$git_bin" "$@"
+	gauntlet_clean_command \
+		${GIT_AUTHOR_NAME+"GIT_AUTHOR_NAME=$GIT_AUTHOR_NAME"} \
+		${GIT_AUTHOR_EMAIL+"GIT_AUTHOR_EMAIL=$GIT_AUTHOR_EMAIL"} \
+		${GIT_AUTHOR_DATE+"GIT_AUTHOR_DATE=$GIT_AUTHOR_DATE"} \
+		${GIT_COMMITTER_NAME+"GIT_COMMITTER_NAME=$GIT_COMMITTER_NAME"} \
+		${GIT_COMMITTER_EMAIL+"GIT_COMMITTER_EMAIL=$GIT_COMMITTER_EMAIL"} \
+		${GIT_COMMITTER_DATE+"GIT_COMMITTER_DATE=$GIT_COMMITTER_DATE"} \
+		"$git_bin" "$@"
 }
 
 gauntlet_clean_command() {
@@ -393,6 +404,7 @@ gauntlet_clean_command() {
 	[[ -z "${PATH:-}" ]] || scrub+=("PATH=$PATH")
 	[[ -z "${HOME:-}" ]] || scrub+=("HOME=$HOME")
 	[[ -z "${XDG_CONFIG_HOME:-}" ]] || scrub+=("XDG_CONFIG_HOME=$XDG_CONFIG_HOME")
+	[[ -z "${TMPDIR:-}" ]] || scrub+=("TMPDIR=$TMPDIR")
 	"${scrub[@]}" "$@"
 }
 
@@ -534,14 +546,21 @@ gauntlet_state_path_writable() {
 	esac
 }
 
-# Write the complete payload via an exclusively created sibling temp. In once
-# mode an existing destination is refused. A pre-existing temp is never
-# cleaned up by this call.
-gauntlet_guarded_atomic_write() (
+gauntlet_guarded_atomic_write() {
 	[[ "$#" -eq 5 ]] || return 1
-	local target="$1" tmp="$2" label="$3" write_mode="$4" write_payload="$5"
-	local candidate
+	gauntlet_guarded_atomic_generate "$1" "$2" "$3" "$4" printf '%s' "$5"
+}
+
+gauntlet_guarded_atomic_generate() (
+	[[ "$#" -ge 5 ]] || return 1
+	local target="$1" tmp="$2" label="$3" write_mode="$4"
+	local candidate created=false
+	shift 4
 	[[ "$write_mode" == replace || "$write_mode" == once ]] || return 1
+	[[ -n "$target" ]] || return 1
+	[[ "$target" == */* ]] || target="./$target"
+	[[ -n "$tmp" ]] || tmp="${target%/*}/.gauntlet-write.$$.$RANDOM.$RANDOM"
+	[[ "$tmp" == */* ]] || tmp="./$tmp"
 	[[ "${target%/*}" == "${tmp%/*}" && "$target" != "$tmp" ]] || return 1
 	for candidate in "$target" "$tmp"; do
 		gauntlet_state_path_writable "$candidate" "$label" file || {
@@ -553,15 +572,20 @@ gauntlet_guarded_atomic_write() (
 		printf '%s: already written: %s\n' "$label" "$target" >&2
 		return 1
 	fi
-	(
-		set -C
-		: >"$tmp"
-	) 2>/dev/null || {
+	[[ ! -e "$tmp" && ! -L "$tmp" ]] || {
 		printf '%s: cannot create %s exclusively\n' "$label" "$tmp" >&2
 		return 1
 	}
-	trap 'rm -f -- "$tmp"' EXIT
-	printf '%s' "$write_payload" >>"$tmp" || return 1
+	trap 'if [[ "$created" == true ]]; then rm -f -- "$tmp"; fi' EXIT
+	umask 077
+	set -C
+	# The producer inherits the exclusive descriptor. Reopening the pathname
+	# could write into a link swapped in after creation.
+	{
+		created=true
+		set +C
+		"$@"
+	} >"$tmp" || return 1
 	for candidate in "$tmp" "$target"; do
 		gauntlet_state_path_writable "$candidate" "$label" file || {
 			printf '%s: refusing to write unsafe, tracked or indeterminate path %s\n' "$label" "$candidate" >&2

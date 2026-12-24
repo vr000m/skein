@@ -134,12 +134,14 @@ has "$GAUNTLET" '`round_n = <length of .rounds> + 1`' "resume derives round_n fr
 lacks_re "$GAUNTLET" 'rm -rf[^`]*run_dir|rm -rf[^`]*ledger-stem' "no rm -rf of the run dir in skill prose"
 
 echo "== review-gauntlet: hook call =="
-assert_eq "$(count_re "$GAUNTLET" '^"\$\{CLAUDE_PLUGIN_ROOT\}"/skills/review-gauntlet/scripts/report-hook\.sh')" "1" "exactly one report-hook.sh invocation"
+report_hook_count="$(sed -n '/^```bash$/,/^```$/p' "$GAUNTLET" | grep -oF '/report-hook.sh' | grep -cF '/report-hook.sh' || true)"
+assert_eq "$report_hook_count" "1" "exactly one report hook call"
+assert_eq "$(count_re "$GAUNTLET" '^[[:space:]]*gauntlet_clean_command[[:space:]]+"\$\{CLAUDE_PLUGIN_ROOT\}"/skills/review-gauntlet/scripts/report-hook\.sh([[:space:]]|$)')" "1" "report hook uses gauntlet_clean_command and the Claude CLAUDE_PLUGIN_ROOT anchor"
 has "$GAUNTLET" '--out "$report_out" --ledger "$ledger_path"' "hook gets --out and --ledger"
 has "$GAUNTLET" 'report_out="${ledger_path%.json}.report.html"' "report path sits beside the ledger"
 # The exit-5 resume path never ran the gate block that defines $repo_root, and shell state does not span Bash
 # calls, so the report fence must define it itself or the hook is handed --root "" and skips the report.
-assert_eq "$(printf '%s\n' "$inside" | grep -cF 'repo_root="$(git rev-parse --show-toplevel)"' || true)" "1" "the report fence defines repo_root itself"
+assert_eq "$(printf '%s\n' "$inside" | grep -cF 'repo_root="${ledger_path%/.gauntlet/*}"' || true)" "1" "the report fence defines repo_root itself from the validated ledger path"
 has "$GAUNTLET" '--round 1="$run_dir/round-1/reconciled.json"' "rounds passed as --round N=<run_dir>/round-N/reconciled.json"
 has "$GAUNTLET" "jq -r '.rounds | length' \"\$ledger_path\"" "rounds enumerated from the ledger, not globbed"
 has "$GAUNTLET" 'The hook always exits 0' "hook exit-0 contract documented"

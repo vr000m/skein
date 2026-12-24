@@ -36,6 +36,7 @@ root_causes_read_round() {
 				and (.file | text)
 				and (.root_cause_key | text and test("\\A[0-9a-f]{64}\\z"))
 				and (.label as $label | labels | index([$label]) != null)
+				and (.text | text and (explode | all(. != 0)))
 				and (.mechanism | text and utf8bytelength <= 120
 					and (explode | all(. != 0)) and test("[A-Za-z0-9]")))
 			| .round = $round] as $good

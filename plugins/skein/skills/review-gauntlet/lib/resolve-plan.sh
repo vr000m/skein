@@ -71,8 +71,7 @@ JQ="$(command -v jq || true)"
 
 REPO_ROOT="$(cd "$REPO_ROOT" 2>/dev/null && pwd -P)" || die_env "cannot resolve repo root"
 git_root="$($GIT -C "$REPO_ROOT" rev-parse --show-toplevel 2>/dev/null)" || die_env "repo root is not a git worktree"
-git_root="$(cd "$git_root" 2>/dev/null && pwd -P)" || die_env "cannot resolve git worktree root"
-[[ "$git_root" == "$REPO_ROOT" ]] || die_env "repo root is not the git worktree root"
+[[ "$git_root" -ef "$REPO_ROOT" ]] || die_env "repo root is not the git worktree root"
 
 emit() {
 	local status="$1" plan="$2" reason="$3"

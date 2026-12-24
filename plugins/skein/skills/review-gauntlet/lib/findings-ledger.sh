@@ -452,8 +452,5 @@ if [[ "$mode" == table ]]; then
 fi
 
 guard_writable "$output_path"
-tmp="$(mktemp "${ledger_path%/*}/.findings.XXXXXX")" || fail "cannot create findings temp file"
-trap 'rm -f -- "$tmp"' EXIT
-derive_findings >"$tmp" || fail "cannot derive findings for $ledger_path"
-guard_writable "$output_path"
-mv -f -- "$tmp" "$output_path" || fail "cannot replace $output_path"
+gauntlet_guarded_atomic_generate "$output_path" "" findings-ledger replace derive_findings ||
+	fail "cannot derive or publish findings for $ledger_path"

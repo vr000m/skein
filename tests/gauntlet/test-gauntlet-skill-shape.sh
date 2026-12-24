@@ -193,7 +193,7 @@ assert_grep_i "$SKILL_MD" 'regression test' \
 assert_grep_i "$SKILL_MD" 'guardrail 4' \
 	"documents Guardrail 4 heading/label"
 
-assert_grep "$SKILL_MD" 'git status --short' \
+assert_grep "$SKILL_MD" 'gauntlet_clean_git -C "\$checkout_root" status --short' \
 	"documents verifying the fixer's claims against live repo state"
 
 # --- Invocation modes ------------------------------------------------------
@@ -1490,26 +1490,26 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'range_base="${branch_name%%..*}"; range_hea
 	"Codex mirror: terminal sink splits two-dot branch ranges"
 assert_grep_fixed "$CODEX_SKILL_MD" 'range_base="${branch_name%%...*}"; range_head="${branch_name##*...}"' \
 	"Codex mirror: terminal sink splits three-dot branch ranges"
-assert_grep_fixed "$CODEX_SKILL_MD" '"${clean_git[@]}" rev-parse --verify --quiet --end-of-options "${range_head}^{commit}"' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_clean_git -C "$REPO_ROOT" rev-parse --verify --quiet --end-of-options "${range_head}^{commit}"' \
 	"Codex mirror: range head resolution guards revision options"
-assert_grep_fixed "$CODEX_SKILL_MD" 'BASE_OID="$("${clean_git[@]}" rev-parse --verify --quiet --end-of-options "${range_base}^{commit}"' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'BASE_OID="$(gauntlet_clean_git -C "$REPO_ROOT" rev-parse --verify --quiet --end-of-options "${range_base}^{commit}"' \
 	"Codex mirror: two-dot ranges use the resolved left endpoint"
-assert_grep_fixed "$CODEX_SKILL_MD" '"${clean_git[@]}" merge-base --end-of-options "$range_base" "$range_head"' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_clean_git -C "$REPO_ROOT" merge-base --end-of-options "$range_base" "$range_head"' \
 	"Codex mirror: merge-base guards revision options"
-assert_grep_fixed "$CODEX_SKILL_MD" '[[ "$branch_name" == HEAD ]] && branch_name="$("${clean_git[@]}" symbolic-ref --quiet --short HEAD' \
+assert_grep_fixed "$CODEX_SKILL_MD" '[[ "$branch_name" == HEAD ]] && branch_name="$(gauntlet_clean_git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD' \
 	"Codex mirror: literal HEAD maps to the current branch for slug narrowing"
 assert_grep_fixed "$CODEX_SKILL_MD" 'pr_json="$(gh pr view "$pr_number" --json baseRefOid,headRefOid,headRefName' \
 	"Codex mirror: terminal sink resolves the PR endpoints"
-assert_grep_fixed "$CODEX_SKILL_MD" 'BASE_OID="$("${clean_git[@]}" merge-base --end-of-options "$pr_base_oid" "$HEAD_OID"' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'BASE_OID="$(gauntlet_clean_git -C "$REPO_ROOT" merge-base --end-of-options "$pr_base_oid" "$HEAD_OID"' \
 	"Codex mirror: terminal sink converts the PR base tip to a merge base"
 assert_grep_fixed "$CODEX_SKILL_MD" '**Reviewed-base contract.**' \
 	"Codex mirror: contract states the single base-OID invariant before implementation"
-assert_grep_fixed "$CODEX_SKILL_MD" 'resolved_base_oid="$("${scope_git[@]}" merge-base --end-of-options "$pr_base_oid" "$resolved_head_oid"' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'resolved_base_oid="$(gauntlet_clean_git -C "$repo_root" merge-base --end-of-options "$pr_base_oid" "$resolved_head_oid"' \
 	"Codex mirror: initial PR scope persists the merge base"
 assert_grep_fixed "$CODEX_SKILL_MD" '--head "$resolver_head"' \
 	"Codex mirror: plan resolution diffs the reviewed head"
-assert_grep_fixed "$CODEX_SKILL_MD" '/lib/report-json.py deltas "$report" < "$report")"; then' \
-	"Codex mirror: the sink parses each selected report with the shared report parser"
+assert_grep_fixed "$CODEX_SKILL_MD" '/lib/report-json.py deltas "$report" < "$report")" || report_rc=$?' \
+	"Codex mirror: the sink parses selected triage reports with the shared report parser"
 assert_grep_fixed "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/report-json.py" 'malformed fixer report skipped' \
 	"Codex mirror: malformed fixer reports warn and skip independently"
 assert_grep_fixed "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/report-json.py" 'non-array design_deltas skipped' \
@@ -1604,7 +1604,7 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_state_path_writable "$target" desi
 	"Codex mirror: the sink write helper delegates to state-path-guard.sh's one writable predicate"
 assert_grep_fixed "$CODEX_SKILL_MD" '[[ -f "$1" && ! -L "$1" ]] && design_delta_write_path_is_untracked "$1"' \
 	"Codex mirror: the sink write predicate refuses non-regular targets"
-assert_grep_fixed "$CODEX_SKILL_MD" '-u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_state_path_writable "$target" design-delta-sink file "$REPO_ROOT"' \
 	"Codex mirror: trackedness checks scrub caller Git repository and index overrides"
 assert_grep_fixed "$CODEX_SKILL_MD" '! : > "$delta_items_file" || ! : > "$run_deltas_file" || ! : > "$resolution_file"; then' \
 	"Codex mirror: sink resets every proven-untracked ledger-adjacent working file as one precondition"
@@ -2062,9 +2062,9 @@ assert_grep_fixed "$SKILL_MD" 'gh pr view "$pr_number"' \
 	"Claude mirror: terminal sink resolves a PR target from the PR itself"
 assert_grep_fixed "$SKILL_MD" 'if [[ ! "$pr_number" =~ ^[0-9]+$ ]]; then' \
 	"Claude mirror: terminal sink validates the PR number before calling gh"
-assert_grep_fixed "$SKILL_MD" '"${clean_git[@]}" rev-parse --verify --quiet --end-of-options "${range_head}^{commit}"' \
+assert_grep_fixed "$SKILL_MD" 'gauntlet_clean_git -C "$REPO_ROOT" rev-parse --verify --quiet --end-of-options "${range_head}^{commit}"' \
 	"Claude mirror: range head resolution guards revision options"
-assert_grep_fixed "$SKILL_MD" '"${clean_git[@]}" merge-base --end-of-options "$range_base" "$range_head"' \
+assert_grep_fixed "$SKILL_MD" 'gauntlet_clean_git -C "$REPO_ROOT" merge-base --end-of-options "$range_base" "$range_head"' \
 	"Claude mirror: merge-base guards revision options"
 assert_grep_fixed "$SKILL_MD" 'if [[ ! "$round_count" =~ ^[0-9]+$ ]]; then' \
 	"Claude mirror: sink requires an integer ledger round count"
@@ -2072,8 +2072,8 @@ assert_grep_fixed "$SKILL_MD" 'branch_name="${canonical_target#branch:}"' \
 	"Claude mirror: terminal sink derives an explicit branch from the review target"
 assert_grep_fixed "$SKILL_MD" '--head "$resolver_head"' \
 	"Claude mirror: plan resolution diffs the reviewed head"
-assert_grep_fixed "$SKILL_MD" '/lib/report-json.py deltas "$report" < "$report")"; then' \
-	"Claude mirror: the sink parses each selected report with the shared report parser"
+assert_grep_fixed "$SKILL_MD" '/lib/report-json.py deltas "$report" < "$report")" || report_rc=$?' \
+	"Claude mirror: the sink parses selected triage reports with the shared report parser"
 assert_grep_fixed "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/report-json.py" 'malformed fixer report skipped' \
 	"Claude mirror: malformed fixer reports warn and skip independently"
 assert_grep_fixed "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/report-json.py" 'non-array design_deltas skipped' \
@@ -2110,7 +2110,7 @@ assert_grep_fixed "$SKILL_MD" 'passes `--sidecar-only` to the writer, so the wri
 	"Claude mirror: sidecar-only intro sentence matches the Codex wording"
 assert_grep_fixed "$SKILL_MD" 'Sidecar-only mode bypasses resolution and lets the writer report its own reason.' \
 	"Claude mirror: post-sink prose says sidecar-only bypasses resolution"
-assert_grep_fixed "$SKILL_MD" 'BASE_OID="$("${clean_git[@]}" rev-parse --verify --quiet --end-of-options "${range_base}^{commit}"' \
+assert_grep_fixed "$SKILL_MD" 'BASE_OID="$(gauntlet_clean_git -C "$REPO_ROOT" rev-parse --verify --quiet --end-of-options "${range_base}^{commit}"' \
 	"Claude mirror: two-dot ranges use the guarded, resolved left endpoint"
 assert_grep_fixed "$SKILL_MD" '*..*) range_base="${branch_name%%..*}"; range_head="${branch_name##*..}"; range_kind=two-dot ;;' \
 	"Claude mirror: terminal sink tags two-dot branch ranges"
@@ -2716,7 +2716,7 @@ strict report input|requires exactly one strict JSON object on stdin
 sink collects after triage|The sink collects this report's `design_deltas` only after the owning stop is `triaged` with `triage_path: fixer` in that round.
 sink selection rule|Select only `triaged` stops with `triage_path: fixer` and `stop_round` equal to that round.
 sink legacy fallback|When exactly one stop qualifies and its per-stop report is absent, accept the legacy `triage-report.json` for that stop. If neither eligible report exists, mark collection incomplete.
-sink strict parse|Parse exactly one strict JSON object per selected report and extract deltas from that same value.
+sink requires an array|Both publication and collection require `design_deltas` to be an array when present
 missing required report is unknown|A missing required triage report, an unsafe, non-regular, malformed or unreadable selected report, or a non-array `design_deltas` value makes the whole collection unknown
 sink selects triaged fixer stops|| [.stops[] | select(.status == "triaged" and .triage_path == "fixer") | {key, stop_round}]
 sink reads the keyed report|triage_report="$run_dir/round-$round_i/triage-report-$triage_key.json"
@@ -2839,6 +2839,103 @@ ${rs_sel_fence/p <path>/p lib/foo.sh}"
 done
 assert_grep_fixed "$CODEX_SKILL_MD" 'echo "warning: missing quick-mode fixer report: $report" >&2' \
 	"stop round 2 (skein-codex): an absent prepared quick-mode report is incomplete collection"
+while IFS='|' read -r rs_name rs_needle; do
+	assert_grep_fixed "$CODEX_SKILL_MD" "$rs_needle" "stop round 3 (skein-codex): $rs_name"
+done <<'PINS'
+only triage needs Python|Use `jq` for ordinary fixer reports. Use `python3` only for a selected triage report.
+scope resolution uses bound checkout|local repo_root="${checkout_root:-}"
+sink uses the bound checkout|REPO_ROOT="${checkout_root:-}"
+report root uses the ledger spelling|REPO_ROOT="${ledger_path%/.gauntlet/*}"
+report hook uses the clean environment|gauntlet_clean_command "$SKILL_DIR"/scripts/report-hook.sh --root "$REPO_ROOT" --out "$report_out"
+round OIDs use the clean checkout|gauntlet_clean_git -C "$checkout_root" rev-parse --verify HEAD
+verification uses the clean checkout|gauntlet_clean_git -C "$checkout_root" diff --stat <pre-dispatch-oid>
+staging uses the clean checkout|gauntlet_clean_git -C "$checkout_root" add -- <verified-paths>
+staged verification uses the clean checkout|gauntlet_clean_git -C "$checkout_root" diff --cached
+commit uses the clean checkout|gauntlet_clean_git -C "$checkout_root" commit
+automatic paths require stop HEAD|For automatic triage, both `--begin-triage` and the redesign path require HEAD to equal `stop_head_oid`.
+round seam write uses shared publisher|gauntlet_guarded_atomic_generate "$seam_tripwire_file" "$run_dir/.seam-tripwire.tmp"
+triage seam reset uses shared publisher|Reset `seam-tripwire.json` to `seams: []` with `gauntlet_guarded_atomic_write`
+PINS
+
+rs_dir="$(mktemp -d)"
+rs_claim_fence="$(sed -n '/^  claimed_args=(/,/^  # One key list from both sources\./p' "$CODEX_SKILL_MD")"
+printf '{}\n' >"$rs_dir/annotated-envelope.json"
+rs_extract_claims() {
+	printf '%s\n' "$1" >"$rs_dir/fixer-report.json"
+	SKILL_DIR="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet" gate_out_dir="$rs_dir" \
+		claimed_findings_file="$rs_dir/claimed-findings.jsonl" verified_fixer_claim_indexes_json="$2" \
+		bash -euo pipefail -c '. "$SKILL_DIR/lib/state-path-guard.sh"; eval "$1"' _ "$rs_claim_fence"
+}
+if rs_extract_claims '{"claimed":[{"summary":"rejected"},{"summary":"verified"}]}' '[1]' &&
+	[[ "$(jq -rs 'map(.summary) | join(",")' "$rs_dir/claimed-findings.jsonl")" == verified ]]; then
+	pass "stop round 3 (skein-codex): claim extraction excludes a rejected fixer claim"
+else
+	fail "stop round 3 (skein-codex): claim extraction excludes a rejected fixer claim"
+fi
+for rs_claim_report in '{}' '{"claimed":null}' '{"claimed":[]}'; do
+	if rs_extract_claims "$rs_claim_report" '[]' && [[ ! -s "$rs_dir/claimed-findings.jsonl" ]] &&
+		! rs_extract_claims "$rs_claim_report" '[0]' 2>/dev/null; then
+		pass "Codex verified claims normalize $rs_claim_report and still reject an out-of-range index"
+	else
+		fail "Codex verified claims normalize $rs_claim_report and still reject an out-of-range index"
+	fi
+done
+if ! rs_extract_claims '{"claimed":false}' '[]' 2>/dev/null &&
+	! rs_extract_claims '{"claimed":[{"summary":"invalid","line":NaN}]}' '[0]' 2>/dev/null; then
+	pass "Codex verified claims refuse malformed claims and non-finite numbers"
+else
+	fail "Codex verified claims refuse malformed claims and non-finite numbers"
+fi
+rm -rf -- "${rs_dir:?}"
+
+while IFS='|' read -r rs_name rs_needle; do
+	assert_grep_fixed "$SKILL_MD" "$rs_needle" "stop round 3 (skein): $rs_name"
+done <<'PINS'
+only triage needs Python|Use `jq` for ordinary fixer reports. Use `python3` only for a selected triage report.
+scope resolution uses bound checkout|local repo_root="${checkout_root:-}"
+sink uses the bound checkout|REPO_ROOT="${checkout_root:-}"
+report root uses the ledger spelling|repo_root="${ledger_path%/.gauntlet/*}"
+report hook uses the clean environment|gauntlet_clean_command "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/scripts/report-hook.sh \
+round OIDs use the clean checkout|gauntlet_clean_git -C "$checkout_root" rev-parse --verify HEAD
+verification uses the clean checkout|gauntlet_clean_git -C "$checkout_root" diff --stat <pre-dispatch-oid>
+staging uses the clean checkout|gauntlet_clean_git -C "$checkout_root" add -- <verified-paths>
+staged verification uses the clean checkout|gauntlet_clean_git -C "$checkout_root" diff --cached
+commit uses the clean checkout|gauntlet_clean_git -C "$checkout_root" commit
+automatic paths require stop HEAD|For automatic triage, both `--begin-triage` and the redesign path require HEAD to equal `stop_head_oid`.
+round seam write uses shared publisher|gauntlet_guarded_atomic_generate "$seam_tripwire_file" "$run_dir/.seam-tripwire.tmp"
+triage seam reset uses shared publisher|Reset `seam-tripwire.json` to `seams: []` with `gauntlet_guarded_atomic_write`
+PINS
+
+rs_dir="$(mktemp -d)"
+rs_claim_fence="$(sed -n '/^  claimed_args=(/,/^  # One key list from both sources\./p' "$SKILL_MD")"
+printf '{}\n' >"$rs_dir/annotated-envelope.json"
+rs_extract_claims() {
+	printf '%s\n' "$1" >"$rs_dir/fixer-report.json"
+	CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/skein" gate_out_dir="$rs_dir" \
+		claimed_findings_file="$rs_dir/claimed-findings.jsonl" verified_fixer_claim_indexes_json="$2" \
+		bash -euo pipefail -c '. "$CLAUDE_PLUGIN_ROOT/skills/review-gauntlet/lib/state-path-guard.sh"; eval "$1"' _ "$rs_claim_fence"
+}
+if rs_extract_claims '{"claimed":[{"summary":"rejected"},{"summary":"verified"}]}' '[1]' &&
+	[[ "$(jq -rs 'map(.summary) | join(",")' "$rs_dir/claimed-findings.jsonl")" == verified ]]; then
+	pass "stop round 3 (skein): claim extraction excludes a rejected fixer claim"
+else
+	fail "stop round 3 (skein): claim extraction excludes a rejected fixer claim"
+fi
+for rs_claim_report in '{}' '{"claimed":null}' '{"claimed":[]}'; do
+	if rs_extract_claims "$rs_claim_report" '[]' && [[ ! -s "$rs_dir/claimed-findings.jsonl" ]] &&
+		! rs_extract_claims "$rs_claim_report" '[0]' 2>/dev/null; then
+		pass "Claude verified claims normalize $rs_claim_report and still reject an out-of-range index"
+	else
+		fail "Claude verified claims normalize $rs_claim_report and still reject an out-of-range index"
+	fi
+done
+if ! rs_extract_claims '{"claimed":false}' '[]' 2>/dev/null &&
+	! rs_extract_claims '{"claimed":[{"summary":"invalid","line":NaN}]}' '[0]' 2>/dev/null; then
+	pass "Claude verified claims refuse malformed claims and non-finite numbers"
+else
+	fail "Claude verified claims refuse malformed claims and non-finite numbers"
+fi
+rm -rf -- "${rs_dir:?}"
 
 echo ""
 echo "Results: $pass_count passed, $fail_count failed"

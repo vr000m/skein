@@ -115,6 +115,21 @@ run_sink() {
 		PLAN_PATH="$plan"
 		# shellcheck source=/dev/null
 		. "$SINK_FN"
+		case "${SINK_ENV_MODE:-}" in
+		no-python)
+			mkdir "$repo/bin"
+			for tool in awk bash basename cat chmod cmp cp cut dirname env find git grep head jq mkdir mktemp mv rm sed shasum sort stat tail tr wc; do
+				ln -s "$(command -v "$tool")" "$repo/bin/$tool"
+			done
+			PATH="$repo/bin"
+			! command -v python3 || exit 1
+			;;
+		scrubbed-env)
+			mkdir "$repo/nested"
+			cd "$repo/nested"
+			export GIT_CEILING_DIRECTORIES="$repo" GIT_WORK_TREE="$WORKDIR"
+			;;
+		esac
 		set +e
 		if [[ "${SINK_HOSTILE_GIT:-false}" == true ]]; then
 			GIT_INDEX_FILE=/nonexistent GIT_DIR=/nonexistent GIT_WORK_TREE="$WORKDIR" \
@@ -639,13 +654,14 @@ stops() {
 			--argjson t "${triage:-$round}" \
 			'{key: $k, cluster: {}, status: $s, stop_round: $r}
 			 + (if $p == "-" then {} else {triage_path: $p} end)
+			 + (if $s == "triaged" then {triage_commit: ($k[:40])} else {} end)
 			 + (if $s == "triaged" or $s == "waived" then {triage_round: $t} else {} end)'
 	done | jq -cs '{v: 1, stops: .}' >"$run/root-cause-stop.json"
 }
 
 # provenance_setup <run-dir> <cell> — the stop record and reports of one cell.
 provenance_setup() {
-	local r1="$1/round-1"
+	local r1="$1/round-1" number
 	mkdir -p "$r1"
 	case "$2" in
 	keyed)
@@ -675,8 +691,19 @@ provenance_setup() {
 		stops "$1" "$TK1 triaged fixer 1"
 		printf '{"design_deltas":[],"n":NaN}\n' >"$r1/triage-report-${TK1:0:12}.json"
 		;;
+	ordinary-finite | ordinary-nan | ordinary-infinity | ordinary-overflow)
+		case "$2" in
+		ordinary-finite) number='0,1e308' ;;
+		ordinary-nan) number=NaN ;;
+		ordinary-infinity) number=-Infinity ;;
+		ordinary-overflow) number=1e400 ;;
+		esac
+		printf '{"design_deltas":[{"file":"a.sh","summary":"numeric-report-delta","decision":"d","rationale":"r","cells":"c"}],"metadata":{"numbers":[%s]}}\n' \
+			"$number" >"$r1/fixer-report.json"
+		;;
 	bad-record) printf '{"v":1,"stops":[\n' >"$1/root-cause-stop.json" ;;
 	ordinary) ;;
+	no-python | scrubbed-env) write_round "$1" 1 "$2-delta" ;;
 	not-selected)
 		stops "$1" "$TK1 escalated - 1" "$TK2 waived - 1"
 		triage_report "$r1/triage-report.json" leaked-delta
@@ -738,24 +765,35 @@ provenance_expected() {
 	multiple) grep -Fq 'Summary: "first-delta"' "$4" && grep -Fq 'Summary: "second-delta"' "$4" ;;
 	other-round) grep -Fq 'Summary: "round-two-delta"' "$4" && ! grep -Fq leaked-delta "$4" ;;
 	valid-pair | integer-limit) grep -Fq "Summary: \"$1-delta\"" "$4" ;;
+	no-python)
+		# Without the plan marker validator, the writer publishes to its sidecar.
+		grep -Fqs 'Summary: "no-python-delta"' "${4%/docs/dev_plans/*}"/.gauntlet/design-deltas-*.md
+		;;
+	scrubbed-env) grep -Fq 'Summary: "scrubbed-env-delta"' "$4" ;;
 	multiple-legacy | missing | two-objects | nan | bad-record | string-round | mismatched-round | unlisted-round | \
 		lone-high | lone-low | lone-key | long-integer | overflow | null-deltas)
 		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq legacy-delta "$4"
 		;;
+	ordinary-nan | ordinary-infinity | ordinary-overflow)
+		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas:' <<<"$2" && ! grep -Fq numeric-report-delta "$4"
+		;;
+	ordinary-finite) grep -Fq 'Summary: "numeric-report-delta"' "$4" ;;
 	ordinary | not-selected | redesign)
 		grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq leaked-delta "$4"
 		;;
 	esac
 }
 
-PROVENANCE_CELLS="keyed legacy multiple multiple-legacy missing two-objects nan bad-record ordinary not-selected redesign other-round string-round mismatched-round unlisted-round lone-high lone-low lone-key long-integer overflow null-deltas valid-pair integer-limit"
+PROVENANCE_CELLS="keyed legacy multiple multiple-legacy missing two-objects nan bad-record ordinary no-python scrubbed-env not-selected redesign other-round string-round mismatched-round unlisted-round lone-high lone-low lone-key long-integer overflow null-deltas valid-pair integer-limit"
 
 # probe_triage_provenance <cell> [sink-fn]
 probe_triage_provenance() {
 	local cell="$1" sink_fn="${2:-$SINK_FN}" repo out
 	repo="$(new_fixture "provenance-$cell-$RANDOM" "$PLAN_NAME")"
 	setup_hook() { provenance_setup "$1" "$cell"; }
-	out="$(SINK_FN="$sink_fn" run_sink "$repo" branch:feature/widget 2)" || return 1
+	local env_mode=""
+	[[ "$cell" != no-python && "$cell" != scrubbed-env ]] || env_mode="$cell"
+	out="$(SINK_FN="$sink_fn" SINK_ENV_MODE="$env_mode" run_sink "$repo" branch:feature/widget 2)" || return 1
 	unset -f setup_hook
 	provenance_expected "$cell" "$out" "$WORKDIR/sink.err" "$repo/docs/dev_plans/$PLAN_NAME"
 }
@@ -763,6 +801,135 @@ probe_triage_provenance() {
 for provenance_cell in $PROVENANCE_CELLS; do
 	check "triage provenance: $provenance_cell" probe_triage_provenance "$provenance_cell"
 done
+for ordinary_cell in ordinary-nan ordinary-infinity ordinary-overflow; do
+	check "ordinary report rejects ${ordinary_cell#ordinary-}" probe_triage_provenance "$ordinary_cell"
+done
+check "ordinary report with finite numbers publishes its delta" probe_triage_provenance ordinary-finite
+
+# Executes the entry block that defines resolve_review_scope and the terminal
+# report fence under a Git environment redirected at a foreign checkout.
+probe_checkout_wiring() (
+	local entry_md="$1" fixture_id="$RANDOM"
+	local repo alias="$WORKDIR/bound-checkout-$fixture_id" foreign
+	local scope_entry report_fence own_base own_head ledger_path run_dir checkout_root=""
+	repo="$(new_fixture "Bound-Checkout-$fixture_id" "$PLAN_NAME")"
+	foreign="$(new_fixture "foreign-checkout-$fixture_id" "$PLAN_NAME")"
+	git -C "$foreign" commit -q --allow-empty -m foreign-head || exit 1
+	[[ "$alias" -ef "$repo" ]] || alias="$repo"
+	own_base="$(git -C "$repo" rev-parse main)"
+	own_head="$(git -C "$repo" rev-parse HEAD)"
+	scope_entry="$(awk '
+		/^```bash$/ { block = ""; in_block = 1; next }
+		/^```$/ {
+			if (in_block && block ~ /\nresolve_review_scope\(\) \{\n/) { printf "%s", block; exit }
+			in_block = 0
+		}
+		in_block { block = block $0 "\n" }
+	' "$entry_md" | sed 's|<pr:N-or-branch:name>|branch:feature/widget|')"
+	[[ -n "$scope_entry" ]] || exit 1
+	# The Claude report fence carries placeholders for further rounds and the
+	# optional scope pair; make it the concrete one-round call with both OIDs.
+	report_fence="$(sed -n '/^### Terminal report step/,/^4\. Relay the hook/p' "$SKILL_MD" |
+		sed -n '/^```bash$/,/^```$/p' | sed '/^```/d' |
+		sed 's| \[--round N=\.\.\. for each further round\] \\$| \\|; s|^  \[--base "<base-oid>" --head "<head-oid>"\]$|  --base "$BASE_OID" --head "$HEAD_OID"|')"
+	grep -Fq -- '--base "$BASE_OID" --head "$HEAD_OID"' <<<"$report_fence" || exit 1
+	mkdir -p "$alias/nested"
+	cd "$alias/nested" || exit 1
+	export CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT"
+	export GIT_WORK_TREE="$foreign" GIT_CEILING_DIRECTORIES="$alias" GIT_INDEX_FILE=/dev/null
+	eval "$scope_entry" || exit 1
+	# The fallback would discover the foreign checkout from this directory.
+	cd "$foreign" || exit 1
+	resolve_review_scope || exit 1
+	[[ "$resolved_base_oid:$resolved_head_oid:$review_branch" == "$own_base:$own_head:feature/widget" ]] || exit 1
+	[[ "$checkout_root" == "${ledger_path%/.gauntlet/*}" && "$checkout_root" -ef "$repo" ]] || exit 1
+	run_dir="${ledger_path%.json}"
+	"$LIB/convergence-ledger.sh" --init --ledger "$ledger_path" --target "$canonical_target" >/dev/null || exit 1
+	BASE_OID="$own_base"
+	HEAD_OID="$own_head"
+	eval "$report_fence"
+	[[ -s "${ledger_path%.json}.report.html" ]] &&
+		grep -Fq "$PLAN_NAME" "${ledger_path%.json}.report.html"
+)
+if probe_checkout_wiring "$SKILL_MD"; then
+	pass "Claude scope resolution and terminal HTML use the ledger checkout under redirected Git"
+	wiring_mutant="$WORKDIR/checkout-wiring-mutant.md"
+	awk '/^ledger_path=.*gc_ledger_path.*claude/{entry=1; print; next} entry && /^checkout_root=/{entry=0; next} {entry=0; print}' \
+		"$SKILL_MD" >"$wiring_mutant"
+	if cmp -s "$SKILL_MD" "$wiring_mutant" || probe_checkout_wiring "$wiring_mutant"; then
+		fail "Claude scope wiring test missed the deleted entry checkout_root assignment"
+	else
+		pass "Claude scope wiring test catches the deleted entry checkout_root assignment"
+	fi
+else
+	fail "Claude scope resolution and terminal HTML use the ledger checkout under redirected Git"
+fi
+
+probe_case_alias_publication() (
+	local repo alias="$WORKDIR/plan-checkout" base head ledger_path run_dir
+	repo="$(new_fixture Plan-Checkout "$PLAN_NAME")"
+	if [[ ! "$alias" -ef "$repo" ]]; then
+		exit 77
+	fi
+	cd "$alias" || exit 1
+	export CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT"
+	# shellcheck source=/dev/null
+	. "$LIB/gauntlet-common.sh"
+	# shellcheck source=/dev/null
+	. "$SINK_FN"
+	canonical_target=branch:feature/widget
+	ledger_path="$(gc_ledger_path "$canonical_target" claude)" || exit 1
+	checkout_root="$alias"
+	base="$(git -C "$repo" rev-parse main)"
+	head="$(git -C "$repo" rev-parse HEAD)"
+	"$LIB/convergence-ledger.sh" --init --ledger "$ledger_path" --target "$canonical_target" \
+		--review-base "$base" --review-head "$head" --review-branch feature/widget >/dev/null || exit 1
+	run_dir="$("$LIB/convergence-ledger.sh" --run-dir --ledger "$ledger_path")" || exit 1
+	jq '.rounds = [{}]' "$ledger_path" >"$ledger_path.tmp" && mv "$ledger_path.tmp" "$ledger_path" || exit 1
+	write_round "$run_dir" 1 aliased-checkout-delta
+	PLAN_PATH=""
+	run_design_delta_sink >"$WORKDIR/alias.out" 2>"$WORKDIR/alias.err" || exit 1
+	grep -Fq "Design deltas: docs/dev_plans/$PLAN_NAME" "$WORKDIR/alias.out" &&
+		grep -Fq 'Summary: "aliased-checkout-delta"' "$repo/docs/dev_plans/$PLAN_NAME"
+)
+alias_rc=0
+probe_case_alias_publication || alias_rc=$?
+case "$alias_rc" in
+0) pass "Claude case-alias checkout publishes into its reviewed plan" ;;
+77) echo "SKIP: case-alias publication needs a case-insensitive filesystem" ;;
+*) fail "Claude case-alias checkout publishes into its reviewed plan" ;;
+esac
+
+probe_scrubbed_commit_identity() (
+	local repo foreign foreign_head actual rc=0
+	repo="$(new_fixture identity-checkout "$PLAN_NAME")"
+	foreign="$(new_fixture identity-foreign "$PLAN_NAME")"
+	foreign_head="$(git -C "$foreign" rev-parse HEAD)" || exit 1
+	git -C "$repo" config --unset user.name && git -C "$repo" config --unset user.email || exit 1
+	git -C "$repo" config user.useConfigOnly true || exit 1
+	mkdir "$WORKDIR/identity-home" || exit 1
+	export HOME="$WORKDIR/identity-home" XDG_CONFIG_HOME="$WORKDIR/identity-home"
+	printf 'verified fix\n' >"$repo/fix.txt" || exit 1
+	# shellcheck source=/dev/null
+	. "$LIB/state-path-guard.sh"
+	export GIT_AUTHOR_NAME="Fix Author" GIT_AUTHOR_EMAIL=author@example.invalid GIT_AUTHOR_DATE="1700000000 +0000"
+	export GIT_COMMITTER_NAME="Fix Committer" GIT_COMMITTER_EMAIL=committer@example.invalid GIT_COMMITTER_DATE="1700000100 +0000"
+	export GIT_DIR="$foreign/.git" GIT_WORK_TREE="$foreign" GIT_INDEX_FILE="$foreign/.git/index"
+	export GIT_COMMON_DIR="$foreign/.git" GIT_OBJECT_DIRECTORY="$foreign/.git/objects"
+	export GIT_ALTERNATE_OBJECT_DIRECTORIES="$foreign/.git/objects" GIT_CEILING_DIRECTORIES="$WORKDIR"
+	export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0="$foreign"
+	gauntlet_clean_git -C "$repo" add -- fix.txt || exit 1
+	gauntlet_clean_git -C "$repo" commit -qm "verified fix" || rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		echo "scrubbed commit exited $rc" >&2
+		exit 1
+	fi
+	actual="$(gauntlet_clean_git -C "$repo" log -1 --format='%an|%ae|%at|%cn|%ce|%ct' --name-only)" || exit 1
+	[[ "$actual" == 'Fix Author|author@example.invalid|1700000000|Fix Committer|committer@example.invalid|1700000100'$'\n\nfix.txt' ]] &&
+		[[ "$(gauntlet_clean_git -C "$foreign" rev-parse HEAD)" == "$foreign_head" ]] &&
+		[[ -z "$(gauntlet_clean_git -C "$foreign" status --short)" ]]
+)
+check "Claude scrubbed commits preserve all six identity fields under redirected Git" probe_scrubbed_commit_identity
 
 # --- 13. tracked working paths are immutable under clean/hostile Git env ----
 probe_tracked_working_path() {

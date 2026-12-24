@@ -2808,7 +2808,7 @@ UT_WRITE_ANCHORS=(
 	'quarantine.tmp.tool-out.json'
 	'Persist each such open finding'
 	'present-findings.tmp.tool-out.json'
-	'seam_tripwire_tmp="$run_dir/.seam-tripwire.tmp"'
+	'gauntlet_guarded_atomic_generate "$seam_tripwire_file" "$run_dir/.seam-tripwire.tmp" seam-tripwire replace'
 	'> "$present_keys_file"'
 	'> "$claimed_findings_file"'
 	'> "$claimed_keys_file"'

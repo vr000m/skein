@@ -1196,7 +1196,6 @@ bind_review_scope() {
 }
 
 mark_epoch() {
-	local tmp
 	assert_fresh_ledger_path "$LEDGER_PATH"
 	if [[ ! -f "$LEDGER_PATH" || ! -r "$LEDGER_PATH" ]]; then
 		echo "convergence-ledger: ledger not found or unreadable at $LEDGER_PATH" >&2
@@ -1208,14 +1207,11 @@ mark_epoch() {
 	if jq -e '.epoch_floor == (.rounds | length) + 1' "$LEDGER_PATH" >/dev/null; then
 		return 0
 	fi
-	tmp="$(mktemp "$(dirname "$LEDGER_PATH")/.ledger.XXXXXX")"
-	if ! jq '.epoch_floor = (.rounds | length) + 1' "$LEDGER_PATH" >"$tmp"; then
-		rm -f -- "$tmp"
+	gauntlet_guarded_atomic_generate "$LEDGER_PATH" "" convergence-ledger replace \
+		jq '.epoch_floor = (.rounds | length) + 1' "$LEDGER_PATH" || {
 		echo "convergence-ledger: cannot set epoch_floor" >&2
 		exit 2
-	fi
-	assert_fresh_ledger_path "$LEDGER_PATH"
-	mv -- "$tmp" "$LEDGER_PATH"
+	}
 }
 
 REVIEW_SCOPE_ARG_COUNT=$((REVIEW_BASE_SEEN + REVIEW_HEAD_SEEN + REVIEW_BRANCH_SEEN))

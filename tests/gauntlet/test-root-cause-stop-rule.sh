@@ -388,6 +388,9 @@ for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
 	orphan="$(git -C "$REPO" commit-tree -m orphan "$(git -C "$REPO" rev-parse 'HEAD^{tree}')")"
 	oids 2 "$round_start" "$orphan"
 	refused "redesign commit that is not an ancestor of HEAD" --mark-triaged --commit "$orphan" --path redesign
+	pending
+	end="$(head_oid)"
+	round_start="$(git -C "$REPO" rev-parse HEAD~1)"
 	oids 2 "$round_start" "$end"
 	ok --mark-triaged --commit "$end" --path redesign
 	assert_eq "$(field status):$(field triage_path):$(field triage_commit)" "triaged:redesign:$end" \
@@ -604,7 +607,8 @@ PLAN
 	scope() {
 		jq -cn --arg k "$K1" --arg closed "$K2" --argjson files "$2" \
 			'{v: 1, stops: [
-				{key: $closed, cluster: {files: $files}, status: "triaged", stop_round: 1, triage_round: 1},
+				{key: $closed, cluster: {files: $files}, status: "triaged", stop_round: 1, triage_round: 1,
+				 triage_commit: ($closed[:40]), triage_path: "fixer"},
 				{key: $k, cluster: {files: $files}, status: "pending_triage", stop_round: 1}]}' >"$STOP_FILE"
 		run --scope-check --key "${3:-$K1}" --plan "$1"
 	}
@@ -831,6 +835,8 @@ PLAN
 			commit_file .gauntlet/note.txt note
 			mkdir -p "$REPO/.deep-review"
 			commit_file .deep-review/note.txt note
+			jq --arg head "$(head_oid)" '.stops[0].stop_head_oid = $head' "$STOP_FILE" >"$STOP_FILE.new"
+			mv "$STOP_FILE.new" "$STOP_FILE"
 			[[ "$mutator" == begin-triage ]] || ok --escalate --reason needs_input
 			case "$cell" in
 			clean) ;;
@@ -920,12 +926,13 @@ PLAN
 	refused "--record on a detached HEAD" --record --head-oid "$(head_oid)"
 	assert_eq "$([[ -e "$STOP_FILE" ]] && echo written)" "" "$m: a refused --record writes no record"
 
-	for mutator in begin-triage reopen write-triage-report mark-fixer mark-redesign; do
+	branch_mutators=(begin-triage reopen write-triage-report mark-fixer mark-redesign escalate resolve)
+	for mutator in "${branch_mutators[@]}"; do
 		for cell in match mismatch detached legacy; do
 			pending
 			recorded="$(branch)"
 			case "$mutator" in
-			reopen) ok --escalate --reason needs_input ;;
+			reopen | resolve) ok --escalate --reason needs_input ;;
 			write-triage-report) ok --begin-triage --start-oid "$(head_oid)" ;;
 			mark-fixer)
 				ok --begin-triage --start-oid "$(head_oid)"
@@ -945,7 +952,9 @@ PLAN
 			before="$(stop_hash)"
 			case "$mutator" in
 			begin-triage) run --begin-triage --start-oid "$(head_oid)" ;;
+			escalate) run --escalate --reason needs_input ;;
 			reopen) run --reopen ;;
+			resolve) run --resolve --as waived ;;
 			write-triage-report) write_report "$payload" ;;
 			mark-fixer) run --mark-triaged --commit "$(head_oid)" --path fixer ;;
 			mark-redesign) run --mark-triaged --commit "$(head_oid)" --path redesign ;;
@@ -998,6 +1007,27 @@ PLAN
 	done
 
 	# --- the record validator owns every round boundary --------------------------
+	pending
+	stop_head="$(head_oid)"
+	commit_file tracked.txt unrelated
+	refused "automatic triage after HEAD advances" --begin-triage --start-oid "$(head_oid)"
+	refused "automatic redesign after HEAD advances" --mark-triaged --commit "$stop_head" --path redesign
+	ok --escalate --reason interrupted_triage
+	ok --reopen
+	ok --begin-triage --start-oid "$(head_oid)"
+	assert_eq "$(field triage_start_oid)" "$(head_oid)" "$m: approved reopen starts from live HEAD"
+
+	for mutation in 'del(.triage_commit)' '.triage_commit = "abc"' 'del(.triage_path)' '.triage_path = "other"'; do
+		pending
+		jq --arg oid "$(head_oid)" ".stops[0] |= (.status = \"triaged\" | .triage_round = .stop_round |
+			.triage_commit = \$oid | .triage_path = \"fixer\" | $mutation)" "$STOP_FILE" >"$STOP_FILE.new"
+		mv "$STOP_FILE.new" "$STOP_FILE"
+		run --clusters
+		clusters_rc="$RC"
+		run --check
+		assert_eq "$clusters_rc:$RC" "1:1" "$m: triaged record rejects $mutation"
+	done
+
 	# Cells: status x stop_round x triage_round over a two-round ledger. A round
 	# is a positive integer within the ledger; a closed stop's triage_round
 	# equals its stop_round, so a malformed boundary can never retire a key.
@@ -1009,6 +1039,7 @@ PLAN
 			for triage_round in absent 2 1 '"2"' null; do
 				jq -cn --arg k "$K1" --arg s "$status" --argjson r "$stop_round" --arg t "$triage_round" \
 					'{v: 1, stops: [{key: $k, cluster: {files: ["a.sh"]}, status: $s, stop_round: $r}
+						+ (if $s == "triaged" then {triage_commit: ($k[:40]), triage_path: "fixer"} else {} end)
 						+ (if $t == "absent" then {} else {triage_round: ($t | fromjson)} end)]}' >"$STOP_FILE"
 				want=1
 				case "$stop_round" in 1 | 2)
@@ -1256,6 +1287,92 @@ CELLS
 	out="$(printf '%s' '{"design_deltas":[{"f":1}]}' | python3 -I -S "$lib/report-json.py" deltas probe)"
 	assert_eq "$out" '[{"f":1}]' "$m: deltas mode prints the array alone"
 done
+
+if (
+	# shellcheck source=/dev/null
+	. "$CODEX_LIB/state-path-guard.sh"
+	TMPDIR="$WORK" GIT_INDEX_FILE=/dev/null gauntlet_clean_command bash -c \
+		'[[ "$TMPDIR" == "$1" && -z "${GIT_INDEX_FILE+x}" ]]' _ "$WORK"
+); then
+	pass "Codex: clean command preserves TMPDIR and scrubs Git overrides"
+else
+	fail "Codex: clean command preserves TMPDIR and scrubs Git overrides"
+fi
+
+new_run
+epoch_hash="$(file_hash "$LEDGER")"
+git -C "$REPO" add -- "$LEDGER"
+epoch_rc=0
+(cd "$REPO" && "$CODEX_LIB/convergence-ledger.sh" --mark-epoch --ledger "$LEDGER") >/dev/null 2>&1 || epoch_rc=$?
+assert_eq "$epoch_rc:$(file_hash "$LEDGER")" "2:$epoch_hash" "Codex: epoch publication refuses a tracked destination"
+
+if (
+	# shellcheck source=/dev/null
+	. "$CODEX_LIB/state-path-guard.sh"
+	dst="$RUN/atomic-output"
+	tmp="$RUN/.atomic-output.tmp"
+	printf 'previous\n' >"$dst"
+	if gauntlet_guarded_atomic_generate "$dst" "$tmp" atomic-probe replace bash -c 'printf "partial\n"; exit 1'; then exit 1; fi
+	[[ ! -e "$tmp" && "$(cat "$dst")" == previous ]] || exit 1
+	gauntlet_guarded_atomic_generate "$dst" "$tmp" atomic-probe replace printf 'new\n\n' || exit 1
+	printf 'new\n\n' | cmp -s - "$dst" || exit 1
+	cd "$RUN" || exit 1
+	long_leaf="$(printf 'r%.0s' {1..250})"
+	gauntlet_guarded_atomic_write "$long_leaf" "" atomic-probe once result &&
+		[[ "$(cat "$long_leaf")" == result ]]
+); then
+	pass "Codex: guarded producer preserves bytes and skips publication on failure"
+else
+	fail "Codex: guarded producer preserves bytes and skips publication on failure"
+fi
+if grep -Eq '>> *"?\$tmp|: *> *"?\$tmp' "$CODEX_LIB/state-path-guard.sh"; then
+	fail "Codex: atomic writer reopens the exclusively created temp pathname"
+else
+	pass "Codex: atomic writer does not reopen the exclusively created temp pathname"
+fi
+
+if (
+	# shellcheck source=/dev/null
+	. "$CLAUDE_LIB/state-path-guard.sh"
+	TMPDIR="$WORK" GIT_INDEX_FILE=/dev/null gauntlet_clean_command bash -c \
+		'[[ "$TMPDIR" == "$1" && -z "${GIT_INDEX_FILE+x}" ]]' _ "$WORK"
+); then
+	pass "Claude: clean command preserves TMPDIR and scrubs Git overrides"
+else
+	fail "Claude: clean command preserves TMPDIR and scrubs Git overrides"
+fi
+
+new_run
+epoch_hash="$(file_hash "$LEDGER")"
+git -C "$REPO" add -- "$LEDGER"
+epoch_rc=0
+(cd "$REPO" && "$CLAUDE_LIB/convergence-ledger.sh" --mark-epoch --ledger "$LEDGER") >/dev/null 2>&1 || epoch_rc=$?
+assert_eq "$epoch_rc:$(file_hash "$LEDGER")" "2:$epoch_hash" "Claude: epoch publication refuses a tracked destination"
+
+if (
+	# shellcheck source=/dev/null
+	. "$CLAUDE_LIB/state-path-guard.sh"
+	dst="$RUN/atomic-output"
+	tmp="$RUN/.atomic-output.tmp"
+	printf 'previous\n' >"$dst"
+	if gauntlet_guarded_atomic_generate "$dst" "$tmp" atomic-probe replace bash -c 'printf "partial\n"; exit 1'; then exit 1; fi
+	[[ ! -e "$tmp" && "$(cat "$dst")" == previous ]] || exit 1
+	gauntlet_guarded_atomic_generate "$dst" "$tmp" atomic-probe replace printf 'new\n\n' || exit 1
+	printf 'new\n\n' | cmp -s - "$dst" || exit 1
+	cd "$RUN" || exit 1
+	long_leaf="$(printf 'r%.0s' {1..250})"
+	gauntlet_guarded_atomic_write "$long_leaf" "" atomic-probe once result &&
+		[[ "$(cat "$long_leaf")" == result ]]
+); then
+	pass "Claude: guarded producer preserves bytes and skips publication on failure"
+else
+	fail "Claude: guarded producer preserves bytes and skips publication on failure"
+fi
+if grep -Eq '>> *"?\$tmp|: *> *"?\$tmp' "$CLAUDE_LIB/state-path-guard.sh"; then
+	fail "Claude: atomic writer reopens the exclusively created temp pathname"
+else
+	pass "Claude: atomic writer does not reopen the exclusively created temp pathname"
+fi
 
 assert_eq "$(cmp -s "$CLAUDE_LIB/root-cause-stop.sh" "$CODEX_LIB/root-cause-stop.sh" && echo same)" "same" \
 	"root-cause-stop.sh is byte-identical across the mirrors"

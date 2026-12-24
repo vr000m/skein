@@ -634,10 +634,8 @@ done
 # ran. Rule: each source contributes an EMPTY list when its artifact is
 # absent, and an empty $claimed_findings_file is legitimate.
 #
-# Post-R11 this is the SCRIPT's both-sources-optional contract on the runtime
-# side, plus the two prose guards that decide whether each flag is passed at
-# all on the SKILL.md side. Both halves are still asserted, because either one
-# failing alone re-opens the abort.
+# The bundled script handles optional inputs. SKILL.md guards the manifest
+# flag and reads verified fixer claims only inside the report guard.
 # ---------------------------------------------------------------------------
 
 a7_dir="$(mktemp -d)"
@@ -682,21 +680,37 @@ for a7_mirror in skein skein-codex; do
 		fail "(A7/$a7_mirror) the bundled script no longer guards a null-slurped manifest"
 	fi
 
-	# Prose side: each flag is only passed when its artifact exists. G11 (r3)
-	# made the manifest guard set -u safe (`${auto_fix_manifest:-}`); accept
-	# either spelling so the guard's presence, not its default syntax, is
-	# tested. R11/F2 also moved both artifact paths onto $gate_out_dir --
-	# they were bare cwd-relative before -- so the fixer-report guard is
-	# matched on the flag and basename, not on a fixed full path.
+	# G11 (r3) made the manifest guard set -u safe. Accept both spellings.
 	if grep -Eq '\[\[ -s "\$\{?auto_fix_manifest(:-)?\}?" \]\]' "$a7_skill"; then
 		pass "(A7/$a7_mirror) the manifest flag is passed only when the manifest exists"
 	else
 		fail "(A7/$a7_mirror) the manifest flag is passed unconditionally -- a clean round with no applier exits 2"
 	fi
-	if grep -Eq '\[\[ -s "[^"]*fixer-report\.json" \]\]' "$a7_skill"; then
-		pass "(A7/$a7_mirror) the fixer-report flag is passed only when the report exists"
+	# Match the read inside the guard so a stray existence check cannot pass.
+	# shellcheck disable=SC2016  # match literal shell variables in SKILL.md
+	if awk -v quote="'" '
+		BEGIN { report = "\"$gate_out_dir/fixer-report.json\"" }
+		$0 == "  if [[ -e " report " || -L " report " ]]; then" {
+			if (getline <= 0 || $0 != "    gauntlet_assert_no_symlink " report " verified-claims || exit 1") exit
+			if (getline <= 0 || $0 != "    [[ -f " report " ]] || exit 1") exit
+			if (getline <= 0 || $0 != "    verified_claims=\"$(jq -cs --argjson verified \"$verified_fixer_claim_indexes_json\" " quote) exit
+			while (getline > 0 && /^      /) {}
+			if ($0 != "    " quote " " report ")\" || exit 1") exit
+			guarded = (getline > 0 && $0 == "  fi")
+			exit
+		}
+		END { exit !guarded }
+	' "$a7_skill"; then
+		pass "(A7/$a7_mirror) the verified fixer-report read is guarded by existence, symlink and regular-file checks"
 	else
-		fail "(A7/$a7_mirror) the fixer-report flag is passed unconditionally -- a clean round runs no fixer"
+		fail "(A7/$a7_mirror) the verified fixer-report read lacks its existence, symlink or regular-file guard"
+	fi
+	if grep -Fq -- '--fixer-report' "$a7_skill"; then
+		fail "(A7/$a7_mirror) SKILL.md exposes unverified claims through --fixer-report"
+	elif [[ "$?" -eq 1 ]]; then
+		pass "(A7/$a7_mirror) SKILL.md keeps raw fixer reports out of claimed-findings.sh"
+	else
+		fail "(A7/$a7_mirror) could not check SKILL.md for --fixer-report"
 	fi
 	# shellcheck disable=SC2016  # literal grep/regex pattern text, not shell expansion
 	if grep -Eq '\$gate_out_dir/(annotated-envelope|fixer-report)\.json' "$a7_skill"; then

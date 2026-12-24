@@ -2,7 +2,7 @@
 # Persist the root causes of a round's verified substantive claims.
 #
 # Usage:
-#   write-root-causes.sh --run-dir <dir> --round <N> [--manifest <auto-fix-manifest.json>]
+#   write-root-causes.sh --run-dir <dir> --round <N> [--manifest <auto-fix-manifest.json>] [--verified-claims]
 #
 # Reads fixer-report.json, claimed-keys.txt and quarantine.jsonl from
 # <dir>/round-<N>/, open-guardrail8.jsonl from <dir>, and the applier manifest
@@ -11,6 +11,8 @@
 # is refused. A row needs a fixer-report `claimed` entry whose finding key is
 # in claimed-keys.txt, in neither quarantine.jsonl nor open-guardrail8.jsonl,
 # not applied by the applier, and with a well-formed `root_cause`.
+# With --verified-claims, read the conductor's claimed-findings.jsonl instead
+# of the raw fixer report, so claims sharing a key cannot substitute for one another.
 #
 # Stdout: the count of claims that meet every condition but the last.
 # Exit 0 on success, 1 on state/I/O errors, 2 on invalid arguments.
@@ -26,7 +28,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/gauntlet-common.sh"
 
 usage() {
-	echo "usage: write-root-causes.sh --run-dir <dir> --round <N> [--manifest <path>]" >&2
+	echo "usage: write-root-causes.sh --run-dir <dir> --round <N> [--manifest <path>] [--verified-claims]" >&2
 }
 
 fail() {
@@ -37,11 +39,17 @@ fail() {
 run_dir=""
 round=""
 manifest=""
+verified_claims=false
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 	usage
 	exit 0
 fi
 while (($# > 0)); do
+	if [[ "$1" == --verified-claims ]]; then
+		verified_claims=true
+		shift
+		continue
+	fi
 	if [[ $# -lt 2 || -z "$2" ]]; then
 		usage
 		exit 2
@@ -107,7 +115,12 @@ fi
 
 claims=""
 report="$round_dir/fixer-report.json"
-if input_present "$report" && [[ -s "$report" ]]; then
+if [[ "$verified_claims" == true ]]; then
+	report="$round_dir/claimed-findings.jsonl"
+	input_present "$report" || fail "file not found: $report"
+	claims="$(jq -cs 'if all(.[]; type == "object") then .[] else error("invalid claim") end' "$report")" ||
+		fail "invalid verified claims at $report"
+elif input_present "$report" && [[ -s "$report" ]]; then
 	claims="$(jq -cs '
 		if length == 1 and (.[0] | type == "object") and (.[0].claimed // [] | type == "array")
 		then .[0].claimed // [] | .[]

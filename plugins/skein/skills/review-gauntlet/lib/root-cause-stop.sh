@@ -101,6 +101,7 @@ read_record() {
 	count="$(ledger_round_count)" || exit 1
 	jq -ces --argjson count "$count" '
 		def round_number: type == "number" and (tostring | test("^[1-9][0-9]{0,14}$")) and . <= $count;
+		def commit_oid: type == "string" and test("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z");
 		select(length == 1) | .[0]
 		| select(type == "object" and .v == 1 and (.stops | type == "array")
 			and all(.stops[]; type == "object"
@@ -109,6 +110,9 @@ read_record() {
 				and (.stop_round | round_number)
 				and (if .status == "triaged" or .status == "waived" then
 					(.triage_round | round_number) and .triage_round == .stop_round
+				else true end)
+				and (if .status == "triaged" then
+					(.triage_commit | commit_oid) and (.triage_path == "fixer" or .triage_path == "redesign")
 				else true end)
 				and (.status | . == "pending_triage" or . == "escalated"
 					or . == "triaged" or . == "waived")))
@@ -368,6 +372,11 @@ update_open_stop() {
 	write_state "$stop_file" "$stop_tmp" "$updated"
 }
 
+require_automatic_stop_head() {
+	jq -e --arg head "$1" '.stop_head_oid == $head' <<<"$open" >/dev/null ||
+		fail "entry check failed: HEAD does not match stop_head_oid"
+}
+
 begin_triage() {
 	local head end_oid
 	load_open_stop
@@ -378,6 +387,7 @@ begin_triage() {
 	[[ "$head_oid" == "$head" ]] || fail "entry check failed: --start-oid is not HEAD"
 	require_clean_tree "entry check failed: the working tree is not clean"
 	if ! jq -e '.reopened == true' <<<"$open" >/dev/null; then
+		require_automatic_stop_head "$head"
 		end_oid="$(stop_round_oid "$round" end_oid)" || exit 1
 		[[ -n "$end_oid" ]] || fail "entry check failed: round $round has no end_oid"
 	fi
@@ -387,6 +397,7 @@ begin_triage() {
 escalate() {
 	load_open_stop
 	require_status pending_triage
+	require_stop_branch
 	update_open_stop '.status = "escalated" | .escalation_reason = $reason' --arg reason "$reason"
 }
 
@@ -396,7 +407,7 @@ resolve_commit() {
 }
 
 mark_triaged() {
-	local oid end_oid round_start
+	local oid end_oid round_start head
 	load_open_stop
 	require_status pending_triage
 	require_stop_branch
@@ -416,6 +427,10 @@ mark_triaged() {
 		[[ "$oid" != "$round_start" ]] || fail "--commit equals the start_oid of round $round"
 	fi
 	repo_git merge-base --is-ancestor "$oid" HEAD || fail "--commit is not reachable from HEAD"
+	if [[ "$triage_path" == redesign ]]; then
+		head="$(repo_git rev-parse --verify HEAD)" || fail "cannot read HEAD of $repo_root"
+		require_automatic_stop_head "$head"
+	fi
 	update_open_stop '.status = "triaged" | .triage_commit = $commit | .triage_path = $path
 		| .triage_round = .stop_round' --arg commit "$oid" --arg path "$triage_path"
 }
@@ -431,6 +446,7 @@ reopen() {
 resolve() {
 	load_open_stop
 	require_status escalated
+	require_stop_branch
 	update_open_stop '.status = "waived" | .triage_round = .stop_round'
 }
 

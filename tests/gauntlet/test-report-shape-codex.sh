@@ -81,8 +81,11 @@ has "$GAUNTLET" 'clears only that unfinished round' 'round preparation preserves
 lacks_re "$GAUNTLET" 'rm -rf[^`]*run_dir|rm -rf[^`]*ledger-stem' 'skill prose does not directly remove run_dir'
 
 echo '== review-gauntlet: Codex dispatch and deferred gate =='
+report_hook_count="$(sed -n '/^```bash$/,/^```$/p' "$GAUNTLET" | grep -oF '/report-hook.sh' | grep -cF '/report-hook.sh' || true)"
+assert_eq "$report_hook_count" 1 'exactly one report hook call'
 # shellcheck disable=SC2016
-assert_eq "$(count_re "$GAUNTLET" '^[[:space:]]*"\$SKILL_DIR"/scripts/report-hook\.sh')" 1 'one report hook call uses Codex SKILL_DIR anchor'
+assert_eq "$(count_re "$GAUNTLET" '^[[:space:]]*gauntlet_clean_command[[:space:]]+"\$SKILL_DIR"/scripts/report-hook\.sh([[:space:]]|$)')" 1 'report hook uses gauntlet_clean_command and the Codex SKILL_DIR anchor'
+has <(sed -n '/^### Terminal report step/,/^```$/p' "$GAUNTLET") 'REPO_ROOT="${ledger_path%/.gauntlet/*}"' 'the report fence derives REPO_ROOT from the validated ledger path'
 # shellcheck disable=SC2016
 has "$GAUNTLET" '--root "$REPO_ROOT" --out "$report_out"' 'hook receives report output'
 # shellcheck disable=SC2016
