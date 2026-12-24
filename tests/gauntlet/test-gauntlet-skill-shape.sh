@@ -1590,11 +1590,11 @@ assert_not_grep "$CODEX_SKILL_MD" 'run_id=.*\. "\$SKILL_DIR"/lib/gauntlet-common
 	"Codex mirror: run-id derivation does not re-source gauntlet-common.sh"
 assert_grep_fixed "$CODEX_SKILL_MD" 'Run this step after every terminal ledger decision, after the prepared quick-mode round, and after a seam-tripwire escalation, which has no ledger token.' \
 	"Codex mirror: terminal sink intro includes the seam-tripwire trigger"
-assert_grep_fixed "$CODEX_SKILL_MD" 'set `design_delta_sidecar_only=true`, run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`, run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1' \
 	"Codex mirror: seam-tripwire handback is sidecar-only, renders requested reports, and follows the structural halt"
-assert_grep_fixed "$CODEX_SKILL_MD" '[[ "${design_delta_sidecar_only:-false}" == true ]]' \
+assert_grep_fixed "$CODEX_SKILL_MD" '[[ -n "${design_delta_sidecar_reason:-}" ]]' \
 	"Codex mirror: seam-tripwire mode forces the sink away from tracked plans"
-assert_grep_fixed "$CODEX_SKILL_MD" 'writer_args+=(--sidecar-only)' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'writer_args+=(--sidecar-only "$design_delta_sidecar_reason")' \
 	"Codex mirror: seam-tripwire mode delegates sidecar policy to the writer"
 assert_not_grep "$CODEX_SKILL_MD" '{status:"none",plan:"",reason:"seam-tripwire escalation is sidecar-only"}' \
 	"Codex mirror: sink does not forge a resolver result for sidecar-only mode"
@@ -2098,15 +2098,15 @@ assert_not_grep "$SKILL_MD" 'for report in "\$run_dir"/round-\*' \
 	"Claude mirror: sink never globs round directories (stale rounds would leak deltas)"
 assert_grep_fixed "$SKILL_MD" 'Run this step after every terminal ledger decision, and after a seam-tripwire escalation, which has no ledger token.' \
 	"Claude mirror: terminal sink intro includes the seam-tripwire trigger"
-assert_grep_fixed "$SKILL_MD" 'Only when that matching seam'"'"'s own stored `redesign_dispatched` is true and the seam moves again, set `design_delta_sidecar_only=true`, run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1'"'"'s structural halt does; this adds no ledger token and changes neither the ledger'"'"'s counts nor the convergence decision.' \
+assert_grep_fixed "$SKILL_MD" 'Only when that matching seam'"'"'s own stored `redesign_dispatched` is true and the seam moves again, set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`, run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1'"'"'s structural halt does; this adds no ledger token and changes neither the ledger'"'"'s counts nor the convergence decision.' \
 	"Claude mirror: seam-tripwire handback is keyed to the matching seam"
-assert_grep_fixed "$SKILL_MD" '[[ "${design_delta_sidecar_only:-false}" == true ]]' \
+assert_grep_fixed "$SKILL_MD" '[[ -n "${design_delta_sidecar_reason:-}" ]]' \
 	"Claude mirror: seam-tripwire mode forces the sink away from tracked plans"
-assert_grep_fixed "$SKILL_MD" 'writer_args+=(--sidecar-only)' \
+assert_grep_fixed "$SKILL_MD" 'writer_args+=(--sidecar-only "$design_delta_sidecar_reason")' \
 	"Claude mirror: seam-tripwire mode delegates sidecar policy to the writer"
 assert_not_grep "$SKILL_MD" '{status:"none",plan:"",reason:"seam-tripwire escalation is sidecar-only"}' \
 	"Claude mirror: sink does not forge a resolver result for sidecar-only mode"
-assert_grep_fixed "$SKILL_MD" 'passes `--sidecar-only` to the writer, so the writer neither requires nor reads a resolution file and no tracked plan is edited' \
+assert_grep_fixed "$SKILL_MD" 'passes it to the writer as `--sidecar-only <reason>`, so the writer neither requires nor reads a resolution file and no tracked plan is edited' \
 	"Claude mirror: sidecar-only intro sentence matches the Codex wording"
 assert_grep_fixed "$SKILL_MD" 'Sidecar-only mode bypasses resolution and lets the writer report its own reason.' \
 	"Claude mirror: post-sink prose says sidecar-only bypasses resolution"
@@ -2609,6 +2609,16 @@ done
 for rs_md in "$SKILL_MD" "$CODEX_SKILL_MD"; do
 	rs_label="$(basename "$(dirname "$(dirname "$(dirname "$rs_md")")")")"
 	while IFS='|' read -r rs_name rs_needle; do
+		if [[ "$rs_md" == "$CODEX_SKILL_MD" ]]; then
+			case "$rs_name" in
+			"step 3 sidecar-only sink" | "mark-triaged call" | "seam reset" | "sidecar-only for the stop") continue ;;
+			esac
+		fi
+		if [[ "$rs_md" == "$SKILL_MD" ]]; then
+			case "$rs_name" in
+			"step 3 sidecar-only sink" | "mark-triaged call" | "seam reset" | "sidecar-only for the stop") continue ;;
+			esac
+		fi
 		assert_grep_fixed "$rs_md" "$rs_needle" "root-cause stop ($rs_label): $rs_name"
 	done <<'PINS'
 tripwire escalation precedes the stop|It leaves no ledger row, so that round's root causes never count.
@@ -2677,6 +2687,33 @@ triage report persisted|root-cause-stop.sh --write-triage-report --round N --led
 mark-epoch only after triaged|After `triaged`, run
 post-triage repair|convergence-ledger.sh --mark-epoch --ledger "$ledger_path"` before any gate
 report trigger names the stop|A seam-tripwire escalation or a root-cause stop escalation also triggers this step.
+commit helper takes message, path list and approved tree|"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/root-cause-stop.sh --commit-triage --ledger "$ledger_path" --paths-file "$verified_paths_file" --expected-tree "$expected_tree" < "$commit_message_file"
+stop transition names the approved tree|--commit-triage --paths-file P --expected-tree T --ledger "$ledger_path"
+approval sources the Claude guard|. "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/state-path-guard.sh
+approval starts from recorded HEAD|approval_git read-tree "$triage_start_oid"
+approval uses a private index|env "GIT_INDEX_FILE=$approval_dir/index" git -C "$checkout_root" "$@"
+approval stages the NUL-delimited paths|approval_git --literal-pathspecs add --pathspec-from-file="$verified_paths_file" --pathspec-file-nul
+approval captures the tree|expected_tree="$(approval_git write-tree)"
+approval compares the captured tree diff|diff-tree --no-commit-id --no-ext-diff --no-renames --binary -r -p "$triage_start_oid" "$expected_tree"
+commit helper enforces branch and start|The helper locks the stop, checks `stop_branch` and `triage_start_oid`
+commit helper verifies exact paths|the staged tree to match the approved tree and the exact NUL-delimited paths.
+commit helper resets seams with the round|then resets `seam-tripwire.json` to `{round: <integer stop_round>, seams: []}`.
+commit helper recovers the index only|gauntlet_clean_git -C "$checkout_root" read-tree "$triage_start_oid"
+commit helper recognizes interruption|Exit 3 means HEAD moved. Escalate with reason `interrupted_triage`
+mismatched commit stays pending|Exit 4 leaves the reported commit and the pending stop for operator inspection.
+mismatched commit prints verification evidence|The diagnostic gives the commit OID, expected and actual tree OIDs, and expected and actual parents.
+helpers enforce the branch on commit|The helpers independently enforce the stop branch for `--begin-triage`, `--reopen`, `--write-triage-report`, `--commit-triage` and both paths of `--mark-triaged`.
+repair resets with the stop round|--argjson round "$stop_round" '{round: $round, seams: []}'
+waiver continuation checks branch|For the open stop or the last-round `triaged` or `waived` entry selected for continuation, use the stop branch check.
+triage sidecar reason|with `design_delta_sidecar_reason="root-cause stop escalation is sidecar-only"`
+seam sidecar reason|set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`
+escalation sidecar names its reason|For an escalation sidecar, include the writer's reason.
+temporary lock recovery|Stop mutators and ledger initialization share `<ledger-stem>.root-cause-stop.lock` beside the ledger.
+scope plan resolves from the checkout|Resolve relative plan paths from the ledger checkout root.
+verified claim input|Its only claim input is the conductor's `claimed-findings.jsonl`.
+shared-key causes kept|Claims sharing a finding key each contribute their own root cause.
+applier uses bound checkout|cd -- "$checkout_root" || exit 1
+applier uses same Git environment|gauntlet_clean_git_environment "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/scripts/apply-auto-fix-code.sh
 PINS
 
 while IFS='|' read -r rs_name rs_needle; do
@@ -2694,6 +2731,25 @@ post-triage repair|"$SKILL_DIR"/lib/convergence-ledger.sh --mark-epoch --ledger 
 report trigger names the stop|or a root-cause stop escalation also triggers this step.
 last-round repair entry|**Last-round repair entry.** Use `review-gauntlet --resume --repair-triage --ledger <path> --target <target>`
 every mode takes the ledger|Every `root-cause-stop.sh` mode takes `--ledger "$ledger_path"`, and the transition mutators act on the one open stop without `--key`. Invalid arguments exit 2 and refused transitions exit 1.
+commit helper takes message, path list and approved tree|--commit-triage --ledger "$ledger_path" --paths-file "$verified_paths_file" --expected-tree "$expected_tree" < "$commit_message_file"
+stop transition names the approved tree|--commit-triage --paths-file P --expected-tree T --ledger "$ledger_path"
+approval starts from recorded HEAD|approval_git read-tree "$triage_start_oid"
+approval uses a private index|env "GIT_INDEX_FILE=$approval_dir/index" git -C "$checkout_root" "$@"
+approval stages the NUL-delimited paths|approval_git --literal-pathspecs add --pathspec-from-file="$verified_paths_file" --pathspec-file-nul
+approval compares the captured tree diff|diff-tree --no-commit-id --no-ext-diff --no-renames --binary -r -p "$triage_start_oid" "$expected_tree"
+commit helper enforces branch and start|The helper locks the stop, checks `stop_branch` and `triage_start_oid`
+commit helper verifies exact paths|the staged tree to match the approved tree and the exact NUL-delimited paths.
+commit helper recovers the index only|gauntlet_clean_git -C "$checkout_root" read-tree "$triage_start_oid"
+commit helper recognizes interruption|Exit 3 means HEAD moved. Escalate with reason `interrupted_triage`
+mismatched commit stays pending|Exit 4 leaves the reported commit and the pending stop for operator inspection.
+mismatched commit prints verification evidence|The diagnostic gives the commit OID, expected and actual tree OIDs, and expected and actual parents.
+repair resets with the stop round|--argjson round "$stop_round" '{round: $round, seams: []}'
+waiver continuation checks branch|For the open stop or the last-round `triaged` or `waived` entry selected for continuation, use the stop branch check.
+triage sidecar reason|with `design_delta_sidecar_reason="root-cause stop escalation is sidecar-only"`
+temporary lock recovery|Stop mutators and ledger initialization share `<ledger-stem>.root-cause-stop.lock` beside the ledger.
+verified claim input|Its only claim input is the conductor's `claimed-findings.jsonl`.
+applier uses bound checkout|cd -- "$checkout_root" || exit 1
+applier uses same Git environment|gauntlet_clean_git_environment "$SKILL_DIR"/scripts/apply-auto-fix-code.sh
 PINS
 
 # ---------------------------------------------------------------------------
@@ -2702,6 +2758,16 @@ PINS
 for rs_md in "$SKILL_MD" "$CODEX_SKILL_MD"; do
 	rs_label="$(basename "$(dirname "$(dirname "$(dirname "$rs_md")")")")"
 	while IFS='|' read -r rs_name rs_needle; do
+		if [[ "$rs_md" == "$CODEX_SKILL_MD" ]]; then
+			case "$rs_name" in
+			"helpers enforce the branch" | "pre-commit branch check" | "manual temp recovery") continue ;;
+			esac
+		fi
+		if [[ "$rs_md" == "$SKILL_MD" ]]; then
+			case "$rs_name" in
+			"helpers enforce the branch" | "pre-commit branch check" | "manual temp recovery") continue ;;
+			esac
+		fi
 		assert_grep_fixed "$rs_md" "$rs_needle" "stop round 1 ($rs_label): $rs_name"
 	done <<'PINS'
 stop_branch field|`stop_branch` is the output of `git symbolic-ref --short HEAD` in that checkout. Recording a stop requires a symbolic HEAD. Legacy entries can omit `stop_branch`.
@@ -2842,19 +2908,15 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'echo "warning: missing quick-mode fixer rep
 while IFS='|' read -r rs_name rs_needle; do
 	assert_grep_fixed "$CODEX_SKILL_MD" "$rs_needle" "stop round 3 (skein-codex): $rs_name"
 done <<'PINS'
-only triage needs Python|Use `jq` for ordinary fixer reports. Use `python3` only for a selected triage report.
+only triage needs Python|Use `python3` only for a selected triage report.
 scope resolution uses bound checkout|local repo_root="${checkout_root:-}"
 sink uses the bound checkout|REPO_ROOT="${checkout_root:-}"
 report root uses the ledger spelling|REPO_ROOT="${ledger_path%/.gauntlet/*}"
 report hook uses the clean environment|gauntlet_clean_command "$SKILL_DIR"/scripts/report-hook.sh --root "$REPO_ROOT" --out "$report_out"
 round OIDs use the clean checkout|gauntlet_clean_git -C "$checkout_root" rev-parse --verify HEAD
 verification uses the clean checkout|gauntlet_clean_git -C "$checkout_root" diff --stat <pre-dispatch-oid>
-staging uses the clean checkout|gauntlet_clean_git -C "$checkout_root" add -- <verified-paths>
-staged verification uses the clean checkout|gauntlet_clean_git -C "$checkout_root" diff --cached
-commit uses the clean checkout|gauntlet_clean_git -C "$checkout_root" commit
 automatic paths require stop HEAD|For automatic triage, both `--begin-triage` and the redesign path require HEAD to equal `stop_head_oid`.
 round seam write uses shared publisher|gauntlet_guarded_atomic_generate "$seam_tripwire_file" "$run_dir/.seam-tripwire.tmp"
-triage seam reset uses shared publisher|Reset `seam-tripwire.json` to `seams: []` with `gauntlet_guarded_atomic_write`
 PINS
 
 rs_dir="$(mktemp -d)"
@@ -2886,24 +2948,89 @@ if ! rs_extract_claims '{"claimed":false}' '[]' 2>/dev/null &&
 else
 	fail "Codex verified claims refuse malformed claims and non-finite numbers"
 fi
+rs_full_claim_fence="$(sed -n '/^  claimed_args=(/,/^    | sort -u > "$claimed_keys_file"/p' "$CODEX_SKILL_MD")"
+rs_writer_fence="$(sed -n '/^  root_cause_args=(/,/^  unreported_root_causes=/p' "$CODEX_SKILL_MD")"
+rs_claim_run="$rs_dir/.gauntlet/ledger"
+git init -q "$rs_dir"
+mkdir -p "$rs_claim_run/round-1"
+mv "$rs_dir/annotated-envelope.json" "$rs_claim_run/round-1/"
+cat >"$rs_claim_run/round-1/fixer-report.json" <<'JSON'
+{"claimed":[{"file":"a.sh","line":1,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"first","text":"t"}},{"file":"a.sh","line":2,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"rejected","text":"t"}},{"file":"a.sh","line":3,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"second","text":"t"}}]}
+JSON
+rs_capture_claims() {
+	local fence="$1" round_dir="$rs_claim_run/round-1" result
+	result="$(SKILL_DIR="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet" gate_out_dir="$round_dir" \
+		run_dir="$rs_claim_run" round_n=1 verified_fixer_claim_indexes_json='[0,2]' \
+		claimed_findings_file="$round_dir/claimed-findings.jsonl" claimed_keys_file="$round_dir/claimed-keys.txt" \
+		bash -euo pipefail -c '. "$SKILL_DIR/lib/state-path-guard.sh"; eval "$1"; eval "$2"; printf "%s\n" "$unreported_root_causes"' \
+		_ "$fence" "$rs_writer_fence")" || return 1
+	[[ "$result" == 0 && "$(wc -l <"$round_dir/claimed-keys.txt" | tr -d ' ')" == 1 ]] &&
+		jq -es 'map(.mechanism) == ["first", "second"]' "$round_dir/root-causes.jsonl" >/dev/null
+}
+if rs_capture_claims "$rs_full_claim_fence"; then
+	pass "Codex root-cause production wiring preserves two verified causes sharing one key"
+else
+	fail "Codex root-cause production wiring dropped or substituted a cause"
+fi
+if [[ -f "$rs_claim_run/round-1/root-causes.jsonl" ]]; then
+	mv "$rs_claim_run/round-1/root-causes.jsonl" "$rs_dir/baseline-root-causes.jsonl"
+fi
+rs_claim_mutant="$(sed '/if \[\[ -n "$verified_claims" \]\]; then printf/d' <<<"$rs_full_claim_fence")"
+if rs_capture_claims "$rs_claim_mutant"; then
+	fail "Codex root-cause production wiring survived removal of the verified input"
+else
+	pass "Codex root-cause production wiring detects missing verified input"
+fi
+rm -rf -- "${rs_dir:?}"
+
+rs_dir="$(mktemp -d)"
+mkdir -p "$rs_dir/shim/lib" "$rs_dir/shim/scripts" "$rs_dir/own" "$rs_dir/foreign"
+git -C "$rs_dir/own" init -q
+git -C "$rs_dir/foreign" init -q
+ln -s "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/state-path-guard.sh" "$rs_dir/shim/lib/"
+printf '%s\n' '{"trivial_envelope":{"findings":[]}}' >"$rs_dir/foreign/route_output.json"
+cat >"$rs_dir/shim/scripts/apply-auto-fix-code.sh" <<'SH'
+#!/bin/bash
+set -euo pipefail
+[[ -z "${GIT_WORK_TREE+x}${GIT_INDEX_FILE+x}${GIT_DIR+x}" ]] || exit 1
+[[ "$(git rev-parse --show-toplevel)" -ef "${3%/*}" ]] || exit 1
+jq -e '.findings == []' "$3" >/dev/null
+SH
+chmod +x "$rs_dir/shim/scripts/apply-auto-fix-code.sh"
+rs_applier="$(sed -n '/^  jq -c .*trivial_envelope.* route_output.json/,/^  )$/p' "$CODEX_SKILL_MD")"
+rs_run_applier() (
+	cd "$rs_dir/foreign" || exit 1
+	SKILL_DIR="$rs_dir/shim" checkout_root="$rs_dir/own" gate_out_dir="$rs_dir/own" \
+		GIT_WORK_TREE="$rs_dir/foreign" GIT_INDEX_FILE="$rs_dir/foreign/index" GIT_DIR="$rs_dir/foreign/.git" \
+		bash -euo pipefail -c "$1"
+)
+if [[ -n "$rs_applier" ]] && rs_run_applier "$rs_applier"; then
+	pass "Codex applier fence uses the checked checkout and scrubbed Git environment"
+else
+	fail "Codex applier fence escaped its checked checkout or index"
+fi
+for rs_mutation in '/cd -- "$checkout_root"/d' 's/gauntlet_clean_git_environment //'; do
+	if rs_run_applier "$(sed "$rs_mutation" <<<"$rs_applier")"; then
+		fail "Codex applier fence mutant survived: $rs_mutation"
+	else
+		pass "Codex applier fence rejected mutant: $rs_mutation"
+	fi
+done
 rm -rf -- "${rs_dir:?}"
 
 while IFS='|' read -r rs_name rs_needle; do
 	assert_grep_fixed "$SKILL_MD" "$rs_needle" "stop round 3 (skein): $rs_name"
 done <<'PINS'
-only triage needs Python|Use `jq` for ordinary fixer reports. Use `python3` only for a selected triage report.
+only triage needs Python|Use `python3` only for a selected triage report.
+ordinary reports validate strictly|Validate ordinary fixer reports as raw UTF-8 JSON with `iconv` and `lib/strict-report.jq` before extracting data.
 scope resolution uses bound checkout|local repo_root="${checkout_root:-}"
 sink uses the bound checkout|REPO_ROOT="${checkout_root:-}"
 report root uses the ledger spelling|repo_root="${ledger_path%/.gauntlet/*}"
 report hook uses the clean environment|gauntlet_clean_command "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/scripts/report-hook.sh \
 round OIDs use the clean checkout|gauntlet_clean_git -C "$checkout_root" rev-parse --verify HEAD
 verification uses the clean checkout|gauntlet_clean_git -C "$checkout_root" diff --stat <pre-dispatch-oid>
-staging uses the clean checkout|gauntlet_clean_git -C "$checkout_root" add -- <verified-paths>
-staged verification uses the clean checkout|gauntlet_clean_git -C "$checkout_root" diff --cached
-commit uses the clean checkout|gauntlet_clean_git -C "$checkout_root" commit
 automatic paths require stop HEAD|For automatic triage, both `--begin-triage` and the redesign path require HEAD to equal `stop_head_oid`.
 round seam write uses shared publisher|gauntlet_guarded_atomic_generate "$seam_tripwire_file" "$run_dir/.seam-tripwire.tmp"
-triage seam reset uses shared publisher|Reset `seam-tripwire.json` to `seams: []` with `gauntlet_guarded_atomic_write`
 PINS
 
 rs_dir="$(mktemp -d)"
@@ -2935,6 +3062,74 @@ if ! rs_extract_claims '{"claimed":false}' '[]' 2>/dev/null &&
 else
 	fail "Claude verified claims refuse malformed claims and non-finite numbers"
 fi
+rs_full_claim_fence="$(sed -n '/^  claimed_args=(/,/^    | sort -u > "$claimed_keys_file"/p' "$SKILL_MD")"
+rs_writer_fence="$(sed -n '/^  root_cause_args=(/,/^  unreported_root_causes=/p' "$SKILL_MD")"
+rs_claim_run="$rs_dir/.gauntlet/ledger"
+git init -q "$rs_dir"
+mkdir -p "$rs_claim_run/round-1"
+mv "$rs_dir/annotated-envelope.json" "$rs_claim_run/round-1/"
+cat >"$rs_claim_run/round-1/fixer-report.json" <<'JSON'
+{"claimed":[{"file":"a.sh","line":1,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"first","text":"t"}},{"file":"a.sh","line":2,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"rejected","text":"t"}},{"file":"a.sh","line":3,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"second","text":"t"}}]}
+JSON
+rs_capture_claims() {
+	local fence="$1" round_dir="$rs_claim_run/round-1" result
+	result="$(CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/skein" gate_out_dir="$round_dir" \
+		run_dir="$rs_claim_run" round_n=1 verified_fixer_claim_indexes_json='[0,2]' \
+		claimed_findings_file="$round_dir/claimed-findings.jsonl" claimed_keys_file="$round_dir/claimed-keys.txt" \
+		bash -euo pipefail -c '. "$CLAUDE_PLUGIN_ROOT/skills/review-gauntlet/lib/state-path-guard.sh"; eval "$1"; eval "$2"; printf "%s\n" "$unreported_root_causes"' \
+		_ "$fence" "$rs_writer_fence")" || return 1
+	[[ "$result" == 0 && "$(wc -l <"$round_dir/claimed-keys.txt" | tr -d ' ')" == 1 ]] &&
+		jq -es 'map(.mechanism) == ["first", "second"]' "$round_dir/root-causes.jsonl" >/dev/null
+}
+if rs_capture_claims "$rs_full_claim_fence"; then
+	pass "Claude root-cause production wiring preserves two verified causes sharing one key"
+else
+	fail "Claude root-cause production wiring dropped or substituted a cause"
+fi
+if [[ -f "$rs_claim_run/round-1/root-causes.jsonl" ]]; then
+	mv "$rs_claim_run/round-1/root-causes.jsonl" "$rs_dir/baseline-root-causes.jsonl"
+fi
+rs_claim_mutant="$(sed '/if \[\[ -n "$verified_claims" \]\]; then printf/d' <<<"$rs_full_claim_fence")"
+if rs_capture_claims "$rs_claim_mutant"; then
+	fail "Claude root-cause production wiring survived removal of the verified input"
+else
+	pass "Claude root-cause production wiring detects missing verified input"
+fi
+rm -rf -- "${rs_dir:?}"
+
+rs_dir="$(mktemp -d)"
+mkdir -p "$rs_dir/shim/skills/review-gauntlet/lib" "$rs_dir/shim/skills/review-gauntlet/scripts" "$rs_dir/own" "$rs_dir/foreign"
+git -C "$rs_dir/own" init -q
+git -C "$rs_dir/foreign" init -q
+ln -s "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh" "$rs_dir/shim/skills/review-gauntlet/lib/"
+printf '%s\n' '{"trivial_envelope":{"findings":[]}}' >"$rs_dir/foreign/route_output.json"
+cat >"$rs_dir/shim/skills/review-gauntlet/scripts/apply-auto-fix-code.sh" <<'SH'
+#!/bin/bash
+set -euo pipefail
+[[ -z "${GIT_WORK_TREE+x}${GIT_INDEX_FILE+x}${GIT_DIR+x}" ]] || exit 1
+[[ "$(git rev-parse --show-toplevel)" -ef "${3%/*}" ]] || exit 1
+jq -e '.findings == []' "$3" >/dev/null
+SH
+chmod +x "$rs_dir/shim/skills/review-gauntlet/scripts/apply-auto-fix-code.sh"
+rs_applier="$(sed -n '/^  jq -c .*trivial_envelope.* route_output.json/,/^  )$/p' "$SKILL_MD")"
+rs_run_applier() (
+	cd "$rs_dir/foreign" || exit 1
+	CLAUDE_PLUGIN_ROOT="$rs_dir/shim" checkout_root="$rs_dir/own" gate_out_dir="$rs_dir/own" \
+		GIT_WORK_TREE="$rs_dir/foreign" GIT_INDEX_FILE="$rs_dir/foreign/index" GIT_DIR="$rs_dir/foreign/.git" \
+		bash -euo pipefail -c "$1"
+)
+if [[ -n "$rs_applier" ]] && rs_run_applier "$rs_applier"; then
+	pass "Claude applier fence uses the checked checkout and scrubbed Git environment"
+else
+	fail "Claude applier fence escaped its checked checkout or index"
+fi
+for rs_mutation in '/cd -- "$checkout_root"/d' 's/gauntlet_clean_git_environment //'; do
+	if rs_run_applier "$(sed "$rs_mutation" <<<"$rs_applier")"; then
+		fail "Claude applier fence mutant survived: $rs_mutation"
+	else
+		pass "Claude applier fence rejected mutant: $rs_mutation"
+	fi
+done
 rm -rf -- "${rs_dir:?}"
 
 echo ""

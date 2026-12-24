@@ -118,7 +118,7 @@ run_sink() {
 		case "${SINK_ENV_MODE:-}" in
 		no-python)
 			mkdir "$repo/bin"
-			for tool in awk bash basename cat chmod cmp cp cut dirname env find git grep head jq mkdir mktemp mv rm sed shasum sort stat tail tr wc; do
+			for tool in awk bash basename cat chmod cmp cp cut dirname env find git grep head iconv jq mkdir mktemp mv rm sed shasum sort stat tail tr wc; do
 				ln -s "$(command -v "$tool")" "$repo/bin/$tool"
 			done
 			PATH="$repo/bin"
@@ -271,17 +271,19 @@ check "legacy predictable symlink is ignored by private scratch collection" plan
 # --- 8. seam-tripwire escalation is sidecar-only -----------------------------
 # The escalation is resumable, and apply-auto-fix-code.sh refuses a dirty
 # worktree on --resume, so even a diff-touched plan must stay byte-identical.
-# probe_seam [sink-fn] -> 0 when no tracked file changed and the sidecar holds the delta
+# probe_seam [sink-fn] [reason] -> 0 when no tracked file changed, the sidecar
+# holds the delta and the sink prints the escalation reason
 probe_seam() {
-	local repo before out
+	local repo before out reason="${2:-seam-tripwire escalation is sidecar-only}"
 	repo="$(new_fixture "seam-$RANDOM" "$PLAN_NAME")"
 	before="$(git -C "$repo" hash-object "$repo/docs/dev_plans/$PLAN_NAME")"
 	setup_hook() { write_round "$1" 1 seam-delta; }
-	out="$(SINK_FN="${1:-$SINK_FN}" design_delta_sidecar_only=true run_sink "$repo" branch:feature/widget 1)"
+	out="$(SINK_FN="${1:-$SINK_FN}" design_delta_sidecar_reason="$reason" run_sink "$repo" branch:feature/widget 1)"
 	unset -f setup_hook
 	[[ "$(git -C "$repo" hash-object "$repo/docs/dev_plans/$PLAN_NAME")" == "$before" ]] &&
 		git -C "$repo" diff --quiet &&
 		grep -Fq 'Design deltas: .gauntlet/design-deltas-' <<<"$out" &&
+		grep -Fq "($reason)" <<<"$out" &&
 		grep -Fl 'Summary: "seam-delta"' "$repo"/.gauntlet/design-deltas-*.md >/dev/null 2>&1
 }
 check "seam escalation: plan bytes unchanged, delta lands in the sidecar" probe_seam
@@ -292,12 +294,22 @@ out="$(run_sink "$repo" branch:feature/widget 1)"
 unset -f setup_hook
 check "seam control: without the flag the diff-touched plan is the sink" plan_has "$repo" 'Summary: "seam-delta"'
 seam_mutant="$WORKDIR/seam-mutant.sh"
-sed 's/if \[\[ "${design_delta_sidecar_only:-false}" == true \]\]; then/if false; then/' "$SINK_FN" >"$seam_mutant"
+sed 's/if \[\[ -n "${design_delta_sidecar_reason:-}" \]\]; then/if false; then/' "$SINK_FN" >"$seam_mutant"
 check "mutation: dropping the sidecar-only branch is caught" bash -c '! cmp -s "$1" "$2"' _ "$SINK_FN" "$seam_mutant"
 if probe_seam "$seam_mutant"; then
 	fail "mutation seam-sidecar-only survived its regression probe"
 else
 	pass "mutation seam-sidecar-only is caught by the executed sink probe"
+fi
+check "root-cause escalation publishes its own sidecar reason" \
+	probe_seam "$SINK_FN" "root-cause stop escalation is sidecar-only"
+reason_mutant="$WORKDIR/sidecar-reason-mutant.sh"
+sed 's/--sidecar-only "$design_delta_sidecar_reason"/--sidecar-only "seam-tripwire escalation is sidecar-only"/' "$SINK_FN" >"$reason_mutant"
+check "mutation: the sidecar reason was hardcoded" bash -c '! cmp -s "$1" "$2"' _ "$SINK_FN" "$reason_mutant"
+if probe_seam "$reason_mutant" "root-cause stop escalation is sidecar-only"; then
+	fail "root-cause escalation reason mutant survived"
+else
+	pass "root-cause escalation detects a hardcoded seam-tripwire reason"
 fi
 
 # The writer must receive --sidecar-only (never a forged --resolution) and
@@ -320,7 +332,7 @@ probe_seam_handoff() {
 	: >"$WORKDIR/writer.args"
 	: >"$WORKDIR/writer.out"
 	setup_hook() { write_round "$1" 1 seam-delta; }
-	out="$(SINK_FN="${1:-$SINK_FN}" SINK_PLUGIN_ROOT="$shim_root" design_delta_sidecar_only=true run_sink "$repo" branch:feature/widget 1)"
+	out="$(SINK_FN="${1:-$SINK_FN}" SINK_PLUGIN_ROOT="$shim_root" design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only" run_sink "$repo" branch:feature/widget 1)"
 	unset -f setup_hook
 	grep -Fq 'rc=0' <<<"$out" &&
 		[[ "$(git -C "$repo" hash-object "$repo/docs/dev_plans/$PLAN_NAME")" == "$before" ]] &&
@@ -333,7 +345,7 @@ check "seam escalation: writer gets --sidecar-only and reports its own reason" p
 # Mutant: the previous forged status-none resolution passed through --resolution.
 forged_mutant="$WORKDIR/forged-mutant.sh"
 forged_src="$(cat "$SINK_FN")"
-forged_old='writer_args+=(--sidecar-only)'
+forged_old='writer_args+=(--sidecar-only "$design_delta_sidecar_reason")'
 forged_new='jq -cn '"'"'{status:"none",plan:"",reason:"seam-tripwire escalation is sidecar-only"}'"'"' >"$resolution_file"; writer_args+=(--resolution "$resolution_file")'
 printf '%s\n' "${forged_src/"$forged_old"/$forged_new}" >"$forged_mutant"
 check "mutation: sidecar-only handoff was rewritten" bash -c 'grep -Fq -- "$3" "$1" && ! grep -Fq -- "$3" "$2"' _ "$SINK_FN" "$forged_mutant" "$forged_old"
@@ -701,6 +713,17 @@ provenance_setup() {
 		printf '{"design_deltas":[{"file":"a.sh","summary":"numeric-report-delta","decision":"d","rationale":"r","cells":"c"}],"metadata":{"numbers":[%s]}}\n' \
 			"$number" >"$r1/fixer-report.json"
 		;;
+	ordinary-lone-low | ordinary-lone-key | ordinary-duplicate | ordinary-shadowed-nan | ordinary-valid-unicode)
+		case "$2" in
+		ordinary-lone-low) bad='"metadata":{"array":["\udc00"]}' ;;
+		ordinary-lone-key) bad='"metadata":{"\udfff":1}' ;;
+		ordinary-duplicate) bad='"metadata":{"😀":1,"\ud83d\ude00":2}' ;;
+		ordinary-shadowed-nan) bad='"metadata":{"n":NaN,"n":0}' ;;
+		ordinary-valid-unicode) bad='"metadata":{"n":"\ud83d\ude00","s":"\\udc00","a":[{"n":1},{"\u006e":2}]}' ;;
+		esac
+		printf '{%s,"design_deltas":[{"file":"a.sh","summary":"numeric-report-delta","decision":"d","rationale":"r","cells":"c"}]}\n' \
+			"$bad" >"$r1/fixer-report.json"
+		;;
 	bad-record) printf '{"v":1,"stops":[\n' >"$1/root-cause-stop.json" ;;
 	ordinary) ;;
 	no-python | scrubbed-env) write_round "$1" 1 "$2-delta" ;;
@@ -774,10 +797,10 @@ provenance_expected() {
 		lone-high | lone-low | lone-key | long-integer | overflow | null-deltas)
 		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq legacy-delta "$4"
 		;;
-	ordinary-nan | ordinary-infinity | ordinary-overflow)
+	ordinary-nan | ordinary-infinity | ordinary-overflow | ordinary-lone-low | ordinary-lone-key | ordinary-duplicate | ordinary-shadowed-nan)
 		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas:' <<<"$2" && ! grep -Fq numeric-report-delta "$4"
 		;;
-	ordinary-finite) grep -Fq 'Summary: "numeric-report-delta"' "$4" ;;
+	ordinary-finite | ordinary-valid-unicode) grep -Fq 'Summary: "numeric-report-delta"' "$4" ;;
 	ordinary | not-selected | redesign)
 		grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq leaked-delta "$4"
 		;;
@@ -801,10 +824,22 @@ probe_triage_provenance() {
 for provenance_cell in $PROVENANCE_CELLS; do
 	check "triage provenance: $provenance_cell" probe_triage_provenance "$provenance_cell"
 done
-for ordinary_cell in ordinary-nan ordinary-infinity ordinary-overflow; do
+for ordinary_cell in ordinary-nan ordinary-infinity ordinary-overflow ordinary-lone-low ordinary-lone-key ordinary-duplicate ordinary-shadowed-nan; do
 	check "ordinary report rejects ${ordinary_cell#ordinary-}" probe_triage_provenance "$ordinary_cell"
 done
 check "ordinary report with finite numbers publishes its delta" probe_triage_provenance ordinary-finite
+check "ordinary report accepts surrogate pairs and distinct object scopes" probe_triage_provenance ordinary-valid-unicode
+
+normalize_only="$WORKDIR/normalize-only-sink.sh"
+sed 's/strict_report | if has/fromjson | if has/' "$SINK_FN" >"$normalize_only"
+check "mutation: the strict parse was replaced by fromjson" bash -c '! cmp -s "$1" "$2"' _ "$SINK_FN" "$normalize_only"
+for ordinary_cell in ordinary-lone-low ordinary-duplicate ordinary-shadowed-nan; do
+	if probe_triage_provenance "$ordinary_cell" "$normalize_only"; then
+		fail "ordinary report $ordinary_cell normalization mutant survived"
+	else
+		pass "ordinary report $ordinary_cell catches parse-before-validation"
+	fi
+done
 
 # Executes the entry block that defines resolve_review_scope and the terminal
 # report fence under a Git environment redirected at a foreign checkout.

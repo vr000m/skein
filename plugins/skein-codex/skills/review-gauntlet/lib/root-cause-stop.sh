@@ -12,6 +12,7 @@
 #   --begin-triage --start-oid O
 #   --escalate --reason R
 #   --mark-triaged --commit C --path fixer|redesign
+#   --commit-triage --paths-file P --expected-tree T   commit message on stdin
 #   --reopen
 #   --resolve --as waived
 #   --write-triage-report --round N  one JSON object on stdin
@@ -22,7 +23,8 @@
 # (pending_triage or escalated). Embed rendered JSON directly in prompts so
 # its escapes stay intact.
 # Exit 0 on success, 1 on a refused transition or a state/I/O error, 2 on
-# invalid arguments.
+# invalid arguments. --commit-triage also exits 3 for moved HEAD and 4 for
+# a created commit that does not match the verified tree or starting HEAD.
 # shellcheck disable=SC2016  # jq programs use jq variables, not shell variables.
 
 set -euo pipefail
@@ -52,6 +54,7 @@ usage: root-cause-stop.sh <mode> --ledger <path>
   --begin-triage --start-oid <oid>
   --escalate --reason <reason>
   --mark-triaged --commit <commit> --path fixer|redesign
+  --commit-triage --paths-file <file> --expected-tree <oid>   (commit message on stdin)
   --resolve --as waived
   --write-triage-report --round N   (JSON object on stdin)
 USAGE
@@ -125,6 +128,10 @@ write_state() {
 	[[ -d "${target%/*}" ]] || fail "no directory at ${target%/*}"
 	gauntlet_guarded_atomic_write "$target" "$tmp" root-cause-stop replace "$3"$'\n' ||
 		fail "cannot replace $target"
+}
+
+with_stop_lock() {
+	gauntlet_with_stop_lock "$ledger_path" root-cause-stop "$@"
 }
 
 repo_git() {
@@ -298,7 +305,7 @@ scope_check() {
 		[.stops[] | select(.key == $key and .status == "pending_triage")]
 		| select(length == 1) | .[0].cluster.files | if type == "array" then . else [] end
 	' <<<"$record")" || fail "that key has no pending_triage stop"
-	[[ -z "$plan" || "$plan" == /* ]] || plan="$PWD/$plan"
+	[[ -z "$plan" || "$plan" == /* ]] || plan="$repo_root/$plan"
 	if [[ -z "$plan" ]] || ! gauntlet_assert_no_symlink "$plan" root-cause-stop 2>/dev/null ||
 		[[ ! -f "$plan" || ! -r "$plan" ]]; then
 		echo "needs_input: the plan is missing, unreadable, symlinked or unresolvable"
@@ -435,6 +442,82 @@ mark_triaged() {
 		| .triage_round = .stop_round' --arg commit "$oid" --arg path "$triage_path"
 }
 
+match_triage_paths() {
+	local changed approved count=0
+	while IFS= read -r -d '' changed; do
+		for approved in "$@"; do
+			[[ "$changed" != "$approved" ]] || break
+		done
+		[[ "$changed" == "$approved" ]] || return 1
+		count=$((count + 1))
+	done
+	[[ "$count" -eq "$#" ]]
+}
+
+commit_triage() {
+	local entry="" head tree committed_tree parent
+	local -a paths=()
+	gauntlet_assert_no_symlink "$paths_file" root-cause-stop || exit 1
+	[[ -f "$paths_file" && -r "$paths_file" ]] || fail "expected a readable paths file"
+	while IFS= read -r -d '' entry; do
+		if [[ -z "$entry" || "$entry" == /* || "/$entry/" == */../* ||
+			(-d "$repo_root/$entry" && ! -L "$repo_root/$entry") ]]; then
+			invalid_usage
+		fi
+		paths+=("$entry")
+	done <"$paths_file"
+	[[ -z "$entry" && "${#paths[@]}" -gt 0 ]] || invalid_usage
+
+	load_open_stop
+	require_status pending_triage
+	require_stop_branch
+	[[ -n "$start_oid" ]] || fail "refusing --commit-triage: triage was not begun"
+	head="$(repo_git rev-parse --verify HEAD)" || fail "cannot read HEAD of $repo_root"
+	if [[ "$head" != "$start_oid" ]]; then
+		printf 'root-cause-stop: interrupted_triage: HEAD moved from %s to %s\n' "$start_oid" "$head" >&2
+		exit 3
+	fi
+	for entry in "$stop_file" "$stop_tmp"; do
+		gauntlet_state_path_writable "$entry" root-cause-stop file || fail "unsafe stop record path $entry"
+	done
+	[[ ! -e "$stop_tmp" ]] || fail "cannot create $stop_tmp exclusively"
+	[[ "$(repo_git cat-file -t "$expected_tree" 2>/dev/null)" == tree ]] ||
+		fail "--expected-tree does not name a tree object"
+	repo_git diff --cached --quiet --ignore-submodules=none "$start_oid" -- ||
+		fail "expected an unchanged index before staging"
+	repo_git --literal-pathspecs add -- "${paths[@]}" || fail "cannot stage verified triage paths"
+	tree="$(repo_git write-tree)" || fail "cannot read the staged triage tree"
+	if ! repo_git diff-tree --no-commit-id --no-renames --name-only -r -z "$start_oid" "$tree" |
+		match_triage_paths "${paths[@]}"; then
+		fail "staged tree paths do not match --paths-file. Inspect the index before retrying"
+	fi
+	[[ "$tree" == "$expected_tree" ]] ||
+		fail "staged tree $tree differs from approved tree $expected_tree. Inspect the index before retrying"
+	if ! repo_git commit --cleanup=verbatim -F - >&2; then
+		[[ "$(repo_git rev-parse --verify HEAD)" == "$start_oid" ]] ||
+			fail "commit failed and HEAD moved. Inspect HEAD and the index before resuming"
+		require_stop_branch
+		repo_git read-tree "$start_oid" ||
+			fail "commit failed and the index could not be restored. Inspect the index before retrying"
+		fail "cannot commit verified triage paths. Restored the index to $start_oid"
+	fi
+	commit="$(repo_git rev-parse --verify HEAD)" || fail "cannot read the triage commit"
+	committed_tree="$(repo_git rev-parse --verify "$commit^{tree}")" || fail "cannot read the tree of $commit"
+	parent="$(repo_git show -s --format=%P "$commit")" || fail "cannot read the parents of $commit"
+	if [[ "$expected_tree" != "$committed_tree" || "$parent" != "$start_oid" ]]; then
+		printf 'root-cause-stop: commit %s differs from the approved tree or starting HEAD\n' "$commit" >&2
+		printf 'expected tree: %s\nactual tree: %s\nexpected parent: %s\nactual parents: %s\n' \
+			"$expected_tree" "$committed_tree" "$start_oid" "${parent:-<none>}" >&2
+		exit 4
+	fi
+	triage_path=fixer
+	mark_triaged
+	gauntlet_guarded_atomic_generate "$run_dir/seam-tripwire.json" "$run_dir/.seam-tripwire.tmp" \
+		seam-tripwire replace jq -n --argjson round "$round" '{round: $round, seams: []}' ||
+		fail "recorded triage commit $commit; resume last-round repair to reset seam-tripwire.json"
+	printf '%s\n' "$commit"
+}
+
 reopen() {
 	load_open_stop
 	require_status escalated
@@ -473,6 +556,8 @@ head_oid=""
 reason=""
 commit=""
 triage_path=""
+paths_file=""
+expected_tree=""
 resolve_as=""
 round=""
 seen=" "
@@ -483,11 +568,11 @@ fi
 while (($# > 0)); do
 	case "$1" in
 	--prior | --check | --clusters | --show | --scope-check | --record | --begin-triage | \
-		--escalate | --mark-triaged | --reopen | --resolve | --write-triage-report)
+		--escalate | --mark-triaged | --commit-triage | --reopen | --resolve | --write-triage-report)
 		[[ -z "$mode" ]] || invalid_usage
 		mode="${1#--}"
 		;;
-	--ledger | --key | --plan | --head-oid | --start-oid | --reason | --commit | --path | --as | --round)
+	--ledger | --key | --plan | --head-oid | --start-oid | --reason | --commit | --path | --paths-file | --expected-tree | --as | --round)
 		[[ $# -ge 2 && "$seen" != *" $1 "* ]] || invalid_usage
 		# An empty --plan is an unresolved plan, which is a verdict.
 		[[ -n "$2" || "$1" == --plan ]] || invalid_usage
@@ -500,6 +585,8 @@ while (($# > 0)); do
 		--reason) reason="$2" ;;
 		--commit) commit="$2" ;;
 		--path) triage_path="$2" ;;
+		--paths-file) paths_file="$2" ;;
+		--expected-tree) expected_tree="$2" ;;
 		--as) resolve_as="$2" ;;
 		--round) round="$2" ;;
 		esac
@@ -518,6 +605,7 @@ record) wanted="--head-oid" ;;
 begin-triage) wanted="--start-oid" ;;
 escalate) wanted="--reason" ;;
 mark-triaged) wanted="--commit --path" ;;
+commit-triage) wanted="--paths-file --expected-tree" ;;
 resolve) wanted="--as" ;;
 write-triage-report) wanted="--round" ;;
 *) invalid_usage ;;
@@ -532,6 +620,7 @@ case "$mode" in
 record | begin-triage) [[ "$head_oid" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || invalid_usage ;;
 escalate) [[ "$reason" != *" "* && " $ESCALATION_REASONS " == *" $reason "* ]] || invalid_usage ;;
 mark-triaged) [[ "$triage_path" == fixer || "$triage_path" == redesign ]] || invalid_usage ;;
+commit-triage) [[ "$expected_tree" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || invalid_usage ;;
 resolve) [[ "$resolve_as" == waived ]] || invalid_usage ;;
 write-triage-report) [[ "$round" =~ ^[1-9][0-9]{0,14}$ ]] || invalid_usage ;;
 esac
@@ -547,10 +636,12 @@ stop_file="$run_dir/root-cause-stop.json"
 stop_tmp="$run_dir/.root-cause-stop.tmp"
 
 case "$mode" in
-record) record_stop ;;
+record) with_stop_lock record_stop ;;
 scope-check) scope_check ;;
-begin-triage) begin_triage ;;
-mark-triaged) mark_triaged ;;
-write-triage-report) write_triage_report ;;
+begin-triage) with_stop_lock begin_triage ;;
+mark-triaged) with_stop_lock mark_triaged ;;
+commit-triage) with_stop_lock commit_triage ;;
+write-triage-report) with_stop_lock write_triage_report ;;
+escalate | reopen | resolve) with_stop_lock "$mode" ;;
 *) "$mode" ;;
 esac

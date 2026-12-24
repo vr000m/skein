@@ -124,8 +124,8 @@ RC_ROUND="$RC_CHECKOUT/.gauntlet/ledger/round-1"
 mkdir -p "$RC_ROUND"
 git -C "$RC_CHECKOUT" init -q
 printf '%s\n' '{"claimed":[{"file":"a.sh","line":1,"category":"Logic","summary":"s","root_cause":{"label":"other","mechanism":"m","text":"t"}}]}' >"$RC_ROUND/fixer-report.json"
-jq -c '.claimed[]' "$RC_ROUND/fixer-report.json" |
-	"$LIB/../scripts/finding-key.sh" - >"$RC_ROUND/claimed-keys.txt"
+jq -c '.claimed[]' "$RC_ROUND/fixer-report.json" >"$RC_ROUND/claimed-findings.jsonl"
+"$LIB/../scripts/finding-key.sh" "$RC_ROUND/claimed-findings.jsonl" >"$RC_ROUND/claimed-keys.txt"
 "$LIB/write-root-causes.sh" --run-dir "$RC_CHECKOUT/.gauntlet/ledger" --round 1 >/dev/null
 jq -r 'keys_unsorted[]' "$RC_ROUND/root-causes.jsonl" >"$WORK/rc-row.txt"
 assert_list "gauntlet-root-cause-row-fields" "$PAGE" gauntlet-root-cause-row-fields "$WORK/rc-row.txt" ordered

@@ -1482,7 +1482,12 @@ cdpath_invocations() {
 		"sourced gauntlet-common.sh") cmd=(bash -c '. lib/gauntlet-common.sh && printf "%s\n" "$GC_LIB_DIR"') ;;
 		"sourced gate-bounded.sh") cmd=(bash -c '. lib/gate-bounded.sh && declare -F gauntlet_state_path_writable') ;;
 		"resolve-plan.sh --repo-root <relative>") cmd=(bash "$lib/resolve-plan.sh" --repo-root "$name" --base HEAD --branch main) ;;
-		"write-design-deltas.sh --repo-root <relative> TMPDIR=<relative>") cmd=(env TMPDIR="$scratch" bash "$lib/write-design-deltas.sh" --repo-root "$name" --sidecar-only --deltas "$deltas" --run-id r --target-key k) ;;
+		"write-design-deltas.sh --repo-root <relative> TMPDIR=<relative>")
+			cmd=(env TMPDIR="$scratch" bash "$lib/write-design-deltas.sh" --repo-root "$name" --sidecar-only)
+			[[ "$lib" != */skein-codex/* ]] || cmd+=("seam-tripwire escalation is sidecar-only")
+			[[ "$lib" != */plugins/skein/* ]] || cmd+=("seam-tripwire escalation is sidecar-only")
+			cmd+=(--deltas "$deltas" --run-id r --target-key k)
+			;;
 		esac
 		local dir="$parent"
 		[[ "$label" != *"<relative>"* ]] || dir="$CHECKOUT_ROOT"

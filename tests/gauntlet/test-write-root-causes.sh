@@ -2,8 +2,8 @@
 # test-write-root-causes.sh — lib/write-root-causes.sh, the shared reader
 # lib/root-causes-common.sh and `root-cause-stop.sh --prior`.
 #
-# Invariant: a verified substantive claim's root cause is persisted once per
-# round with a conductor-derived key, and later rounds are handed it verbatim.
+# Invariant: verified substantive claims keep their distinct causes and later
+# rounds receive them verbatim.
 #
 # Plan: docs/dev_plans/20261220-feature-root-cause-stop-rule.md, Phase 1.
 #
@@ -68,7 +68,11 @@ fkey() {
 }
 
 report() {
-	printf '%s\n' "$@" | jq -cs '{claimed: ., quarantined: [], design_deltas: []}' >"$ROUND/fixer-report.json"
+	if [[ "$WRITER" == "$CODEX_DIR/"* ]]; then
+		printf '%s\n' "$@" >"$ROUND/claimed-findings.jsonl"
+	else
+		printf '%s\n' "$@" >"$ROUND/claimed-findings.jsonl"
+	fi
 }
 
 claimed() {
@@ -219,18 +223,24 @@ a="$(claim a.sh 1 s)"
 report "$a" "$(claim a.sh 9 s)"
 claimed "$a"
 write
-assert_eq "$RC:$OUT" "0:1" "the unreported count is per distinct finding key"
+assert_eq "$RC:$OUT" "0:2" "each verified claim without a root cause is counted, even when keys collide"
 
 new_run
 report "$a" "$(claim a.sh 9 s "$good")"
 claimed "$a"
 write
-assert_eq "$RC:$OUT:$(rows .root_cause_key)" "0:0:$good_key" "a later entry for the same finding supplies its root cause"
+assert_eq "$RC:$OUT:$(rows .root_cause_key)" "0:1:$good_key" "a claim sharing a key keeps its own root cause beside an unreported one"
 
 new_run
 claimed "$a"
 write
-assert_eq "$RC:$OUT" "0:0" "a missing fixer report counts as empty"
+assert_eq "$RC:$OUT" "1:" "a missing claimed-findings.jsonl fails closed"
+
+new_run
+claimed "$a"
+: >"$ROUND/claimed-findings.jsonl"
+write
+assert_eq "$RC:$OUT" "0:0" "an empty claimed-findings.jsonl counts as no claims"
 if [[ -f "$ROUND/root-causes.jsonl" && ! -s "$ROUND/root-causes.jsonl" ]]; then
 	pass "a round with no claims writes an empty file"
 else
@@ -255,7 +265,7 @@ rc=0
 "$WRITER" --run-dir "$RUN" >/dev/null 2>&1 || rc=$?
 assert_eq "$rc" "2" "a missing --round exits 2"
 
-for input in fixer-report.json quarantine.jsonl; do
+for input in claimed-findings.jsonl quarantine.jsonl; do
 	new_run
 	report "$a"
 	claimed "$a"
@@ -396,17 +406,70 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 	new_run
 	accepted="$(claim a.sh 1 same "$good")"
 	rejected="$(claim a.sh 1 same "$(cause ordering "rejected evidence")")"
-	report "$rejected" "$accepted"
+	printf '%s\n' "$rejected" "$accepted" | jq -cs '{claimed: .}' >"$ROUND/fixer-report.json"
 	claimed "$accepted"
 	printf '%s\n' "$accepted" >"$ROUND/claimed-findings.jsonl"
-	write --verified-claims
+	claim_mode=()
+	write ${claim_mode[@]+"${claim_mode[@]}"}
 	assert_eq "$RC:$OUT:$(rows .root_cause_key)" "0:0:$good_key" \
 		"$m: verified report objects control root-cause selection even when keys collide"
 
 	new_run
-	claimed
-	write --verified-claims
-	assert_eq "$RC" "1" "$m: missing verified claims fail closed"
+	claimed "$accepted"
+	printf '%s\n' "$rejected" | jq -cs '{claimed: .}' >"$ROUND/fixer-report.json"
+	write ${claim_mode[@]+"${claim_mode[@]}"}
+	assert_eq "$RC" "1" "$m: missing verified claims fail closed even if a raw report exists"
+
+	if [[ "$mirror" == "$CODEX_DIR" ]]; then
+		new_run
+		later="$(claim a.sh 9 same "$(cause ordering "later cause")")"
+		missing_cause="$(claim a.sh 10 same)"
+		report "$accepted" "$later" "$missing_cause"
+		claimed "$accepted"
+		write
+		assert_eq "$RC:$OUT:$(jq -sr 'map(.mechanism) | join(",")' "$ROUND/root-causes.jsonl")" \
+			"0:1:round input validation,later cause" "Codex: verified claims sharing a key retain both causes and count the missing claim"
+
+		mutant_lib="$WORK/first-key-only"
+		mkdir "$mutant_lib"
+		ln -s "$CODEX_DIR/lib/gauntlet-common.sh" "$CODEX_DIR/lib/state-path-guard.sh" "$mutant_lib/"
+		awk '
+			/^[[:space:]]*# root-cause-key.sh judges/ {
+				print "\tif grep -Fq \"\\\"finding_key\\\":\\\"$key\\\"\" <<<\"$rows\"; then continue; fi"
+			}
+			{ print }
+		' "$WRITER" >"$mutant_lib/write-root-causes.sh"
+		chmod +x "$mutant_lib/write-root-causes.sh"
+		mv "$ROUND/root-causes.jsonl" "$WORK/complete-rows.jsonl"
+		WRITER="$mutant_lib/write-root-causes.sh" SKILL_DIR="$CODEX_DIR" write
+		assert_eq "$RC:$OUT:$(jq -sr 'map(.mechanism) | join(",")' "$ROUND/root-causes.jsonl")" \
+			"0:0:round input validation" "Codex: first-key-only writer mutant drops the later cause and the missing claim"
+	fi
+	if [[ "$mirror" == "$CLAUDE_DIR" ]]; then
+		new_run
+		later="$(claim a.sh 9 same "$(cause ordering "later cause")")"
+		missing_cause="$(claim a.sh 10 same)"
+		report "$accepted" "$later" "$missing_cause"
+		claimed "$accepted"
+		write
+		assert_eq "$RC:$OUT:$(jq -sr 'map(.mechanism) | join(",")' "$ROUND/root-causes.jsonl")" \
+			"0:1:round input validation,later cause" "Claude: verified claims sharing a key retain both causes and count the missing claim"
+
+		mutant_lib="$WORK/claude-first-key-only"
+		mkdir "$mutant_lib"
+		ln -s "$CLAUDE_DIR/lib/gauntlet-common.sh" "$CLAUDE_DIR/lib/state-path-guard.sh" "$mutant_lib/"
+		awk '
+			/^[[:space:]]*# root-cause-key.sh judges/ {
+				print "\tif grep -Fq \"\\\"finding_key\\\":\\\"$key\\\"\" <<<\"$rows\"; then continue; fi"
+			}
+			{ print }
+		' "$WRITER" >"$mutant_lib/write-root-causes.sh"
+		chmod +x "$mutant_lib/write-root-causes.sh"
+		mv "$ROUND/root-causes.jsonl" "$WORK/claude-complete-rows.jsonl"
+		WRITER="$mutant_lib/write-root-causes.sh" CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/skein" write
+		assert_eq "$RC:$OUT:$(jq -sr 'map(.mechanism) | join(",")' "$ROUND/root-causes.jsonl")" \
+			"0:0:round input validation" "Claude: first-key-only writer mutant drops the later cause and the missing claim"
+	fi
 
 	# --- --prior ------------------------------------------------------------------
 	new_run

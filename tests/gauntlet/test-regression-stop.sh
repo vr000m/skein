@@ -688,14 +688,24 @@ for a7_mirror in skein skein-codex; do
 	fi
 	# Match the read inside the guard so a stray existence check cannot pass.
 	# shellcheck disable=SC2016  # match literal shell variables in SKILL.md
-	if awk -v quote="'" '
+	if awk -v quote="'" -v mirror="$a7_mirror" '
 		BEGIN { report = "\"$gate_out_dir/fixer-report.json\"" }
 		$0 == "  if [[ -e " report " || -L " report " ]]; then" {
 			if (getline <= 0 || $0 != "    gauntlet_assert_no_symlink " report " verified-claims || exit 1") exit
 			if (getline <= 0 || $0 != "    [[ -f " report " ]] || exit 1") exit
-			if (getline <= 0 || $0 != "    verified_claims=\"$(jq -cs --argjson verified \"$verified_fixer_claim_indexes_json\" " quote) exit
-			while (getline > 0 && /^      /) {}
-			if ($0 != "    " quote " " report ")\" || exit 1") exit
+			if (mirror == "skein-codex") {
+				if (getline <= 0 || $0 != "    verified_claims=\"$(set -o pipefail") exit
+				if (getline <= 0 || $0 != "      iconv -f UTF-8 -t UTF-8 < " report " |") exit
+				if (getline <= 0 || $0 !~ /jq -cRs .* --argjson verified/) exit
+				while (getline > 0 && /^          /) {}
+				if ($0 != "        " quote ")\" || exit 1") exit
+			} else {
+				if (getline <= 0 || $0 != "    verified_claims=\"$(set -o pipefail") exit
+				if (getline <= 0 || $0 != "      iconv -f UTF-8 -t UTF-8 < " report " |") exit
+				if (getline <= 0 || $0 !~ /jq -cRs -L "\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/review-gauntlet\/lib" --argjson verified/) exit
+				while (getline > 0 && /^          /) {}
+				if ($0 != "        " quote ")\" || exit 1") exit
+			}
 			guarded = (getline > 0 && $0 == "  fi")
 			exit
 		}

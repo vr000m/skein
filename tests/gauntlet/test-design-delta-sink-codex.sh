@@ -86,7 +86,7 @@ hash_file() {
 }
 
 run_seam_sidecar_probe() {
-	local sink_fn="$1" repo plan before base_oid reviewed_head sidecar
+	local sink_fn="$1" reason="${2:-seam-tripwire escalation is sidecar-only}" repo plan before base_oid reviewed_head sidecar
 	repo="$WORKDIR/seam-sidecar-$RANDOM"
 	init_fixture "$repo"
 	plan="$repo/docs/dev_plans/$PLAN_NAME"
@@ -108,13 +108,14 @@ run_seam_sidecar_probe() {
 		mv "$ledger_path.tmp" "$ledger_path"
 		write_round "$run_dir" 1 seam-delta
 		PLAN_PATH=""
-		design_delta_sidecar_only=true
+		design_delta_sidecar_reason="$reason"
 		run_design_delta_sink
 	) >"$repo/seam.out" 2>"$repo/seam.err"
 	sidecar="$(find "$repo/.gauntlet" -maxdepth 1 -name 'design-deltas-*.md' -print | head -1)"
 	[[ "$before" == "$(hash_file "$plan")" ]] &&
 		[[ -n "$sidecar" ]] && grep -Fq 'Summary: "seam-delta"' "$sidecar" &&
-		grep -Fq 'Design deltas: .gauntlet/design-deltas-' "$repo/seam.out"
+		grep -Fq 'Design deltas: .gauntlet/design-deltas-' "$repo/seam.out" &&
+		grep -Fq "$reason" "$repo/seam.out"
 }
 
 run_dropped_reporting_probe() {
@@ -1132,11 +1133,21 @@ else
 fi
 
 seam_mutant="$WORKDIR/seam-mutant.sh"
-sed 's/if \[\[ "${design_delta_sidecar_only:-false}" == true \]\]; then/if false; then/' "$SINK_FN" >"$seam_mutant"
+sed 's/if \[\[ -n "${design_delta_sidecar_reason:-}" \]\]; then/if false; then/' "$SINK_FN" >"$seam_mutant"
 if run_seam_sidecar_probe "$seam_mutant"; then
 	fail "mutation seam-sidecar-only survived its regression probe"
 else
 	pass "mutation seam-sidecar-only is caught by the executed sink probe"
+fi
+
+check "root-cause escalation publishes its own sidecar reason" \
+	run_seam_sidecar_probe "$SINK_FN" "root-cause stop escalation is sidecar-only"
+reason_mutant="$WORKDIR/sidecar-reason-mutant.sh"
+sed 's/--sidecar-only "$design_delta_sidecar_reason"/--sidecar-only "seam-tripwire escalation is sidecar-only"/' "$SINK_FN" >"$reason_mutant"
+if run_seam_sidecar_probe "$reason_mutant" "root-cause stop escalation is sidecar-only"; then
+	fail "root-cause escalation reason mutant survived"
+else
+	pass "root-cause escalation detects a hardcoded seam-tripwire reason"
 fi
 
 dropped_reporting_mutant="$WORKDIR/dropped-reporting-mutant.sh"
@@ -1374,6 +1385,17 @@ provenance_setup() {
 		printf '{"design_deltas":[{"file":"a.sh","summary":"numeric-report-delta","decision":"d","rationale":"r","cells":"c"}],"metadata":{"numbers":[%s]}}\n' \
 			"$number" >"$r1/fixer-report.json"
 		;;
+	ordinary-lone-low | ordinary-lone-key | ordinary-duplicate | ordinary-shadowed-nan | ordinary-valid-unicode)
+		case "$2" in
+		ordinary-lone-low) bad='"metadata":{"array":["\udc00"]}' ;;
+		ordinary-lone-key) bad='"metadata":{"\udfff":1}' ;;
+		ordinary-duplicate) bad='"metadata":{"😀":1,"\ud83d\ude00":2}' ;;
+		ordinary-shadowed-nan) bad='"metadata":{"n":NaN,"n":0}' ;;
+		ordinary-valid-unicode) bad='"metadata":{"n":"\ud83d\ude00","s":"\\udc00","a":[{"n":1},{"\u006e":2}]}' ;;
+		esac
+		printf '{%s,"design_deltas":[{"file":"a.sh","summary":"numeric-report-delta","decision":"d","rationale":"r","cells":"c"}]}\n' \
+			"$bad" >"$r1/fixer-report.json"
+		;;
 	bad-record) printf '{"v":1,"stops":[\n' >"$1/root-cause-stop.json" ;;
 	ordinary) ;;
 	no-python | scrubbed-env) write_round "$1" 1 "$2-delta" ;;
@@ -1447,10 +1469,10 @@ provenance_expected() {
 		lone-high | lone-low | lone-key | long-integer | overflow | null-deltas)
 		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq legacy-delta "$4"
 		;;
-	ordinary-nan | ordinary-infinity | ordinary-overflow)
+	ordinary-nan | ordinary-infinity | ordinary-overflow | ordinary-lone-low | ordinary-lone-key | ordinary-duplicate | ordinary-shadowed-nan)
 		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas:' <<<"$2" && ! grep -Fq numeric-report-delta "$4"
 		;;
-	ordinary-finite) grep -Fq 'Summary: "numeric-report-delta"' "$4" ;;
+	ordinary-finite | ordinary-valid-unicode) grep -Fq 'Summary: "numeric-report-delta"' "$4" ;;
 	ordinary | not-selected | redesign)
 		grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq leaked-delta "$4"
 		;;
@@ -1485,7 +1507,7 @@ probe_triage_provenance() {
 		resolved_head_oid="$reviewed_head"
 		if [[ "$cell" == no-python ]]; then
 			mkdir "$repo/bin"
-			for tool in awk bash basename cat chmod cmp cp cut dirname env find git grep head jq mkdir mktemp mv rm sed shasum sort stat tail tr wc; do
+			for tool in awk bash basename cat chmod cmp cp cut dirname env find git grep head iconv jq mkdir mktemp mv rm sed shasum sort stat tail tr wc; do
 				ln -s "$(command -v "$tool")" "$repo/bin/$tool"
 			done
 			PATH="$repo/bin"
@@ -1504,10 +1526,21 @@ probe_triage_provenance() {
 for provenance_cell in $PROVENANCE_CELLS; do
 	check "triage provenance: $provenance_cell" probe_triage_provenance "$provenance_cell"
 done
-for ordinary_cell in ordinary-nan ordinary-infinity ordinary-overflow; do
+for ordinary_cell in ordinary-nan ordinary-infinity ordinary-overflow ordinary-lone-low ordinary-lone-key ordinary-duplicate ordinary-shadowed-nan; do
 	check "ordinary report rejects ${ordinary_cell#ordinary-}" probe_triage_provenance "$ordinary_cell"
 done
 check "ordinary report with finite numbers publishes its delta" probe_triage_provenance ordinary-finite
+check "ordinary report accepts surrogate pairs and distinct object scopes" probe_triage_provenance ordinary-valid-unicode
+
+normalize_only="$WORKDIR/normalize-only-sink.sh"
+sed 's/strict_report | if has/fromjson | if has/' "$SINK_FN" >"$normalize_only"
+for ordinary_cell in ordinary-lone-low ordinary-duplicate ordinary-shadowed-nan; do
+	if probe_triage_provenance "$ordinary_cell" "$normalize_only"; then
+		fail "ordinary report $ordinary_cell normalization mutant survived"
+	else
+		pass "ordinary report $ordinary_cell catches parse-before-validation"
+	fi
+done
 
 probe_checkout_wiring() (
 	local entry_md="$1" fixture_id="$RANDOM"

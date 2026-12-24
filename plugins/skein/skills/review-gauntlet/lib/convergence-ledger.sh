@@ -1214,6 +1214,32 @@ mark_epoch() {
 	}
 }
 
+init_parent_may_be_in_checkout() {
+	local candidate
+	candidate="$(CDPATH='' cd -- "$1" && pwd -P)" || return 0
+	# A failed Git query must not bypass the lock inside a checkout.
+	while :; do
+		if [[ ! -x "$candidate" || -e "$candidate/.git" || -L "$candidate/.git" ]]; then
+			return 0
+		fi
+		[[ "$candidate" != / ]] || break
+		candidate="${candidate%/*}"
+		[[ -n "$candidate" ]] || candidate=/
+	done
+	gauntlet_clean_git -C "$1" rev-parse --git-dir >/dev/null 2>&1
+}
+
+init_ledger() {
+	if [[ -e "$LEDGER_PATH" && "$FORCE" -eq 0 ]]; then
+		echo "convergence-ledger: ledger already exists at $LEDGER_PATH; pass --force to discard it" >&2
+		exit 6
+	fi
+	# Guards first, then clear, then write: a refused init deletes nothing.
+	assert_fresh_ledger_path "$LEDGER_PATH"
+	clear_stale_run_dir "$LEDGER_PATH"
+	write_fresh_ledger "$LEDGER_PATH" "$TARGET" "$CAP" "$K" "$REVIEW_BASE" "$REVIEW_HEAD" "$REVIEW_BRANCH"
+}
+
 REVIEW_SCOPE_ARG_COUNT=$((REVIEW_BASE_SEEN + REVIEW_HEAD_SEEN + REVIEW_BRANCH_SEEN))
 validate_common_args
 gc_have_jq
@@ -1238,14 +1264,16 @@ init)
 	elif [[ "$REVIEW_SCOPE_ARG_COUNT" -ne 0 ]]; then
 		validate_review_scope_cli
 	fi
-	if [[ -e "$LEDGER_PATH" && "$FORCE" -eq 0 ]]; then
-		echo "convergence-ledger: ledger already exists at $LEDGER_PATH; pass --force to discard it" >&2
-		exit 6
-	fi
-	# Guards first, then clear, then write: a refused init deletes nothing.
 	assert_fresh_ledger_path "$LEDGER_PATH"
-	clear_stale_run_dir "$LEDGER_PATH"
-	write_fresh_ledger "$LEDGER_PATH" "$TARGET" "$CAP" "$K" "$REVIEW_BASE" "$REVIEW_HEAD" "$REVIEW_BRANCH"
+	init_parent="$(dirname "$LEDGER_PATH")"
+	mkdir -p -- "$init_parent"
+	# A caller in .gauntlet can name the same ledger with no directory prefix.
+	if [[ "$LEDGER_PATH" == *.[jJ][sS][oO][nN] && "$init_parent" -ef "$init_parent/../.gauntlet" ]] &&
+		init_parent_may_be_in_checkout "$init_parent"; then
+		gauntlet_with_stop_lock "$LEDGER_PATH" convergence-ledger init_ledger
+	else
+		init_ledger
+	fi
 	;;
 bind-review-scope)
 	if [[ -z "$TARGET" || "$FORCE" -eq 1 || "$ROUND_ARG_SEEN" -eq 1 ]]; then

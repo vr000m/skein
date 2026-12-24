@@ -841,6 +841,16 @@ assert_eq "$rd_init_outside_rc" "0" "--init --force retains its existing success
 assert_eq "$(cat "$RD_INIT_VICTIM/.gauntlet/ledger-init-attack/round-1/precious.txt")" "precious" "--init cleanup preserves outside-checkout round content"
 assert_eq "$(cat "$RD_INIT_VICTIM/.gauntlet/ledger-init-attack.report.html")" "report" "--init cleanup preserves outside-checkout report"
 
+rd_codex_external_ledger="$RD_INIT_VICTIM/.gauntlet/ledger-codex.json"
+printf '%s\n' '{"target":"before","loop_counter":1,"rounds":[{}]}' >"$rd_codex_external_ledger"
+rd_codex_rc=0
+(cd "$RD_INIT_VICTIM/.gauntlet" && "$CODEX_LEDGER_SCRIPT" --init --force --ledger ./ledger-codex.json --target fresh) >"$TMP_SINK" 2>&1 || rd_codex_rc=$?
+if [[ "$rd_codex_rc" == 0 ]] && jq -e '.target == "fresh" and .loop_counter == 0 and .rounds == []' "$rd_codex_external_ledger" >/dev/null; then
+	pass "Codex --init --force replaces an existing ledger from an external .gauntlet directory"
+else
+	fail "Codex --init --force did not replace the external ledger (exit $rd_codex_rc): $(cat "$TMP_SINK")"
+fi
+
 for bad in "--force" "--count 1" "--structural 0" "--local 0" "--pass-type full" "--quarantine 0"; do
 	set +e
 	# shellcheck disable=SC2086  # intentional word-split of the flag/value pair

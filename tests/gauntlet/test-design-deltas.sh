@@ -305,7 +305,8 @@ run_writer_id() {
 
 run_writer_sidecar_only() {
 	local writer="$1" repo="$2" run_id="$3"
-	"$writer" --repo-root "$repo" --sidecar-only --deltas "$repo/deltas.json" --run-id "$run_id" --target-key ledger-codex-widget
+	"$writer" --repo-root "$repo" --sidecar-only "seam-tripwire escalation is sidecar-only" \
+		--deltas "$repo/deltas.json" --run-id "$run_id" --target-key ledger-codex-widget
 }
 
 hash_file() {
@@ -1949,7 +1950,8 @@ run_sidecar_git_error_probe() {
 				real="$(command -v "$tool" || true)"
 				[[ -n "$real" ]] && ln -s "$real" "$path_dir/$tool"
 			done
-			out="$(PATH="$path_dir" /bin/bash "$writer" --repo-root "$repo" --sidecar-only --deltas "$repo/deltas.json" \
+			out="$(PATH="$path_dir" /bin/bash "$writer" --repo-root "$repo" \
+				--sidecar-only "seam-tripwire escalation is sidecar-only" --deltas "$repo/deltas.json" \
 				--run-id error --target-key ledger-codex-widget 2>"$repo/error.err")"
 			;;
 		esac
@@ -2454,7 +2456,7 @@ run_mutation_checks() {
 	mutation_expect_failure result-envelope run_result_shape_probe "$shape_mutant"
 
 	sidecar_only_mutant="$mutant_dir/sidecar-only-writer.sh"
-	sed 's/SIDECAR_ONLY=1/SIDECAR_ONLY=0/' "$WRITER" >"$sidecar_only_mutant"
+	sed 's/sidecar_reason="$1"/sidecar_reason=""/' "$WRITER" >"$sidecar_only_mutant"
 	chmod +x "$sidecar_only_mutant"
 	mutation_expect_failure sidecar-only run_sidecar_only_matrix_probe "$sidecar_only_mutant"
 

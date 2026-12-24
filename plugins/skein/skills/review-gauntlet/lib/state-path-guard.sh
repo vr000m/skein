@@ -29,6 +29,7 @@
 #     composed once. Exit 0 writable,
 #     1 symlink refusal, 2 wrong type, 3 tracked, 4 indeterminate.
 #   gauntlet_clean_git <git args...>
+#   gauntlet_clean_git_environment <command> [args...]
 #     Run Git with the environment allowlist below plus author and committer identity.
 #   gauntlet_clean_command <command> [args...]
 #     Inherit only PATH, HOME, XDG_CONFIG_HOME and TMPDIR.
@@ -36,6 +37,8 @@
 #     Print the physical root of the current Git checkout.
 #   gauntlet_checkout_ledger_path <ledger>
 #     Guard an existing ledger in that checkout and print its canonical path.
+#   gauntlet_with_stop_lock <ledger> <label> <command> [args...]
+#     Serialize stop mutations and ledger initialization.
 #   gauntlet_guarded_atomic_write <target> <temp> <label> <replace|once> <payload>
 #     Atomically publish the payload via a guarded, exclusively created temp.
 #   gauntlet_guarded_atomic_generate <target> <temp> <label> <replace|once> <producer> [args...]
@@ -385,6 +388,10 @@ gauntlet_clean_git() {
 	local git_bin
 	git_bin="$(command -v git || true)"
 	[[ -n "$git_bin" && -x "$git_bin" ]] || return 2
+	gauntlet_clean_git_environment "$git_bin" "$@"
+}
+
+gauntlet_clean_git_environment() {
 	gauntlet_clean_command \
 		${GIT_AUTHOR_NAME+"GIT_AUTHOR_NAME=$GIT_AUTHOR_NAME"} \
 		${GIT_AUTHOR_EMAIL+"GIT_AUTHOR_EMAIL=$GIT_AUTHOR_EMAIL"} \
@@ -392,7 +399,10 @@ gauntlet_clean_git() {
 		${GIT_COMMITTER_NAME+"GIT_COMMITTER_NAME=$GIT_COMMITTER_NAME"} \
 		${GIT_COMMITTER_EMAIL+"GIT_COMMITTER_EMAIL=$GIT_COMMITTER_EMAIL"} \
 		${GIT_COMMITTER_DATE+"GIT_COMMITTER_DATE=$GIT_COMMITTER_DATE"} \
-		"$git_bin" "$@"
+		${SSH_AUTH_SOCK+"SSH_AUTH_SOCK=$SSH_AUTH_SOCK"} \
+		${GNUPGHOME+"GNUPGHOME=$GNUPGHOME"} \
+		${GPG_TTY+"GPG_TTY=$GPG_TTY"} \
+		"$@"
 }
 
 gauntlet_clean_command() {
@@ -545,6 +555,23 @@ gauntlet_state_path_writable() {
 	*) return 4 ;;
 	esac
 }
+
+gauntlet_with_stop_lock() (
+	# Init clears the run directory while holding this sibling lock.
+	# Bash 3.2 unwinds function locals before the EXIT trap on an explicit exit.
+	gauntlet_stop_lock="${1%.[jJ][sS][oO][nN]}.root-cause-stop.lock"
+	gauntlet_state_path_writable "$gauntlet_stop_lock" "$2" directory || {
+		printf '%s: unsafe lock path %s\n' "$2" "$gauntlet_stop_lock" >&2
+		exit 1
+	}
+	(umask 077 && mkdir -- "$gauntlet_stop_lock") || {
+		printf '%s: cannot acquire %s\n' "$2" "$gauntlet_stop_lock" >&2
+		exit 1
+	}
+	trap 'rmdir -- "$gauntlet_stop_lock"' EXIT
+	shift 2
+	"$@"
+)
 
 gauntlet_guarded_atomic_write() {
 	[[ "$#" -eq 5 ]] || return 1

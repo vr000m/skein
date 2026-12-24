@@ -2,17 +2,16 @@
 # Persist the root causes of a round's verified substantive claims.
 #
 # Usage:
-#   write-root-causes.sh --run-dir <dir> --round <N> [--manifest <auto-fix-manifest.json>] [--verified-claims]
+#   write-root-causes.sh --run-dir <dir> --round <N> [--manifest <auto-fix-manifest.json>]
 #
-# Reads fixer-report.json, claimed-keys.txt and quarantine.jsonl from
+# Reads claimed-findings.jsonl, claimed-keys.txt and quarantine.jsonl from
 # <dir>/round-<N>/, open-guardrail8.jsonl from <dir>, and the applier manifest
 # when named, joined to <dir>/round-<N>/annotated-envelope.json to key the
 # applier's findings (an absent envelope means it owns none). Writes <dir>/round-<N>/root-causes.jsonl once: an existing file
-# is refused. A row needs a fixer-report `claimed` entry whose finding key is
+# is refused. A row needs a verified claim whose finding key is
 # in claimed-keys.txt, in neither quarantine.jsonl nor open-guardrail8.jsonl,
 # not applied by the applier, and with a well-formed `root_cause`.
-# With --verified-claims, read the conductor's claimed-findings.jsonl instead
-# of the raw fixer report, so claims sharing a key cannot substitute for one another.
+# Several claims may share a finding key and have different root causes.
 #
 # Stdout: the count of claims that meet every condition but the last.
 # Exit 0 on success, 1 on state/I/O errors, 2 on invalid arguments.
@@ -28,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/gauntlet-common.sh"
 
 usage() {
-	echo "usage: write-root-causes.sh --run-dir <dir> --round <N> [--manifest <path>] [--verified-claims]" >&2
+	echo "usage: write-root-causes.sh --run-dir <dir> --round <N> [--manifest <path>]" >&2
 }
 
 fail() {
@@ -39,17 +38,11 @@ fail() {
 run_dir=""
 round=""
 manifest=""
-verified_claims=false
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 	usage
 	exit 0
 fi
 while (($# > 0)); do
-	if [[ "$1" == --verified-claims ]]; then
-		verified_claims=true
-		shift
-		continue
-	fi
 	if [[ $# -lt 2 || -z "$2" ]]; then
 		usage
 		exit 2
@@ -113,43 +106,37 @@ if [[ -n "$manifest" ]]; then
 	fi
 fi
 
-claims=""
-report="$round_dir/fixer-report.json"
-if [[ "$verified_claims" == true ]]; then
-	report="$round_dir/claimed-findings.jsonl"
-	input_present "$report" || fail "file not found: $report"
-	claims="$(jq -cs 'if all(.[]; type == "object") then .[] else error("invalid claim") end' "$report")" ||
-		fail "invalid verified claims at $report"
-elif input_present "$report" && [[ -s "$report" ]]; then
-	claims="$(jq -cs '
-		if length == 1 and (.[0] | type == "object") and (.[0].claimed // [] | type == "array")
-		then .[0].claimed // [] | .[]
-		else error("invalid fixer report") end
-	' "$report")" || fail "invalid fixer report at $report"
-fi
+report="$round_dir/claimed-findings.jsonl"
+input_present "$report" || fail "file not found: $report"
+claims="$(jq -rRs '
+  split("\n")[] | select(test("^[ \t\r]*$") | not) | fromjson
+  | if type == "object" then @json else error("invalid claim") end
+' "$report")" || fail "invalid verified claims at $report"
 
 rows=""
-claim_keys=$'\n'
-reported=$'\n'
+unreported=0
 while IFS= read -r claim; do
 	[[ -n "$claim" ]] || continue
 	key="$(printf '%s\n' "$claim" | "$FINDING_KEY" -)" || fail "cannot key a claim in $report"
 	[[ -n "$key" ]] || continue
 	grep -Fxq -- "$key" "$claimed_file" || continue
 	! grep -Fxq -- "$key" <<<"$excluded" || continue
-	[[ "$claim_keys" == *$'\n'"$key"$'\n'* ]] || claim_keys+="$key"$'\n'
-	[[ "$reported" != *$'\n'"$key"$'\n'* ]] || continue
-
 	# root-cause-key.sh judges label and mechanism; text never reaches it.
 	cause="$(jq -c '.root_cause
 		| select(type == "object" and (.text | type == "string" and (explode | any(. == 0) | not)))' \
 		<<<"$claim")" || fail "cannot read a claim in $report"
-	[[ -n "$cause" ]] || continue
+	if [[ -z "$cause" ]]; then
+		unreported=$((unreported + 1))
+		continue
+	fi
 	key_rc=0
 	cause_key="$(printf '%s\n' "$cause" | "$ROOT_CAUSE_KEY")" || key_rc=$?
 	case "$key_rc" in
 	0) ;;
-	1) continue ;;
+	1)
+		unreported=$((unreported + 1))
+		continue
+		;;
 	*) fail "cannot derive a root_cause_key" ;;
 	esac
 	row="$(jq -c --arg finding_key "$key" --arg root_cause_key "$cause_key" --argjson round "$round" '{
@@ -158,14 +145,7 @@ while IFS= read -r claim; do
 		round: $round
 	}' <<<"$claim")" || fail "cannot build a row"
 	rows+="$row"$'\n'
-	reported+="$key"$'\n'
 done <<<"$claims"
-
-unreported=0
-while IFS= read -r key; do
-	[[ -n "$key" && "$reported" != *$'\n'"$key"$'\n'* ]] || continue
-	unreported=$((unreported + 1))
-done <<<"$claim_keys"
 
 gauntlet_guarded_atomic_write "$target" "$tmp" write-root-causes once "$rows" ||
 	fail "cannot create $target"

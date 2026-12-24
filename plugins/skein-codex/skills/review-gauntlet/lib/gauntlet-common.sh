@@ -154,7 +154,7 @@ gc_ledger_path() {
 		return 2
 	fi
 	if ! repo_root="$(
-		# shellcheck source=plugins/skein-codex/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
+		# shellcheck source=plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
 		. "$GC_LIB_DIR/state-path-guard.sh" && gauntlet_checkout_root
 	)" 2>/dev/null; then
 		echo "gauntlet: gc_ledger_path must run inside a git worktree" >&2
