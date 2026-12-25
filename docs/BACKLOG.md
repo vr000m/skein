@@ -62,3 +62,8 @@ Deferred from review-gauntlet round 3 (grilled decisions D5 and D6, plus two qua
 - **Resume routing as a script mode** — after a stop, the SKILL.md resume table (seven rows) re-derives checks `root-cause-stop.sh` already makes. Add a `--resume-action` mode that prints the next step from the stop record, in both mirrors, and reduce the prose to calling it.
 - **`gh pr view` repository selection** — scope resolution and the design-delta sink call `gh pr view` with ambient repository selection, so `GH_REPO` can name another repository. Environment variables are trusted input; passing `--repo` derived from the bound checkout's remote would close it.
 - **Legacy `triage-report.json` fallback** — the sink still reads a round's single `triage-report.json` when exactly one stop qualifies, though no release wrote that name. Kept per grilled decision D2; drop it once no ledger written before per-stop reports remains.
+
+Deferred from review-gauntlet round 5 (grilled decision D11):
+
+- **Split `state-path-guard.sh`** — the containment-policy module now also holds the clean-Git helpers, the checkout-root lookup, the shared state lock and two atomic-write helpers. Move those into a separate byte-mirrored lib file so the module returns to path policy.
+- **`write-root-causes.sh` takes `--run-dir`** — its readers (`root-cause-stop.sh`, `findings-ledger.sh`) take `--ledger` and derive the run directory themselves; switch the writer to `--ledger` so both sides share one derivation.
