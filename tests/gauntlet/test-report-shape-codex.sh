@@ -179,7 +179,7 @@ has "$GAUNTLET" 'gauntlet_state_path_writable "<path>" round-oids' 'oids.json an
 has "$GAUNTLET" 'gauntlet_state_path_writable "$gate_out_dir/fixer-report.json" fixer-report' 'fixer-report.json passes the one safe-to-write predicate'
 has "$GAUNTLET" 'gauntlet_state_path_writable "$key_out" round-keys' 'the key files pass the one safe-to-write predicate'
 has "$GAUNTLET" 'Use `end_oid: null` if the source tree is dirty' 'a dirty tree or uncommitted claim records a null end_oid'
-has "$GAUNTLET" '`quarantined` arrays' 'the fixer report merges a quarantined list'
+has "$GAUNTLET" 'concatenates the `claimed`, `quarantined` and `design_deltas` arrays in dispatch order' 'the fixer report merges a quarantined list'
 has "$GAUNTLET" '$gate_out_dir/quarantine.jsonl' 'quarantine.jsonl is written from the fixer quarantined list'
 has "$GAUNTLET" 'quarantine.tmp.tool-out.json' 'quarantine.jsonl is written through a same-directory temp'
 has "$GAUNTLET" '$gate_out_dir/present-findings.jsonl' 'present-findings.jsonl is persisted where present-keys.txt is built'

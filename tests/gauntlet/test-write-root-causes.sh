@@ -165,6 +165,76 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 	assert_eq "$(cat "$ROUND/root-causes.jsonl")" "$before" "$m: the refused write leaves the file unchanged"
 done
 
+probe_claim_site() (
+	local writer="$1" cell="$2" count applied fixed second
+	new_run
+	applied="$(claim src/shared.sh 3 collision "$(cause ordering "applier cause")")"
+	fixed="$(claim src/shared.sh 3 collision "$good")"
+	case "$cell" in
+	other-line) fixed="$(jq -c '.line = 8' <<<"$fixed")" ;;
+	same-line) ;;
+	identical) applied="$fixed" ;;
+	esac
+	second="$(claim src/shared.sh 3 collision "$(cause contract-mismatch "independent cause")")"
+	[[ "$(fkey "$applied")" == "$(fkey "$fixed")" && "$(fkey "$applied")" == "$(fkey "$second")" ]] || return 1
+	report "$applied" "$fixed" "$second"
+	claimed "$applied" "$fixed" "$second"
+	envelope "$applied"
+	printf '%s\n' '[{"file":"src/shared.sh","line":3,"status":"applied"}]' >"$RUN/manifest.json"
+	count="$(SKILL_DIR="$CODEX_DIR" CLAUDE_PLUGIN_ROOT="${CLAUDE_DIR%/skills/review-gauntlet}" \
+		"$writer" --run-dir "$RUN" --round 1 --manifest "$RUN/manifest.json")" || return 1
+	[[ "$count" == 0 ]] &&
+		jq -es 'map(.mechanism) == ["round input validation", "independent cause"]' "$ROUND/root-causes.jsonl" >/dev/null
+)
+claim_mutant="$WORK/claim-mutant"
+mkdir "$claim_mutant"
+ln -s "$CODEX_DIR/lib/gauntlet-common.sh" "$CODEX_DIR/lib/state-path-guard.sh" "$claim_mutant/"
+for cell in other-line same-line identical; do
+	case "$cell" in
+	other-line) projection='[.file, .category, .summary]' ;;
+	same-line) projection='[.file, .line, .category, .summary]' ;;
+	identical) projection='.' ;;
+	esac
+	sed 's@index([$]owned) as [$]i | if [$]i == null then . else del(\.\[[$]i\]) end@map(select(('"$projection"') != ($owned | '"$projection"')))@' \
+		"$CODEX_DIR/lib/write-root-causes.sh" >"$claim_mutant/write-root-causes.sh"
+	chmod +x "$claim_mutant/write-root-causes.sh"
+	if probe_claim_site "$CODEX_DIR/lib/write-root-causes.sh" "$cell"; then
+		pass "Codex keeps both fixer claims sharing an applier key: $cell"
+	else
+		fail "Codex loses fixer claims sharing an applier key: $cell"
+	fi
+	if cmp -s "$CODEX_DIR/lib/write-root-causes.sh" "$claim_mutant/write-root-causes.sh" ||
+		probe_claim_site "$claim_mutant/write-root-causes.sh" "$cell"; then
+		fail "Codex applier subtraction mutation survived: $cell"
+	else
+		pass "Codex catches applier subtraction by shared identity: $cell"
+	fi
+done
+claude_claim_mutant="$WORK/claude-claim-mutant"
+mkdir "$claude_claim_mutant"
+ln -s "$CLAUDE_DIR/lib/gauntlet-common.sh" "$CLAUDE_DIR/lib/state-path-guard.sh" "$claude_claim_mutant/"
+for cell in other-line same-line identical; do
+	case "$cell" in
+	other-line) projection='[.file, .category, .summary]' ;;
+	same-line) projection='[.file, .line, .category, .summary]' ;;
+	identical) projection='.' ;;
+	esac
+	sed 's@index([$]owned) as [$]i | if [$]i == null then . else del(\.\[[$]i\]) end@map(select(('"$projection"') != ($owned | '"$projection"')))@' \
+		"$CLAUDE_DIR/lib/write-root-causes.sh" >"$claude_claim_mutant/write-root-causes.sh"
+	chmod +x "$claude_claim_mutant/write-root-causes.sh"
+	if probe_claim_site "$CLAUDE_DIR/lib/write-root-causes.sh" "$cell"; then
+		pass "Claude keeps both fixer claims sharing an applier key: $cell"
+	else
+		fail "Claude loses fixer claims sharing an applier key: $cell"
+	fi
+	if cmp -s "$CLAUDE_DIR/lib/write-root-causes.sh" "$claude_claim_mutant/write-root-causes.sh" ||
+		probe_claim_site "$claude_claim_mutant/write-root-causes.sh" "$cell"; then
+		fail "Claude applier subtraction mutation survived: $cell"
+	else
+		pass "Claude catches applier subtraction by shared identity: $cell"
+	fi
+done
+
 use_mirror "$CLAUDE_DIR"
 
 # --- malformed forms ------------------------------------------------------------

@@ -179,10 +179,36 @@ record_pending_rounds() {
 	ok --record --head-oid "$(head_oid)"
 }
 
+approve_triage_paths() {
+	local index="$RUN/approval-index"
+	GIT_INDEX_FILE="$index" git -C "$REPO" read-tree HEAD
+	GIT_INDEX_FILE="$index" git -C "$REPO" --literal-pathspecs add \
+		--pathspec-from-file="$RUN/verified-paths" --pathspec-file-nul
+	expected_tree="$(GIT_INDEX_FILE="$index" git -C "$REPO" write-tree)"
+	rm -f -- "$index"
+}
+
+invoke_commit_triage() {
+	run_stop "$1" --commit-triage --paths-file "$RUN/verified-paths" --expected-tree "$expected_tree" <"$RUN/message"
+}
+
+prepare_verified_fix() {
+	printf '%s\0' tracked.txt >"$RUN/verified-paths"
+	printf 'triage fix\n' >"$RUN/message"
+	printf 'fix\n' >>"$REPO/tracked.txt"
+	approve_triage_paths
+}
+
+refuse_fixer_close() {
+	local label="$1"
+	refused "$label" --commit-triage --paths-file "$RUN/verified-paths" --expected-tree "$expected_tree" <"$RUN/message"
+}
+
 triage_commit() {
 	ok --begin-triage --start-oid "$(head_oid)"
-	commit_file tracked.txt fix
-	ok --mark-triaged --commit "$(head_oid)" --path fixer
+	prepare_verified_fix
+	invoke_commit_triage "$STOP"
+	[[ "$RC" -eq 0 ]] || fail "$m: expected fixer close (rc=$RC err=$ERR)"
 }
 
 for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
@@ -263,7 +289,9 @@ for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
 	refused "--record on an open pending_triage stop" --record --head-oid "$(head_oid)"
 	refused "--reopen on pending_triage" --reopen
 	refused "--resolve on pending_triage" --resolve --as waived
-	refused "--mark-triaged --path fixer before --begin-triage" --mark-triaged --commit "$(head_oid)" --path fixer
+	prepare_verified_fix
+	refuse_fixer_close "--commit-triage before --begin-triage"
+	git -C "$REPO" cat-file blob HEAD:tracked.txt >"$REPO/tracked.txt"
 
 	ok --begin-triage --start-oid "$(head_oid)"
 	assert_eq "$(field status):$(field triage_start_oid)" "pending_triage:$(head_oid)" "$m: --begin-triage records triage_start_oid"
@@ -278,7 +306,9 @@ for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
 	refused "--record on an escalated stop" --record --head-oid "$(head_oid)"
 	refused "--begin-triage on escalated" --begin-triage --start-oid "$(head_oid)"
 	refused "--escalate on escalated" --escalate --reason needs_input
-	refused "--mark-triaged --path fixer on escalated" --mark-triaged --commit "$(head_oid)" --path fixer
+	prepare_verified_fix
+	refuse_fixer_close "--commit-triage on escalated"
+	git -C "$REPO" cat-file blob HEAD:tracked.txt >"$REPO/tracked.txt"
 	refused "--mark-triaged --path redesign on escalated" --mark-triaged --commit "$(head_oid)" --path redesign
 	before="$(stop_hash)"
 	run --resolve --as triaged
@@ -314,11 +344,12 @@ for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
 			pending
 			triage_commit
 			assert_eq "$(field status):$(field triage_path):$(field triage_commit):$(field triage_round)" \
-				"triaged:fixer:$(head_oid):2" "$m: --mark-triaged records path, commit and triage_round"
+				"triaged:fixer:$(head_oid):2" "$m: --commit-triage records path, commit and triage_round"
 		fi
 		refused "--begin-triage on $closed" --begin-triage --start-oid "$(head_oid)"
 		refused "--escalate on $closed" --escalate --reason needs_input
-		refused "--mark-triaged on $closed" --mark-triaged --commit "$(head_oid)" --path fixer
+		prepare_verified_fix
+		refuse_fixer_close "--commit-triage on $closed"
 		refused "--reopen on $closed" --reopen
 		refused "--resolve on $closed" --resolve --as waived
 		refused "--record of a retired key with no recurrence" --record --head-oid "$(head_oid)"
@@ -329,7 +360,8 @@ for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
 	add_round "$(row "$K1")"
 	refused "--begin-triage with no stop" --begin-triage --start-oid "$(head_oid)"
 	refused "--escalate with no stop" --escalate --reason needs_input
-	refused "--mark-triaged with no stop" --mark-triaged --commit "$(head_oid)" --path fixer
+	prepare_verified_fix
+	refuse_fixer_close "--commit-triage with no stop"
 	refused "--reopen with no stop" --reopen
 	refused "--resolve with no stop" --resolve --as waived
 
@@ -380,16 +412,6 @@ for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
 	refused "--begin-triage with no oids.json" --begin-triage --start-oid "$(head_oid)"
 
 	# --- --mark-triaged commit checks -----------------------------------------
-	pending
-	parent="$(git -C "$REPO" rev-parse HEAD~1)"
-	ok --begin-triage --start-oid "$(head_oid)"
-	start="$(head_oid)"
-	orphan="$(git -C "$REPO" commit-tree -m orphan "$(git -C "$REPO" rev-parse 'HEAD^{tree}')")"
-	refused "fixer commit that is not an object" --mark-triaged --commit "$NO_OID" --path fixer
-	refused "fixer commit that is a tree" --mark-triaged --commit "$(git -C "$REPO" rev-parse 'HEAD^{tree}')" --path fixer
-	refused "fixer commit equal to triage_start_oid" --mark-triaged --commit "$start" --path fixer
-	refused "fixer commit older than triage_start_oid" --mark-triaged --commit "$parent" --path fixer
-	refused "fixer commit unrelated to triage_start_oid" --mark-triaged --commit "$orphan" --path fixer
 
 	pending
 	end="$(head_oid)"
@@ -824,8 +846,8 @@ PLAN
 		mark-fixer)
 			ok --record --head-oid "$(head_oid)"
 			ok --begin-triage --start-oid "$(head_oid)"
-			commit_file tracked.txt fix
-			args=(--mark-triaged --commit "$(head_oid)" --path fixer)
+			prepare_verified_fix
+			args=(--commit-triage --paths-file "$RUN/verified-paths" --expected-tree "$expected_tree")
 			;;
 		reopen | resolve)
 			ok --record --head-oid "$(head_oid)"
@@ -834,10 +856,10 @@ PLAN
 			;;
 		esac
 		printf 'left by a killed writer\n' >"$RUN/.root-cause-stop.tmp"
-		refused "$cell with an occupied .root-cause-stop.tmp" "${args[@]}"
+		refused "$cell with an occupied .root-cause-stop.tmp" "${args[@]}" <<<"triage fix"
 		assert_eq "$(cat "$RUN/.root-cause-stop.tmp")" "left by a killed writer" "$m: $cell leaves the occupied temp alone"
 		rm -- "$RUN/.root-cause-stop.tmp"
-		ok "${args[@]}"
+		ok "${args[@]}" <<<"triage fix"
 		assert_eq "$RC:$([[ -e "$RUN/.root-cause-stop.tmp" ]] && echo left)" "0:" "$m: $cell succeeds once the exact temp is removed"
 	done
 
@@ -892,46 +914,6 @@ PLAN
 		done
 	done
 
-	# --- --mark-triaged lands only a commit reachable from HEAD, on both paths --
-	for path in fixer redesign; do
-		for cell in landed start side missing; do
-			pending
-			round_start="$(git -C "$REPO" rev-parse HEAD~1)"
-			if [[ "$path" == fixer ]]; then
-				ok --begin-triage --start-oid "$(head_oid)"
-				start="$(head_oid)"
-				case "$cell" in
-				landed)
-					commit_file tracked.txt fix
-					commit="$(head_oid)"
-					;;
-				start) commit="$start" ;;
-				side) commit="$(git -C "$REPO" commit-tree -p "$start" -m side "$(git -C "$REPO" rev-parse 'HEAD^{tree}')")" ;;
-				missing) commit="$NO_OID" ;;
-				esac
-			else
-				case "$cell" in
-				landed) commit="$(head_oid)" ;;
-				start)
-					commit="$round_start"
-					oids 2 "$round_start" "$round_start"
-					;;
-				side)
-					commit="$(git -C "$REPO" commit-tree -p "$round_start" -m side "$(git -C "$REPO" rev-parse 'HEAD^{tree}')")"
-					oids 2 "$round_start" "$commit"
-					;;
-				missing) commit="$NO_OID" ;;
-				esac
-			fi
-			if [[ "$cell" == landed ]]; then
-				ok --mark-triaged --commit "$commit" --path "$path"
-				assert_eq "$(field status):$(field triage_commit)" "triaged:$commit" "$m: reachability: --path $path lands a commit on HEAD"
-			else
-				refused "reachability: --path $path with a $cell commit" --mark-triaged --commit "$commit" --path "$path"
-			fi
-		done
-	done
-
 	# --- stop_branch binds every stop-answer mutator to the recorded branch ----
 	new_run
 	add_round "$(row "$K1")"
@@ -950,7 +932,7 @@ PLAN
 			write-triage-report) ok --begin-triage --start-oid "$(head_oid)" ;;
 			mark-fixer)
 				ok --begin-triage --start-oid "$(head_oid)"
-				commit_file tracked.txt fix
+				prepare_verified_fix
 				;;
 			esac
 			case "$cell" in
@@ -970,7 +952,7 @@ PLAN
 			reopen) run --reopen ;;
 			resolve) run --resolve --as waived ;;
 			write-triage-report) write_report "$payload" ;;
-			mark-fixer) run --mark-triaged --commit "$(head_oid)" --path fixer ;;
+			mark-fixer) invoke_commit_triage "$STOP" ;;
 			mark-redesign) run --mark-triaged --commit "$(head_oid)" --path redesign ;;
 			esac
 			case "$cell" in
@@ -1003,18 +985,23 @@ PLAN
 					ok --escalate --reason needs_input
 					ok --reopen
 				fi
-				commit="$end"
 				if [[ "$begun" == yes ]]; then
 					ok --begin-triage --start-oid "$(head_oid)"
-					commit_file tracked.txt fix
-					[[ "$path" == redesign ]] || commit="$(head_oid)"
 				fi
-				label="$origin stop, begun=$begun, --path $path"
-				if [[ "$begun:$path" == yes:fixer || "$origin:$begun:$path" == automatic:no:redesign ]]; then
-					ok --mark-triaged --commit "$commit" --path "$path"
-					assert_eq "$RC:$(field status):$(field triage_path)" "0:triaged:$path" "$m: closes: $label"
+				label="$origin stop, begun=$begun, path $path"
+				if [[ "$path" == fixer ]]; then
+					prepare_verified_fix
+					if [[ "$begun" == yes ]]; then
+						invoke_commit_triage "$STOP"
+						assert_eq "$RC:$(field status):$(field triage_path)" "0:triaged:fixer" "$m: closes: $label"
+					else
+						refuse_fixer_close "$label"
+					fi
+				elif [[ "$origin:$begun" == automatic:no ]]; then
+					ok --mark-triaged --commit "$end" --path redesign
+					assert_eq "$RC:$(field status):$(field triage_path)" "0:triaged:redesign" "$m: closes: $label"
 				else
-					refused "$label" --mark-triaged --commit "$commit" --path "$path"
+					refused "$label" --mark-triaged --commit "$end" --path redesign
 				fi
 			done
 		done
@@ -1139,34 +1126,23 @@ m=skein-codex
 
 prepare_triage_commit() {
 	new_run ledger-triage
-	if [[ "${1:-}" == deleted-dir ]]; then
+	case "${1:-}" in
+	deleted-dir)
 		mkdir "$REPO/deleted"
 		commit_file deleted/one
 		commit_file deleted/two
-	fi
+		;;
+	file-to-directory) commit_file item ;;
+	unlisted-tracked | assume-unchanged | skip-worktree | utf8-index) commit_file other.txt ;;
+	tracked-runtime) commit_file .gauntlet/tracked-runtime ;;
+	esac
 	record_pending_rounds
 	ok --begin-triage --start-oid "$(head_oid)"
-	printf '%s\0' tracked.txt >"$RUN/verified-paths"
-	printf 'triage fix\n' >"$RUN/message"
-	printf 'fix\n' >>"$REPO/tracked.txt"
-	approve_triage_paths
-}
-
-approve_triage_paths() {
-	local index="$RUN/approval-index"
-	GIT_INDEX_FILE="$index" git -C "$REPO" read-tree HEAD
-	GIT_INDEX_FILE="$index" git -C "$REPO" --literal-pathspecs add \
-		--pathspec-from-file="$RUN/verified-paths" --pathspec-file-nul
-	expected_tree="$(GIT_INDEX_FILE="$index" git -C "$REPO" write-tree)"
-	rm -f -- "$index"
-}
-
-invoke_commit_triage() {
-	run_stop "$1" --commit-triage --paths-file "$RUN/verified-paths" --expected-tree "$expected_tree" <"$RUN/message"
+	prepare_verified_fix
 }
 
 probe_commit_triage() (
-	local cell="$1" script="$2" head_before stop_before current second_parent
+	local cell="$1" script="$2" head_before stop_before current second_parent epoch_inode
 	local -a test_shell=(bash)
 	[[ ! -x /bin/bash ]] || test_shell=(/bin/bash)
 	prepare_triage_commit "$cell"
@@ -1181,9 +1157,10 @@ probe_commit_triage() (
 			git -C "$REPO" cat-file commit HEAD | sed '1,/^$/d' | cmp -s - "$RUN/message"
 		;;
 	path)
-		printf 'literal\n' >"$REPO/:(glob)*"
+		git cat-file blob HEAD:tracked.txt >tracked.txt
+		printf 'literal\n' >"$REPO/:(top)literal"
 		printf 'newline\n' >"$REPO/"$'second\n entry'
-		printf '%s\0' ':(glob)*' $'second\n entry' >"$RUN/verified-paths"
+		printf '%s\0' ':(top)literal' $'second\n entry' >"$RUN/verified-paths"
 		approve_triage_paths
 		invoke_commit_triage "$script"
 		[[ "$RC" == 0 && "$(git -C "$REPO" rev-parse 'HEAD^{tree}')" == "$expected_tree" ]]
@@ -1198,7 +1175,7 @@ HOOK
 		invoke_commit_triage "$script"
 		current="$(head_oid)"
 		[[ "$RC" == 4 && "$current" != "$head_before" && "$ERR" == *"$current"* &&
-			"$(stop_hash)" == "$stop_before" && ! -e "$RUN/seam-tripwire.json" ]]
+			"$(field status):$(field triage_commit_intent.tree)" == "pending_triage:$expected_tree" && ! -e "$RUN/seam-tripwire.json" ]]
 		;;
 	evidence)
 		cat >"$REPO/.git/hooks/pre-commit" <<'HOOK'
@@ -1213,7 +1190,7 @@ HOOK
 			"$ERR" == *"expected tree: $expected_tree"* &&
 			"$ERR" == *"actual tree: $(git rev-parse 'HEAD^{tree}')"* &&
 			"$ERR" == *"expected parent: $head_before"* && "$ERR" == *"actual parents: $head_before"* &&
-			"$(stop_hash)" == "$stop_before" ]]
+			"$(field status):$(field triage_commit_intent.tree)" == "pending_triage:$expected_tree" ]]
 		;;
 	extra-parent)
 		second_parent="$(git commit-tree 'HEAD^{tree}' -p HEAD^ -m side)" || return 1
@@ -1221,18 +1198,111 @@ HOOK
 		printf 'no-ff' >"$REPO/.git/MERGE_MODE"
 		invoke_commit_triage "$script"
 		[[ "$RC" == 4 && "$ERR" == *"actual parents: $head_before $second_parent"* &&
-			"$(git rev-parse 'HEAD^{tree}')" == "$expected_tree" && "$(stop_hash)" == "$stop_before" ]]
+			"$(git rev-parse 'HEAD^{tree}')" == "$expected_tree" && "$(field status)" == pending_triage ]]
 		;;
 	commit-failure)
-		printf '#!/bin/sh\nexit 1\n' >"$REPO/.git/hooks/pre-commit"
+		cat >"$REPO/.git/hooks/pre-commit" <<'HOOK'
+#!/bin/sh
+printf 'staged only\n' >other
+git add -- other
+printf 'working copy\n' >other
+exit 1
+HOOK
 		chmod +x "$REPO/.git/hooks/pre-commit"
 		invoke_commit_triage "$script"
-		[[ "$RC" == 1 && "$ERR" == *"Restored the index to $head_before"* &&
-			"$(head_oid)" == "$head_before" && "$(stop_hash)" == "$stop_before" ]] &&
-			git diff --cached --quiet && [[ "$(tail -1 tracked.txt)" == fix ]] &&
-			rm -- "$REPO/.git/hooks/pre-commit" || return 1
+		[[ "$RC" == 1 && "$ERR" == *"HEAD: $head_before"* &&
+			"$(head_oid)" == "$head_before" && "$(field status):$(field triage_commit_intent.tree)" == "pending_triage:$expected_tree" &&
+			"$(git cat-file blob :other)" == 'staged only' && "$(cat other)" == 'working copy' &&
+			"$(git write-tree)" != "$(git rev-parse 'HEAD^{tree}')" ]]
+		;;
+	unlisted-tracked | unlisted-untracked | tracked-runtime | assume-unchanged | skip-worktree | ignored)
+		case "$cell" in
+		unlisted-tracked) printf dirt >>other.txt ;;
+		unlisted-untracked) printf dirt >$'other\n.txt' ;;
+		tracked-runtime) printf dirt >>.gauntlet/tracked-runtime ;;
+		assume-unchanged | skip-worktree)
+			git update-index "--$cell" -- other.txt
+			printf dirt >>other.txt
+			;;
+		ignored)
+			printf '*.hidden\n' >>.git/info/exclude
+			printf dirt >$'unapproved\n.hidden'
+			;;
+		esac
 		invoke_commit_triage "$script"
-		[[ "$RC" == 0 && "$(field status)" == triaged ]]
+		[[ "$RC" == 1 && "$ERR" == *"unapproved "*change* &&
+			"$(head_oid)" == "$head_before" && "$(stop_hash)" == "$stop_before" ]] &&
+			git diff --cached --quiet
+		;;
+	utf8-index)
+		LC_ALL=en_US.UTF-8 invoke_commit_triage "$script"
+		[[ "$RC" == 0 && "$(git rev-parse 'HEAD^{tree}')" == "$expected_tree" && "$(field status)" == triaged ]]
+		;;
+	dirty-index)
+		git add -- tracked.txt
+		invoke_commit_triage "$script"
+		[[ "$RC" == 1 && "$ERR" == *"expected an unchanged index"* &&
+			"$(git write-tree)" == "$expected_tree" && "$(stop_hash)" == "$stop_before" ]]
+		;;
+	file-to-directory)
+		rm -- item
+		mkdir item
+		printf 'child\n' >item/child
+		mkdir -p .deep-review
+		printf 'runtime state\n' >.deep-review/cache
+		printf 'cache\n' >>.git/info/exclude
+		printf 'ignored runtime state\n' >.gauntlet/cache
+		printf '%s\0' tracked.txt item item/child >"$RUN/verified-paths"
+		approve_triage_paths
+		invoke_commit_triage "$script"
+		[[ "$RC" == 0 && "$(git rev-parse 'HEAD^{tree}')" == "$expected_tree" && "$(field status)" == triaged ]]
+		;;
+	signature-output)
+		ssh-keygen -q -t ed25519 -N '' -f .git/triage-signing-key || return 1
+		printf '%s %s\n' t@example.invalid "$(cat .git/triage-signing-key.pub)" >.git/allowed-signers
+		git config gpg.format ssh
+		git config gpg.ssh.allowedSignersFile "$REPO/.git/allowed-signers"
+		git config user.signingkey "$REPO/.git/triage-signing-key"
+		git config commit.gpgsign true
+		git config log.showSignature true
+		invoke_commit_triage "$script"
+		[[ "$RC" == 0 && "$(field status)" == triaged &&
+		"$(git show -s --format=%P HEAD)" == *'Good "git" signature'* ]]
+		;;
+	late-branch | late-head | wrong-commit-ref)
+		mkdir "$RUN/shim"
+		command -v git >.git/real-git
+		git branch other-triage-branch
+		printf '%s\n' "$cell" >.git/race-cell
+		cat >"$RUN/shim/git" <<'HOOK'
+#!/bin/bash
+repo="${0%/.gauntlet/*}"
+real_git="$(cat "$repo/.git/real-git")" || exit 1
+cell="$(cat "$repo/.git/race-cell")" || exit 1
+case "$cell:${3:-}" in
+late-branch:write-tree | wrong-commit-ref:commit)
+	"$real_git" -C "$repo" symbolic-ref HEAD refs/heads/other-triage-branch || exit 1
+	;;
+late-head:write-tree)
+	oid="$("$real_git" -C "$repo" commit-tree 'HEAD^{tree}' -p HEAD -m moved)" || exit 1
+	"$real_git" -C "$repo" update-ref HEAD "$oid" || exit 1
+	;;
+esac
+exec "$real_git" "$@"
+HOOK
+		chmod +x "$RUN/shim/git"
+		PATH="$RUN/shim:$PATH" invoke_commit_triage "$script"
+		case "$cell" in
+		late-branch | late-head) [[ "$(stop_hash)" == "$stop_before" ]] || return 1 ;;
+		esac
+		case "$cell" in
+		late-branch) [[ "$RC" == 1 && "$ERR" == *"HEAD does not match stop_branch"* && "$(head_oid)" == "$head_before" ]] ;;
+		late-head) [[ "$RC" == 3 && "$ERR" == *interrupted_triage* && "$(git rev-parse 'HEAD^{tree}')" != "$expected_tree" ]] ;;
+		wrong-commit-ref)
+			[[ "$RC" == 4 && "$ERR" == *"actual refs/heads/$(field stop_branch): $head_before"* &&
+			"$(git rev-parse 'HEAD^{tree}')" == "$expected_tree" && "$(field status)" == pending_triage ]]
+			;;
+		esac
 		;;
 	worktree-drift | index-race)
 		if [[ "$cell" == worktree-drift ]]; then
@@ -1258,7 +1328,7 @@ HOOK
 	deleted-dir)
 		rm -- deleted/one deleted/two
 		rmdir -- deleted
-		printf '%s\0' deleted >"$RUN/verified-paths"
+		printf '%s\0' tracked.txt deleted/one deleted/two deleted >"$RUN/verified-paths"
 		approve_triage_paths
 		invoke_commit_triage "$script"
 		[[ "$RC" == 1 && "$ERR" == *"staged tree paths do not match --paths-file"* &&
@@ -1284,7 +1354,136 @@ HOOK
 		invoke_commit_triage "$script"
 		[[ "$RC" == 0 && "$OUT" == "$(head_oid)" && "$(field status)" == triaged &&
 		"$(field triage_path)" == fixer && "$(field triage_commit)" == "$OUT" ]] &&
-			jq -e '. == {round: 2, seams: []}' "$RUN/seam-tripwire.json" >/dev/null
+			jq -e '. == {round: 2, seams: []}' "$RUN/seam-tripwire.json" >/dev/null &&
+			jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null
+		;;
+	epoch)
+		mkdir "$RUN/shim"
+		command -v jq >.git/real-jq
+		cat >"$RUN/shim/jq" <<'HOOK'
+#!/bin/bash
+repo="$(cd "${0%/.gauntlet/*}" && pwd)"
+for arg in "$@"; do
+	if [[ "$arg" == '.epoch_floor = (.rounds | length) + 1' ]]; then
+		test -d "$repo/.gauntlet/.root-cause-stop.lock" || exit 1
+		printf 'epoch lock observed\n' >&2
+	fi
+done
+exec "$(cat "$repo/.git/real-jq")" "$@"
+HOOK
+		chmod +x "$RUN/shim/jq"
+		PATH="$RUN/shim:$PATH" invoke_commit_triage "$script"
+		[[ "$RC" == 0 && "$(field status)" == triaged && "$ERR" == *"epoch lock observed"* ]] &&
+			jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null
+		;;
+	post-hook-branch | post-hook-detached)
+		printf '%s\n' "$cell" >.git/post-hook-cell
+		cat >.git/hooks/post-commit <<'HOOK'
+#!/bin/sh
+case "$(cat .git/post-hook-cell)" in
+post-hook-branch)
+	git branch other-triage-branch HEAD &&
+		git symbolic-ref HEAD refs/heads/other-triage-branch
+	;;
+post-hook-detached) git update-ref --no-deref HEAD "$(git rev-parse HEAD)" ;;
+esac
+HOOK
+		chmod +x .git/hooks/post-commit
+		invoke_commit_triage "$script"
+		current="$(head_oid)"
+		[[ "$RC" == 4 && "$ERR" == *"expected symbolic HEAD"* && "$current" != "$head_before" &&
+			"$(git rev-parse "refs/heads/$(field stop_branch)")" == "$current" &&
+			"$(git rev-parse 'HEAD^{tree}')" == "$expected_tree" &&
+			"$(field status)" == pending_triage && ! -e "$RUN/seam-tripwire.json" ]] &&
+			jq -e 'has("epoch_floor") | not' "$LEDGER" >/dev/null
+		;;
+	closure-order | closure-retry | closure-resume)
+		cat >.git/hooks/pre-commit <<'HOOK'
+#!/bin/sh
+printf 'one commit\n' >>.git/triage-commit-count
+HOOK
+		chmod +x .git/hooks/pre-commit
+		if [[ "$cell" == closure-resume ]]; then
+			mkdir "$RUN/shim"
+			cat >"$RUN/shim/mv" <<'HOOK'
+#!/bin/bash
+target="${!#}"
+ledger="${target%/root-cause-stop.json}.json"
+if [[ "$target" == */root-cause-stop.json ]] &&
+	jq -e '.epoch_floor == 3' "$ledger" >/dev/null; then
+	exit 1
+fi
+exec /bin/mv "$@"
+HOOK
+			chmod +x "$RUN/shim/mv"
+			PATH="$RUN/shim:$PATH" invoke_commit_triage "$script"
+		else
+			printf 'occupied\n' >"$RUN/.seam-tripwire.tmp"
+			invoke_commit_triage "$script"
+		fi
+		current="$(head_oid)"
+		[[ "$RC" == 1 && "$current" != "$head_before" &&
+			"$(field status):$(field triage_commit_intent.tree)" == "pending_triage:$expected_tree" ]] || return 1
+		if [[ "$cell" == closure-resume ]]; then
+			jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null || return 1
+			epoch_inode="$(find "$LEDGER" -prune -ls | awk '{print $1}')"
+			run_stop "$script" --resume-triage
+			[[ "$(find "$LEDGER" -prune -ls | awk '{print $1}')" == "$epoch_inode" ]] || return 1
+		else
+			[[ "$ERR" == *"cannot reset seam-tripwire.json"* && "$(cat "$RUN/.seam-tripwire.tmp")" == occupied ]] &&
+				jq -e 'has("epoch_floor") | not' "$LEDGER" >/dev/null || return 1
+			if [[ "$cell" != closure-order ]]; then
+				rm -- "$RUN/.seam-tripwire.tmp"
+				invoke_commit_triage "$script"
+			fi
+		fi
+		[[ "$cell" == closure-order ]] || {
+			[[ "$RC:$OUT:$(head_oid)" == "0:$current:$current" &&
+			"$(field status):$(field triage_commit):$(field triage_commit_intent)" == "triaged:$current:null" &&
+			"$(cat .git/triage-commit-count)" == "one commit" ]] &&
+				jq -e '. == {round: 2, seams: []}' "$RUN/seam-tripwire.json" >/dev/null &&
+				jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null
+		}
+		;;
+	repair-fixer | repair-redesign | repair-unreachable)
+		if [[ "$cell" == repair-redesign ]]; then
+			# Model a legacy redesign close without the later epoch write.
+			jq --arg oid "$head_before" '.stops[-1] |= (.status = "triaged" | .triage_round = .stop_round
+				| .triage_path = "redesign" | .triage_commit = $oid | del(.triage_start_oid))' "$STOP_FILE" >"$RUN/legacy.json"
+		else
+			invoke_commit_triage "$script"
+			[[ "$RC" == 0 ]] || return 1
+			if [[ "$cell" == repair-unreachable ]]; then
+				current="$(git commit-tree 'HEAD^{tree}' -p HEAD^ -m unrelated)" || return 1
+			else
+				current="$(head_oid)"
+			fi
+			jq --arg oid "$current" '.stops[-1].triage_commit = $oid' "$STOP_FILE" >"$RUN/legacy.json"
+		fi
+		mv "$RUN/legacy.json" "$STOP_FILE"
+		jq 'del(.epoch_floor)' "$LEDGER" >"$RUN/legacy.json"
+		mv "$RUN/legacy.json" "$LEDGER"
+		printf '{"round":1,"seams":[{}]}\n' >"$RUN/seam-tripwire.json"
+		stop_before="$(stop_hash)"
+		run_stop "$script" --repair-triage
+		[[ "$(stop_hash)" == "$stop_before" ]] || return 1
+		case "$cell" in
+		repair-fixer)
+			[[ "$RC" == 0 ]] &&
+				jq -e '. == {round: 2, seams: []}' "$RUN/seam-tripwire.json" >/dev/null &&
+				jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null
+			;;
+		repair-redesign)
+			[[ "$RC" == 0 ]] &&
+				jq -e '. == {round: 1, seams: [{}]}' "$RUN/seam-tripwire.json" >/dev/null &&
+				jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null
+			;;
+		repair-unreachable)
+			[[ "$RC" == 1 && "$ERR" == *"is not reachable from HEAD"* ]] &&
+				jq -e '. == {round: 1, seams: [{}]}' "$RUN/seam-tripwire.json" >/dev/null &&
+				jq -e 'has("epoch_floor") | not' "$LEDGER" >/dev/null
+			;;
+		esac
 		;;
 	signing-agent | signing-home | signing-tty)
 		cat >"$REPO/.git/hooks/pre-commit" <<'HOOK'
@@ -1300,13 +1499,20 @@ HOOK
 			invoke_commit_triage "$script"
 		[[ "$RC" == 0 && "$(field status)" == triaged ]]
 		;;
-	esac && [[ ! -e "${LEDGER%.json}.root-cause-stop.lock" ]]
+	esac && [[ ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]]
 )
 
 mutant_lib="$WORK/mutant-lib"
 mkdir "$mutant_lib"
-ln -s "$CODEX_LIB/report-json.py" "$CODEX_LIB/root-causes-common.sh" "$CODEX_LIB/convergence-ledger.sh" "$mutant_lib/"
-for cell in message path hook evidence extra-parent commit-failure worktree-drift index-race deleted-dir wrong-branch moved seam signing-agent signing-home signing-tty; do
+ln -s "$CODEX_LIB/strict-report.jq" "$CODEX_LIB/root-causes-common.sh" "$CODEX_LIB/convergence-ledger.sh" "$CODEX_LIB/gauntlet-common.sh" "$mutant_lib/"
+triage_cells=(message path hook evidence extra-parent commit-failure worktree-drift index-race deleted-dir wrong-branch moved seam
+	signing-agent signing-home signing-tty unlisted-tracked unlisted-untracked tracked-runtime dirty-index file-to-directory
+	signature-output late-branch late-head wrong-commit-ref epoch closure-order closure-retry closure-resume assume-unchanged
+	skip-worktree ignored post-hook-branch post-hook-detached repair-fixer repair-redesign repair-unreachable)
+if [[ "$m" == skein-codex ]]; then
+	triage_cells+=(utf8-index)
+fi
+for cell in "${triage_cells[@]}"; do
 	if probe_commit_triage "$cell" "$CODEX_LIB/root-cause-stop.sh"; then pass "Codex commit-triage: $cell"; else fail "Codex commit-triage: $cell"; fi
 	stop_mutation=''
 	guard_mutation=''
@@ -1315,8 +1521,32 @@ for cell in message path hook evidence extra-parent commit-failure worktree-drif
 	path) stop_mutation='s/--literal-pathspecs add/add/' ;;
 	hook) stop_mutation='s/"$expected_tree" != "$committed_tree"/"$expected_tree" != "$expected_tree"/' ;;
 	evidence) stop_mutation='/printf .expected tree:/{ N; d; }' ;;
-	extra-parent) stop_mutation='s/show -s --format=%P "$commit"/rev-parse --verify "$commit^"/' ;;
-	commit-failure) stop_mutation='s/repo_git read-tree "$start_oid"/true/' ;;
+	extra-parent) stop_mutation='s/parents+="${parents:+ }${entry#parent }"/parents="${parents:-${entry#parent }}"/' ;;
+	commit-failure) stop_mutation='/if ! repo_git commit/a\
+		repo_git read-tree "$start_oid"
+		' ;;
+	unlisted-tracked | tracked-runtime) stop_mutation='s/require_approved_worktree_paths tracked "${paths\[@\]}"/cat >\/dev\/null/' ;;
+	unlisted-untracked) stop_mutation='s/require_approved_worktree_paths untracked "${paths\[@\]}"/cat >\/dev\/null/' ;;
+	dirty-index) stop_mutation='/repo_git diff --cached --quiet --ignore-submodules=none "\$start_oid" --/{N;d;}' ;;
+	file-to-directory) stop_mutation='s@|| "/\$entry/" == \*/../\* @|| "/$entry/" == */../* || ( -d "$repo_root/$entry" \&\& ! -L "$repo_root/$entry" ) @' ;;
+	signature-output) stop_mutation='/if \[\[ "$expected_tree" != "$committed_tree"/i\
+		parents="$(repo_git show -s --format=%P "$commit")"
+		' ;;
+	late-branch) stop_mutation='s/"$(repo_git symbolic-ref --quiet HEAD)" == "$stop_ref"/"$stop_ref" == "$stop_ref"/' ;;
+	late-head) stop_mutation='/stop_branch="$(jq -r/,/if ! repo_git commit/ { /^[[:space:]]*require_triage_start_head$/d; }' ;;
+	assume-unchanged) stop_mutation="s/\[[^']*\]' '\* | 'S '/'S '/" ;;
+	skip-worktree) stop_mutation="s/ | 'S '\*//" ;;
+	# Match H explicitly so the mutation reproduces the misclassification on every platform.
+	utf8-index) stop_mutation='s/\[\[:lower:\]\]/[[:lower:]H]/' ;;
+	ignored) stop_mutation='/! repo_git ls-files --others --ignored/d' ;;
+	post-hook-branch | post-hook-detached) stop_mutation='s/"$(repo_git symbolic-ref --quiet HEAD)" != "$ref"/"$ref" != "$ref"/' ;;
+	closure-retry) stop_mutation='/if \[\[ "\$head" != "\$start_oid" \]\] \&\& jq/{N;N;N;d;}' ;;
+	closure-resume) stop_mutation='s/finish_fixer_triage "$recorded_tree" "$stop_ref" "$head"/exit 3/' ;;
+	repair-fixer | repair-redesign) stop_mutation='/^repair_triage()/,/^}/ s/prepare_triage_epoch "$oid" "$path"/:/ ' ;;
+	repair-unreachable) stop_mutation='s@repo_git --no-replace-objects merge-base --is-ancestor "$oid" HEAD@true@' ;;
+	wrong-commit-ref) stop_mutation='s/"$stop_tip" != "$commit"/"$commit" != "$commit"/' ;;
+	epoch) stop_mutation='s@"$SCRIPT_DIR/convergence-ledger.sh" --mark-epoch --ledger "$ledger_path"@true@' ;;
+	closure-order) stop_mutation='/seam-tripwire replace jq/s@||$@|| true ||@' ;;
 	worktree-drift | index-race) stop_mutation='s/"$tree" == "$expected_tree"/"$tree" == "$tree"/' ;;
 	deleted-dir) stop_mutation='s/match_triage_paths "${paths\[@\]}"; then/cat >\/dev\/null; then/' ;;
 	wrong-branch) stop_mutation='/^commit_triage()/,/^reopen()/ { /^[[:space:]]*require_stop_branch$/d; }' ;;
@@ -1329,6 +1559,13 @@ for cell in message path hook evidence extra-parent commit-failure worktree-drif
 	sed "$stop_mutation" "$CODEX_LIB/root-cause-stop.sh" >"$mutant_lib/root-cause-stop.sh"
 	sed "$guard_mutation" "$CODEX_LIB/state-path-guard.sh" >"$mutant_lib/state-path-guard.sh"
 	chmod +x "$mutant_lib/root-cause-stop.sh"
+	bash -n "$mutant_lib/root-cause-stop.sh"
+	bash -n "$mutant_lib/state-path-guard.sh"
+	if cmp -s "$CODEX_LIB/root-cause-stop.sh" "$mutant_lib/root-cause-stop.sh" &&
+		cmp -s "$CODEX_LIB/state-path-guard.sh" "$mutant_lib/state-path-guard.sh"; then
+		fail "Codex commit-triage: $cell mutation made no change"
+		continue
+	fi
 	if probe_commit_triage "$cell" "$mutant_lib/root-cause-stop.sh"; then
 		fail "Codex commit-triage: $cell mutant survived"
 	else
@@ -1349,7 +1586,7 @@ for input in empty unterminated trailing empty-entry absolute parent; do
 	parent) printf 'dir/../tracked.txt\0' >"$RUN/verified-paths" ;;
 	esac
 	invoke_commit_triage "$STOP"
-	assert_eq "$RC:$(stop_hash):$(head_oid):$([[ ! -e "${LEDGER%.json}.root-cause-stop.lock" ]] || echo locked)" \
+	assert_eq "$RC:$(stop_hash):$(head_oid):$([[ ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]] || echo locked)" \
 		"2:$before:$starting_head:" "Codex commit-triage refuses $input paths and releases the lock"
 done
 printf '%s\0' tracked.txt >"$RUN/verified-paths"
@@ -1371,16 +1608,77 @@ if [[ -x /bin/bash ]]; then
 			lock_ledger="$RUN/lock-probe.json"
 			/bin/bash -euc '. "$1"; gauntlet_with_stop_lock "$2" test exit "$3"' _ \
 				"$guard" "$lock_ledger" "$exit_status" 2>"$WORK/err" || RC=$?
-			got="$RC:$([[ ! -d "${lock_ledger%.json}.root-cause-stop.lock" ]] || echo locked)"
+			got="$RC:$([[ ! -d "${lock_ledger%/*}/.root-cause-stop.lock" ]] || echo locked)"
 			if [[ "$guard" == "$CODEX_LIB/"* ]]; then
 				assert_eq "$got" "$exit_status:" "Codex /bin/bash: lock releases and preserves explicit exit $exit_status"
 			else
 				assert_eq "$got" '1:locked' "Codex Bash 3: local lock variable leaks on explicit exit $exit_status"
-				rmdir -- "${lock_ledger%.json}.root-cause-stop.lock"
+				rmdir -- "${lock_ledger%/*}/.root-cause-stop.lock"
 			fi
 		done
 	done
 fi
+
+probe_long_lock_name() (
+	local guard="$1" name
+	name="$(printf 'a%.0s' {1..240}).json"
+	/bin/bash -euc '. "$1"; gauntlet_with_stop_lock "$2" test test -d "$3"' _ \
+		"$guard" "$RUN/$name" "$RUN/.root-cause-stop.lock" &&
+		[[ ! -e "$RUN/.root-cause-stop.lock" ]]
+)
+sed 's@gauntlet_stop_lock=.*@gauntlet_stop_lock="${1%.json}.root-cause-stop.lock"@' \
+	"$CODEX_LIB/state-path-guard.sh" >"$mutant_lib/state-path-guard.sh"
+if probe_long_lock_name "$CODEX_LIB/state-path-guard.sh"; then pass "Codex lock accepts a 245-byte ledger name"; else fail "long ledger lock"; fi
+if probe_long_lock_name "$mutant_lib/state-path-guard.sh" 2>/dev/null; then fail "long ledger lock mutant survived"; else pass "long ledger lock catches the unbounded basename"; fi
+
+probe_reserved_lock_ledger() (
+	local lib="$1" name rc
+	new_run
+	for name in .root-cause-stop.lock.json .ROOT-CAUSE-STOP.LOCK.json '.root-cauſe-ſtop.locK.json'; do
+		rc=0
+		"$lib/convergence-ledger.sh" --init --ledger "${LEDGER%/*}/$name" --target t >/dev/null 2>&1 || rc=$?
+		[[ "$rc" -eq 2 && ! -e "${LEDGER%/*}/$name" ]] || return 1
+		rc=0
+		"$lib/root-cause-stop.sh" --prior --ledger "${LEDGER%/*}/$name" >/dev/null 2>&1 || rc=$?
+		[[ "$rc" -eq 2 ]] || return 1
+	done
+	[[ ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]]
+)
+reserved_mutant="$WORK/reserved-mutant"
+mkdir "$reserved_mutant"
+cp "$CODEX_LIB/"{convergence-ledger,root-cause-stop,gauntlet-common,root-causes-common}.sh "$reserved_mutant/"
+sed 's/($name | ascii_downcase | gsub.*/false/' \
+	"$CODEX_LIB/state-path-guard.sh" >"$reserved_mutant/state-path-guard.sh"
+if probe_reserved_lock_ledger "$CODEX_LIB"; then
+	pass "Codex ledger and stop entry points reserve the shared lock stem"
+else
+	fail "Codex accepts a ledger whose run directory would occupy the lock"
+fi
+if probe_reserved_lock_ledger "$reserved_mutant"; then
+	fail "Codex shared lock name mutation survived"
+else
+	pass "Codex catches removal of the shared lock name reservation"
+fi
+
+probe_public_fixer_close() (
+	local script="$1" before
+	pending
+	ok --begin-triage --start-oid "$(head_oid)"
+	commit_file tracked.txt external
+	before="$(stop_hash)"
+	run_stop "$script" --mark-triaged --commit "$(head_oid)" --path fixer
+	[[ "$RC" == 2 && "$(stop_hash)" == "$before" ]]
+)
+# Reintroduce a public fixer close in a copy of the CLI.
+sed '/mark-triaged) \[\[ "\$triage_path" == redesign/s/== redesign/!= other/; /mark-triaged) with_stop_lock mark_triaged/c\
+mark-triaged) if [[ "$triage_path" == fixer ]]; then with_stop_lock legacy_fixer_close; else with_stop_lock mark_triaged; fi ;;
+' "$CODEX_LIB/root-cause-stop.sh" >"$mutant_lib/root-cause-stop.sh"
+sed '/^mode=""/i\
+legacy_fixer_close() { load_open_stop; close_triage "$commit" fixer "$(repo_git symbolic-ref HEAD)"; }\
+' "$mutant_lib/root-cause-stop.sh" >"$mutant_lib/public-fixer-close.sh"
+cp "$CODEX_LIB/state-path-guard.sh" "$mutant_lib/state-path-guard.sh"
+if probe_public_fixer_close "$CODEX_LIB/root-cause-stop.sh"; then pass "Codex rejects the public fixer closure"; else fail "public fixer closure"; fi
+if probe_public_fixer_close "$mutant_lib/public-fixer-close.sh"; then fail "public fixer closure mutant survived"; else pass "public fixer closure catches the restored bypass"; fi
 
 probe_init_during_commit() (
 	prepare_triage_commit
@@ -1409,9 +1707,9 @@ HOOK
 	invoke_commit_triage "$STOP"
 	[[ "$RC" == 0 && "$ERR" == *"cannot acquire"* && "$ERR" == *"init-during-commit=1"* &&
 		"$(field status)" == triaged && "$(round_count)" == 2 && -f "$report" &&
-		"$(file_hash "$report")" == "$report_before" && ! -e "${LEDGER%.json}.root-cause-stop.lock" ]] || return 1
+		"$(file_hash "$report")" == "$report_before" && ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]] || return 1
 	(cd "$REPO" && "$ledger_script" --init --force --ledger "$LEDGER" --target t) &&
-		[[ "$(round_count)" == 0 && ! -e "$STOP_FILE" && ! -e "$report" && ! -e "${LEDGER%.json}.root-cause-stop.lock" ]]
+		[[ "$(round_count)" == 0 && ! -e "$STOP_FILE" && ! -e "$report" && ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]]
 )
 
 init_mutant="$WORK/init-mutant"
@@ -1507,11 +1805,15 @@ fi
 claude_triage_section="$(sed -n '/^# --- Codex triage commit/,/^# --- Claude triage commit/p' "${BASH_SOURCE[0]}" | sed '$d')"
 claude_triage_section="$(sed -e 's/\$CODEX_LIB/$CLAUDE_LIB/g' -e 's/^m=skein-codex$/m=skein/' \
 	-e 's/"Codex\([ :]\)/"Claude\1/g' -e 's#"\$WORK/mutant-lib"#"$WORK/claude-mutant-lib"#' \
-	-e 's#"\$WORK/init-mutant"#"$WORK/claude-init-mutant"#' <<<"$claude_triage_section")"
+	-e 's#"\$WORK/init-mutant"#"$WORK/claude-init-mutant"#' \
+	-e 's#"\$WORK/reserved-mutant"#"$WORK/claude-reserved-mutant"#' <<<"$claude_triage_section")"
 if [[ "$claude_triage_section" == *'use_mirror "$CLAUDE_LIB"'* && "$claude_triage_section" != *CODEX_LIB* &&
-	"$claude_triage_section" != *'"Codex'* && "$claude_triage_section" == *claude-mutant-lib* ]]; then
+	"$claude_triage_section" != *'"Codex'* && "$claude_triage_section" == *claude-mutant-lib* &&
+	"$claude_triage_section" == *claude-reserved-mutant* ]]; then
 	pass "Claude: triage-commit replay targets only the Claude mirror"
+	codex_mutant_lib="$mutant_lib"
 	eval "$claude_triage_section"
+	mutant_lib="$codex_mutant_lib"
 else
 	fail "Claude: triage-commit replay still references the Codex mirror"
 fi
@@ -1632,25 +1934,27 @@ for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
 	assert_eq "$RC:$(cat "$dir/t.json")" "0:complete" "$m: atomic write ignores stdin and publishes only its payload argument"
 done
 
-# --- report-json.py: publication and collection share one verdict -------------
-# Every payload gets the same accept/refuse answer from `report` mode (the
-# triage-report writer) and `deltas` mode (the design-delta sink), so a report
-# that publishes is always collectable and one the sink refuses never publishes.
-for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
-	m="${lib#"$ROOT_DIR/plugins/"}"
-	m="${m%%/*}"
-	while IFS='|' read -r want payload; do
-		[[ -n "$want" ]] || continue
-		payload="${payload//@309@/$digits309}"
-		payload="${payload//@308@/$digits308}"
-		report_rc=0
-		printf '%s' "$payload" | python3 -I -S "$lib/report-json.py" report >/dev/null 2>&1 || report_rc=$?
-		deltas_rc=0
-		printf '%s' "$payload" | python3 -I -S "$lib/report-json.py" deltas probe >/dev/null 2>&1 || deltas_rc=$?
-		[[ "$report_rc" -eq 0 ]] && report_v=accept || report_v=refuse
-		[[ "$deltas_rc" -eq 0 ]] && deltas_v=accept || deltas_v=refuse
-		assert_eq "$report_v:$deltas_v" "$want:$want" "$m: report-json.py both modes $want $(printf '%.48s' "$payload")"
-	done <<'CELLS'
+# --- strict-report.jq: raw input acceptance and publication -----------------
+use_mirror "$CODEX_LIB"
+m=skein-codex
+pending
+ok --begin-triage --start-oid "$(head_oid)"
+while IFS='|' read -r want payload; do
+	payload="${payload//@309@/$digits309}"
+	payload="${payload//@308@/$digits308}"
+	verdict=refuse
+	if printf '%s' "$payload" | jq -ceRs -L "$CODEX_LIB" 'include "strict-report"; strict_report' >/dev/null 2>&1; then
+		verdict=accept
+	fi
+	assert_eq "$verdict" "$want" "$m: strict report $want $(printf '%.48s' "$payload")"
+	before="$(file_hash "$report")"
+	write_report "$payload"
+	if [[ "$want" == accept ]]; then
+		assert_eq "$RC" 0 "$m: publication accepts $(printf '%.48s' "$payload")"
+	else
+		assert_eq "$RC:$(file_hash "$report")" "1:$before" "$m: publication refuses $(printf '%.48s' "$payload")"
+	fi
+done <<'CELLS'
 accept|{}
 accept|{"design_deltas":[]}
 accept|{"design_deltas":[{"file":"a","summary":"s"}],"claimed":[]}
@@ -1672,18 +1976,27 @@ refuse|{"a":@309@}
 refuse|{"a":-@309@}
 refuse|{"a":1e400}
 refuse|{"a":NaN}
+refuse|{"d":{"x":1,"\u0078":2}}
+refuse|{"design_deltas":[],"design_deltas":[]}
 refuse|{"a":-Infinity}
 refuse|[]
 refuse|null
 refuse|{} {}
 refuse|
 CELLS
-	# Mode-specific output: report mode re-serializes the object, deltas mode the array.
-	out="$(printf '%s' '{"design_deltas":[{"f":1}],"z":"\ud83d\ude00"}' | python3 -I -S "$lib/report-json.py" report)"
-	assert_eq "$(jq -c . <<<"$out")" "$(jq -cn '{design_deltas: [{f: 1}], z: "😀"}')" "$m: report mode keeps the whole object and the surrogate pair"
-	out="$(printf '%s' '{"design_deltas":[{"f":1}]}' | python3 -I -S "$lib/report-json.py" deltas probe)"
-	assert_eq "$out" '[{"f":1}]' "$m: deltas mode prints the array alone"
-done
+
+probe_publication_validator() (
+	local script="$1" before
+	before="$(file_hash "$report")"
+	run_stop "$script" --write-triage-report --round 2 <<<'{"same":1,"same":2,"design_deltas":[]}'
+	[[ "$RC" == 1 && "$(file_hash "$report")" == "$before" ]]
+)
+sed 's/; strict_report/; fromjson/' "$CODEX_LIB/root-cause-stop.sh" >"$mutant_lib/normalizing-writer.sh"
+if probe_publication_validator "$STOP" && ! probe_publication_validator "$mutant_lib/normalizing-writer.sh"; then
+	pass "Codex publication catches parse-before-validation on a duplicate key"
+else
+	fail "Codex publication did not distinguish strict validation from normalization"
+fi
 
 if (
 	# shellcheck source=/dev/null
@@ -1769,6 +2082,23 @@ if grep -Eq '>> *"?\$tmp|: *> *"?\$tmp' "$CLAUDE_LIB/state-path-guard.sh"; then
 	fail "Claude: atomic writer reopens the exclusively created temp pathname"
 else
 	pass "Claude: atomic writer does not reopen the exclusively created temp pathname"
+fi
+
+# --- Claude strict-report.jq ------------------------------------------------
+# Replays the Codex strict-report section against the Claude mirror, as the
+# triage-commit section is replayed above.
+claude_strict_section="$(awk '/^# --- strict-report.jq/ { on = 1 } on { print } on && seen && /^fi$/ { exit } /Codex publication catches/ { seen = 1 }' "${BASH_SOURCE[0]}")"
+claude_strict_section="$(sed -e 's/\$CODEX_LIB/$CLAUDE_LIB/g' -e 's/^m=skein-codex$/m=skein/' \
+	-e 's/"Codex\([ :]\)/"Claude\1/g' <<<"$claude_strict_section")"
+if [[ "$claude_strict_section" == *'use_mirror "$CLAUDE_LIB"'* && "$claude_strict_section" != *CODEX_LIB* &&
+	"$claude_strict_section" != *'"Codex'* && "$claude_strict_section" == *'Claude publication catches'* ]]; then
+	pass "Claude: strict-report replay targets only the Claude mirror"
+	codex_mutant_lib="$mutant_lib"
+	mutant_lib="$WORK/claude-mutant-lib"
+	eval "$claude_strict_section"
+	mutant_lib="$codex_mutant_lib"
+else
+	fail "Claude: strict-report replay still references the Codex mirror"
 fi
 
 assert_eq "$(cmp -s "$CLAUDE_LIB/root-cause-stop.sh" "$CODEX_LIB/root-cause-stop.sh" && echo same)" "same" \

@@ -1508,12 +1508,6 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'resolved_base_oid="$(gauntlet_clean_git -C 
 	"Codex mirror: initial PR scope persists the merge base"
 assert_grep_fixed "$CODEX_SKILL_MD" '--head "$resolver_head"' \
 	"Codex mirror: plan resolution diffs the reviewed head"
-assert_grep_fixed "$CODEX_SKILL_MD" '/lib/report-json.py deltas "$report" < "$report")" || report_rc=$?' \
-	"Codex mirror: the sink parses selected triage reports with the shared report parser"
-assert_grep_fixed "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/report-json.py" 'malformed fixer report skipped' \
-	"Codex mirror: malformed fixer reports warn and skip independently"
-assert_grep_fixed "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/report-json.py" 'non-array design_deltas skipped' \
-	"Codex mirror: non-array design deltas warn and skip independently"
 assert_grep_fixed "$CODEX_SKILL_MD" 'if [[ "$collection_complete" != true ]]; then' \
 	"Codex mirror: incomplete selected-report collection cannot become a known empty array"
 assert_grep_fixed "$CODEX_SKILL_MD" 'quick_scoped_target="${canonical_target}:quick-scope:${quick_scope_digest}"' \
@@ -1620,9 +1614,9 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'Print `Design deltas: none` only for an emp
 	"Codex mirror: none is reserved for zero deltas"
 assert_grep_fixed "$CODEX_SKILL_MD" 'Every `design_deltas` field value must be a string' \
 	"Codex mirror: fixer schema requires string-valued design deltas"
-assert_grep_fixed "$CODEX_SKILL_MD" 'writes the fixer'"'"'s JSON report verbatim to `$gate_out_dir/fixer-report.json`' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'Before Guardrail 4 verification, publish the reports for both quick and full rounds through this helper' \
 	"Codex mirror: conductor persists the fixer report before verification"
-assert_grep_fixed "$CODEX_SKILL_MD" 'If several fixers ran, merge their `claimed` and `design_deltas` arrays into that single file.' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'concatenates the `claimed`, `quarantined` and `design_deltas` arrays in dispatch order' \
 	"Codex mirror: one merged fixer report feeds each round"
 assert_grep_fixed "$CODEX_SKILL_MD" 'dispatch one follow-up fixer in the same round whose brief names the missing piece' \
 	"Codex mirror: Guardrail 8 has one defined follow-up dispatch"
@@ -2072,12 +2066,6 @@ assert_grep_fixed "$SKILL_MD" 'branch_name="${canonical_target#branch:}"' \
 	"Claude mirror: terminal sink derives an explicit branch from the review target"
 assert_grep_fixed "$SKILL_MD" '--head "$resolver_head"' \
 	"Claude mirror: plan resolution diffs the reviewed head"
-assert_grep_fixed "$SKILL_MD" '/lib/report-json.py deltas "$report" < "$report")" || report_rc=$?' \
-	"Claude mirror: the sink parses selected triage reports with the shared report parser"
-assert_grep_fixed "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/report-json.py" 'malformed fixer report skipped' \
-	"Claude mirror: malformed fixer reports warn and skip independently"
-assert_grep_fixed "$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/report-json.py" 'non-array design_deltas skipped' \
-	"Claude mirror: non-array design deltas warn and skip independently"
 assert_grep_fixed "$SKILL_MD" 'if [[ "$collection_complete" != true ]]; then' \
 	"Claude mirror: incomplete selected-report collection cannot become a known empty array"
 assert_grep_fixed "$SKILL_MD" 'using sidecar' \
@@ -2118,10 +2106,12 @@ assert_grep_fixed "$SKILL_MD" 'An explicit two-dot range `a..b` uses its left en
 	"Claude mirror: prose states the two-dot left-endpoint rule"
 assert_grep_fixed "$SKILL_MD" ".rounds | select(type == \"array\") | length" \
 	"Claude mirror: sink requires an array-valued ledger rounds field"
-assert_grep_fixed "$SKILL_MD" 'writes the fixer'"'"'s JSON report verbatim to `$gate_out_dir/fixer-report.json`' \
-	"Claude mirror: conductor owns fixer-report persistence before Guardrail 4"
-assert_grep_fixed "$SKILL_MD" 'If several fixers ran, merge their `claimed` and `design_deltas` arrays into that single file.' \
-	"Claude mirror: several fixers merge into one round report"
+assert_grep_fixed "$SKILL_MD" 'gauntlet_state_path_writable "$gate_out_dir/fixer-report.json" fixer-report' \
+	"Claude mirror: conductor guards the round report publication"
+assert_grep_fixed "$SKILL_MD" 'concatenates the `claimed`, `quarantined` and `design_deltas` arrays in dispatch order' \
+	"Claude mirror: the round report merges quarantine entries"
+assert_grep_fixed "$SKILL_MD" 'Before Guardrail 4 verification, publish the reports for both quick and full rounds through this helper' \
+	"Claude mirror: conductor persists the fixer report before verification"
 assert_grep_fixed "$SKILL_MD" 'dispatch one follow-up fixer in the same round whose brief names the missing piece' \
 	"Claude mirror: Guardrail 8 has one defined follow-up dispatch"
 assert_grep_fixed "$SKILL_MD" 'Proceed to the ledger call with only the durable tally the repository confirms' \
@@ -2653,7 +2643,7 @@ missing evidence escalates|--escalate --reason missing_evidence
 order of test, CI, commit|The fixed order is test, fix, `just ci`, then commit.
 mark-triaged call|Call `--mark-triaged --commit C --path fixer
 seam reset|Reset `seam-tripwire.json` to `seams: []`
-interruption rule|call `--escalate --reason interrupted_triage
+interruption rule|`--escalate --reason interrupted_triage
 no epoch mark after waived|After `waived`, skip the epoch mark
 full pass after triage|Run the next round as a full pass
 no structural override|with no `--structural` override
@@ -2684,8 +2674,6 @@ step 2 scope check|root-cause-stop.sh --scope-check --key K --plan <path> --ledg
 active decision records selected|review-gauntlet/scripts/decisions-active.sh
 triage fixer dispatch|then dispatch one clean-context fixer
 triage report persisted|root-cause-stop.sh --write-triage-report --round N --ledger "$ledger_path"
-mark-epoch only after triaged|After `triaged`, run
-post-triage repair|convergence-ledger.sh --mark-epoch --ledger "$ledger_path"` before any gate
 report trigger names the stop|A seam-tripwire escalation or a root-cause stop escalation also triggers this step.
 commit helper takes message, path list and approved tree|"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/root-cause-stop.sh --commit-triage --ledger "$ledger_path" --paths-file "$verified_paths_file" --expected-tree "$expected_tree" < "$commit_message_file"
 stop transition names the approved tree|--commit-triage --paths-file P --expected-tree T --ledger "$ledger_path"
@@ -2695,25 +2683,30 @@ approval uses a private index|env "GIT_INDEX_FILE=$approval_dir/index" git -C "$
 approval stages the NUL-delimited paths|approval_git --literal-pathspecs add --pathspec-from-file="$verified_paths_file" --pathspec-file-nul
 approval captures the tree|expected_tree="$(approval_git write-tree)"
 approval compares the captured tree diff|diff-tree --no-commit-id --no-ext-diff --no-renames --binary -r -p "$triage_start_oid" "$expected_tree"
-commit helper enforces branch and start|The helper locks the stop, checks `stop_branch` and `triage_start_oid`
 commit helper verifies exact paths|the staged tree to match the approved tree and the exact NUL-delimited paths.
-commit helper resets seams with the round|then resets `seam-tripwire.json` to `{round: <integer stop_round>, seams: []}`.
-commit helper recovers the index only|gauntlet_clean_git -C "$checkout_root" read-tree "$triage_start_oid"
 commit helper recognizes interruption|Exit 3 means HEAD moved. Escalate with reason `interrupted_triage`
-mismatched commit stays pending|Exit 4 leaves the reported commit and the pending stop for operator inspection.
-mismatched commit prints verification evidence|The diagnostic gives the commit OID, expected and actual tree OIDs, and expected and actual parents.
-helpers enforce the branch on commit|The helpers independently enforce the stop branch for `--begin-triage`, `--reopen`, `--write-triage-report`, `--commit-triage` and both paths of `--mark-triaged`.
-repair resets with the stop round|--argjson round "$stop_round" '{round: $round, seams: []}'
+mismatched commit stays pending|and the pending stop for operator inspection.
 waiver continuation checks branch|For the open stop or the last-round `triaged` or `waived` entry selected for continuation, use the stop branch check.
 triage sidecar reason|with `design_delta_sidecar_reason="root-cause stop escalation is sidecar-only"`
 seam sidecar reason|set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`
 escalation sidecar names its reason|For an escalation sidecar, include the writer's reason.
-temporary lock recovery|Stop mutators and ledger initialization share `<ledger-stem>.root-cause-stop.lock` beside the ledger.
 scope plan resolves from the checkout|Resolve relative plan paths from the ledger checkout root.
 verified claim input|Its only claim input is the conductor's `claimed-findings.jsonl`.
-shared-key causes kept|Claims sharing a finding key each contribute their own root cause.
+shared-key causes kept|Claims sharing a finding key and line each contribute their own root cause.
 applier uses bound checkout|cd -- "$checkout_root" || exit 1
 applier uses same Git environment|gauntlet_clean_git_environment "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/scripts/apply-auto-fix-code.sh
+epoch set by the close|The close helpers set `epoch_floor` to the next round under the stop lock.
+post-triage repair reads prepared state|It repairs a missing next epoch and, for a fixer, resets stale seam state.
+commit helper enforces branch and start|Immediately before running `git commit` with hooks enabled, it rechecks the symbolic HEAD and `triage_start_oid`.
+commit helper preserves the index on failure|The helper leaves HEAD and the index as they stand after a failed attempt.
+mismatched commit leaves the commit pending|Exit 4 leaves the commit and the pending stop for operator inspection.
+mismatched commit prints verification evidence|A commit header or ref mismatch reports the observed commit OID and the expected and actual tree, parent and branch-ref OIDs.
+fixer resets before publishing|Under the same lock, it resets the seam tripwire, marks the next ledger epoch, then rechecks symbolic HEAD and publishes `triaged` with path `fixer`, clearing the intent.
+temporary lock recovery|Stop mutators and ledger initialization share `.root-cause-stop.lock` beside the ledger.
+redesign is the only public mark path|`--mark-triaged` accepts only `--path redesign`.
+report validator shared by writers and sink|Validate every selected report as raw UTF-8 JSON with `iconv` and `lib/strict-report.jq` before extracting data.
+branch record stores exact branch name|`stop_branch` is the branch name from `git symbolic-ref HEAD` in that checkout, with the `refs/heads/` prefix removed.
+tracked and untracked coverage|It refuses tracked or untracked changes outside the approved paths
 PINS
 
 while IFS='|' read -r rs_name rs_needle; do
@@ -2726,8 +2719,8 @@ step 2 scope check|"$SKILL_DIR"/lib/root-cause-stop.sh --scope-check --key K --p
 active decision records selected|"$SKILL_DIR"/scripts/decisions-active.sh
 triage fixer dispatch|then dispatch one clean-context fixer with `spawn_agent`
 triage report persisted|"$SKILL_DIR"/lib/root-cause-stop.sh --write-triage-report --round N --ledger "$ledger_path"
-mark-epoch only after triaged|After `triaged`, run `"$SKILL_DIR"/lib/convergence-ledger.sh --mark-epoch --ledger "$ledger_path"`
-post-triage repair|"$SKILL_DIR"/lib/convergence-ledger.sh --mark-epoch --ledger "$ledger_path"` before any gate
+epoch set by the close|The close helpers set `epoch_floor` to the next round under the stop lock.
+post-triage repair reads prepared state|It repairs a missing next epoch and, for a fixer, resets stale seam state.
 report trigger names the stop|or a root-cause stop escalation also triggers this step.
 last-round repair entry|**Last-round repair entry.** Use `review-gauntlet --resume --repair-triage --ledger <path> --target <target>`
 every mode takes the ledger|Every `root-cause-stop.sh` mode takes `--ledger "$ledger_path"`, and the transition mutators act on the one open stop without `--key`. Invalid arguments exit 2 and refused transitions exit 1.
@@ -2737,19 +2730,23 @@ approval starts from recorded HEAD|approval_git read-tree "$triage_start_oid"
 approval uses a private index|env "GIT_INDEX_FILE=$approval_dir/index" git -C "$checkout_root" "$@"
 approval stages the NUL-delimited paths|approval_git --literal-pathspecs add --pathspec-from-file="$verified_paths_file" --pathspec-file-nul
 approval compares the captured tree diff|diff-tree --no-commit-id --no-ext-diff --no-renames --binary -r -p "$triage_start_oid" "$expected_tree"
-commit helper enforces branch and start|The helper locks the stop, checks `stop_branch` and `triage_start_oid`
+commit helper enforces branch and start|Immediately before running `git commit` with hooks enabled, it rechecks the symbolic HEAD and `triage_start_oid`.
 commit helper verifies exact paths|the staged tree to match the approved tree and the exact NUL-delimited paths.
-commit helper recovers the index only|gauntlet_clean_git -C "$checkout_root" read-tree "$triage_start_oid"
+commit helper preserves the index on failure|The helper leaves HEAD and the index as they stand after a failed attempt.
 commit helper recognizes interruption|Exit 3 means HEAD moved. Escalate with reason `interrupted_triage`
-mismatched commit stays pending|Exit 4 leaves the reported commit and the pending stop for operator inspection.
-mismatched commit prints verification evidence|The diagnostic gives the commit OID, expected and actual tree OIDs, and expected and actual parents.
-repair resets with the stop round|--argjson round "$stop_round" '{round: $round, seams: []}'
+mismatched commit stays pending|Exit 4 leaves the commit and the pending stop for operator inspection.
+mismatched commit prints verification evidence|A commit header or ref mismatch reports the observed commit OID and the expected and actual tree, parent and branch-ref OIDs.
+fixer resets before publishing|Under the same lock, it resets the seam tripwire, marks the next ledger epoch, then rechecks symbolic HEAD and publishes `triaged` with path `fixer`, clearing the intent.
 waiver continuation checks branch|For the open stop or the last-round `triaged` or `waived` entry selected for continuation, use the stop branch check.
 triage sidecar reason|with `design_delta_sidecar_reason="root-cause stop escalation is sidecar-only"`
-temporary lock recovery|Stop mutators and ledger initialization share `<ledger-stem>.root-cause-stop.lock` beside the ledger.
+temporary lock recovery|Stop mutators and ledger initialization share `.root-cause-stop.lock` beside the ledger.
 verified claim input|Its only claim input is the conductor's `claimed-findings.jsonl`.
 applier uses bound checkout|cd -- "$checkout_root" || exit 1
 applier uses same Git environment|gauntlet_clean_git_environment "$SKILL_DIR"/scripts/apply-auto-fix-code.sh
+redesign is the only public mark path|`--mark-triaged` accepts only `--path redesign`.
+report validator shared by writers and sink|Validate every selected report as raw UTF-8 JSON with `iconv` and `lib/strict-report.jq` before extracting data.
+branch record stores exact branch name|`stop_branch` is the branch name from `git symbolic-ref HEAD` in that checkout, with the `refs/heads/` prefix removed.
+tracked and untracked coverage|It refuses tracked or untracked changes outside the approved paths
 PINS
 
 # ---------------------------------------------------------------------------
@@ -2770,19 +2767,15 @@ for rs_md in "$SKILL_MD" "$CODEX_SKILL_MD"; do
 		fi
 		assert_grep_fixed "$rs_md" "$rs_needle" "stop round 1 ($rs_label): $rs_name"
 	done <<'PINS'
-stop_branch field|`stop_branch` is the output of `git symbolic-ref --short HEAD` in that checkout. Recording a stop requires a symbolic HEAD. Legacy entries can omit `stop_branch`.
-resume branch check|If the entry has `stop_branch`, require `git symbolic-ref --short HEAD` in the stop's checkout to succeed and equal the stored value exactly. Run that check and the resume HEAD and reachability checks through `gauntlet_clean_git` in the validated ledger checkout root. Refuse recovery on a mismatch or detached HEAD before any state write or gate. Legacy entries without `stop_branch` skip this check.
 no review_scope on stop answers|The stop-answer path never compares `review_scope`.
 helpers enforce the branch|The helpers independently enforce the stop branch for `--begin-triage`, `--reopen`, `--write-triage-report` and both paths of `--mark-triaged`.
 pre-commit branch check|Immediately before committing, reread the guarded stop record and apply the stop branch check to its single open stop.
-reachability on both paths|`--mark-triaged` requires C to be a commit object reachable from HEAD on either path.
 clean tree covers tracked .gauntlet|The clean-tree check covers tracked changes under `.gauntlet` and `.deep-review` and exempts their untracked runtime state.
 keyed report write|then writes `round-N/triage-report-<12hex>.json` atomically using `.triage-report-<12hex>.tmp` in that round.
 strict report input|requires exactly one strict JSON object on stdin
 sink collects after triage|The sink collects this report's `design_deltas` only after the owning stop is `triaged` with `triage_path: fixer` in that round.
 sink selection rule|Select only `triaged` stops with `triage_path: fixer` and `stop_round` equal to that round.
 sink legacy fallback|When exactly one stop qualifies and its per-stop report is absent, accept the legacy `triage-report.json` for that stop. If neither eligible report exists, mark collection incomplete.
-sink requires an array|Both publication and collection require `design_deltas` to be an array when present
 missing required report is unknown|A missing required triage report, an unsafe, non-regular, malformed or unreadable selected report, or a non-array `design_deltas` value makes the whole collection unknown
 sink selects triaged fixer stops|| [.stops[] | select(.status == "triaged" and .triage_path == "fixer") | {key, stop_round}]
 sink reads the keyed report|triage_report="$run_dir/round-$round_i/triage-report-$triage_key.json"
@@ -2861,11 +2854,9 @@ incomplete coverage escalates|report `Decision records: degraded (<reason>)` usi
 deep-review exempt too|The clean-tree check covers tracked changes under `.gauntlet` and `.deep-review` and exempts their untracked runtime state.
 triage report array deltas|requires exactly one strict JSON object on stdin with an array-valued `design_deltas` field when present.
 publication required|Require a successful publication before proceeding.
-shared report parser|The triage-report writer and this sink both use `lib/report-json.py` to reject unpaired Unicode surrogates in keys and values, non-finite numbers and integer tokens longer than 308 digits anywhere in the report.
-repair needs a reachable triage commit|`gauntlet_clean_git merge-base --is-ancestor <oid> HEAD` succeeds). Refuse repair if either check fails.
+repair needs a reachable triage commit|commit object reachable from current HEAD in the bound checkout
 gate checkout through the clean helper|repo_root="$(gauntlet_clean_git rev-parse --show-toplevel)" || exit 1
 PINS
-	assert_not_grep "$rs_md" 'python3 -I -S -c' "stop round 2 ($rs_label): no inline report parser remains beside report-json.py"
 	assert_not_grep "$rs_md" '^ *"[^"]*"/(skills/review-gauntlet/)?scripts/decisions-active\.sh --temp-output' \
 		"stop round 2 ($rs_label): the triage selector never runs with the inherited environment"
 
@@ -2908,7 +2899,6 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'echo "warning: missing quick-mode fixer rep
 while IFS='|' read -r rs_name rs_needle; do
 	assert_grep_fixed "$CODEX_SKILL_MD" "$rs_needle" "stop round 3 (skein-codex): $rs_name"
 done <<'PINS'
-only triage needs Python|Use `python3` only for a selected triage report.
 scope resolution uses bound checkout|local repo_root="${checkout_root:-}"
 sink uses the bound checkout|REPO_ROOT="${checkout_root:-}"
 report root uses the ledger spelling|REPO_ROOT="${ledger_path%/.gauntlet/*}"
@@ -2953,14 +2943,16 @@ rs_writer_fence="$(sed -n '/^  root_cause_args=(/,/^  unreported_root_causes=/p'
 rs_claim_run="$rs_dir/.gauntlet/ledger"
 git init -q "$rs_dir"
 mkdir -p "$rs_claim_run/round-1"
-mv "$rs_dir/annotated-envelope.json" "$rs_claim_run/round-1/"
+printf '%s\n' '{"findings":[{"file":"a.sh","line":1,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"applier","text":"t"}}]}' \
+	>"$rs_claim_run/round-1/annotated-envelope.json"
+printf '%s\n' '[{"file":"a.sh","line":1,"status":"applied"}]' >"$rs_claim_run/round-1/manifest.json"
 cat >"$rs_claim_run/round-1/fixer-report.json" <<'JSON'
-{"claimed":[{"file":"a.sh","line":1,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"first","text":"t"}},{"file":"a.sh","line":2,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"rejected","text":"t"}},{"file":"a.sh","line":3,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"second","text":"t"}}]}
+{"claimed":[{"file":"a.sh","line":1,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"first","text":"t"}},{"file":"a.sh","line":2,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"rejected","text":"t"}},{"file":"a.sh","line":1,"category":"Logic","summary":"shared","root_cause":{"label":"other","mechanism":"second","text":"t"}}]}
 JSON
 rs_capture_claims() {
 	local fence="$1" round_dir="$rs_claim_run/round-1" result
 	result="$(SKILL_DIR="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet" gate_out_dir="$round_dir" \
-		run_dir="$rs_claim_run" round_n=1 verified_fixer_claim_indexes_json='[0,2]' \
+		run_dir="$rs_claim_run" round_n=1 auto_fix_manifest="$round_dir/manifest.json" verified_fixer_claim_indexes_json='[0,2]' \
 		claimed_findings_file="$round_dir/claimed-findings.jsonl" claimed_keys_file="$round_dir/claimed-keys.txt" \
 		bash -euo pipefail -c '. "$SKILL_DIR/lib/state-path-guard.sh"; eval "$1"; eval "$2"; printf "%s\n" "$unreported_root_causes"' \
 		_ "$fence" "$rs_writer_fence")" || return 1
@@ -2968,7 +2960,7 @@ rs_capture_claims() {
 		jq -es 'map(.mechanism) == ["first", "second"]' "$round_dir/root-causes.jsonl" >/dev/null
 }
 if rs_capture_claims "$rs_full_claim_fence"; then
-	pass "Codex root-cause production wiring preserves two verified causes sharing one key"
+	pass "Codex root-cause production wiring preserves two verified causes at the same key and line as an applier claim"
 else
 	fail "Codex root-cause production wiring dropped or substituted a cause"
 fi
@@ -3021,8 +3013,7 @@ rm -rf -- "${rs_dir:?}"
 while IFS='|' read -r rs_name rs_needle; do
 	assert_grep_fixed "$SKILL_MD" "$rs_needle" "stop round 3 (skein): $rs_name"
 done <<'PINS'
-only triage needs Python|Use `python3` only for a selected triage report.
-ordinary reports validate strictly|Validate ordinary fixer reports as raw UTF-8 JSON with `iconv` and `lib/strict-report.jq` before extracting data.
+ordinary reports validate strictly|as raw UTF-8 JSON with `iconv` and `lib/strict-report.jq` before extracting data.
 scope resolution uses bound checkout|local repo_root="${checkout_root:-}"
 sink uses the bound checkout|REPO_ROOT="${checkout_root:-}"
 report root uses the ledger spelling|repo_root="${ledger_path%/.gauntlet/*}"
@@ -3133,6 +3124,220 @@ done
 rm -rf -- "${rs_dir:?}"
 
 echo ""
+probe_reopened_resume() {
+	awk '
+		/^\| Reopened `pending_triage` without `triage_start_oid`/ &&
+			/fixer path at step 4/ && /current HEAD/ && /skip the `stop_head_oid` comparison/ { reopened = NR }
+		/^\| Automatic `pending_triage` without `triage_start_oid`/ {
+			if (!reopened || reopened >= NR) exit 1
+			automatic++
+		}
+		END { if (!reopened || automatic != 2) exit 1 }
+	' "$1"
+}
+
+rs_dir="$(mktemp -d)"
+if probe_reopened_resume "$CODEX_SKILL_MD"; then
+	pass "Codex resume routes a reopened stop directly to the fixer path"
+else
+	fail "Codex resume lacks the reopened stop route"
+fi
+sed '/^| Reopened `pending_triage` without `triage_start_oid`/d' "$CODEX_SKILL_MD" >"$rs_dir/no-reopened-resume.md"
+if probe_reopened_resume "$rs_dir/no-reopened-resume.md"; then
+	fail "Codex resume accepted the missing reopened row"
+else
+	pass "Codex resume catches the missing reopened row"
+fi
+
+probe_closed_resume() {
+	local step repair
+	step="$(grep '^5\. The close helpers' "$1")" || return 1
+	repair="$(grep -E '^\| `triaged` at the last ledger round' "$1")" || return 1
+	[[ "$step" != *--mark-epoch* && "$repair" != *--mark-epoch* && "$repair" != *gauntlet_guarded_atomic_generate* ]]
+}
+if probe_closed_resume "$CODEX_SKILL_MD"; then
+	pass "Codex continuation leaves epoch and seam writes to the close helper"
+else
+	fail "Codex repeats a completed close write"
+fi
+sed '/^| `triaged` at the last ledger round/s/$/ Run --mark-epoch again./' "$CODEX_SKILL_MD" >"$rs_dir/repeated-close.md"
+if probe_closed_resume "$rs_dir/repeated-close.md"; then
+	fail "Codex continuation accepted the repeated epoch write"
+else
+	pass "Codex continuation catches the repeated epoch write"
+fi
+
+assert_grep_fixed "$CODEX_SKILL_MD" 'Before any gate, call `"$SKILL_DIR"/lib/root-cause-stop.sh --repair-triage --ledger "$ledger_path"`' \
+	"Codex closed-stop continuation repairs the ledger before gates"
+assert_grep_fixed "$CODEX_SKILL_MD" 'Call `"$SKILL_DIR"/lib/root-cause-stop.sh --resume-triage --ledger "$ledger_path"`. Exit 0 closes the stop and selects a full pass.' \
+	"Codex pending-stop continuation attempts commit recovery before escalation"
+
+rs_codex_skill="$(dirname "$CODEX_SKILL_MD")"
+rs_publish_fence="$(sed -n '/^bash "\$SKILL_DIR"\/lib\/publish-fixer-report.sh /p' "$CODEX_SKILL_MD")"
+mkdir -p "$rs_dir/shim" "$rs_dir/skill/lib"
+git init -q "$rs_dir"
+cp "$rs_codex_skill/lib/"{state-path-guard.sh,strict-report.jq} "$rs_dir/skill/lib/"
+command -v jq >"$rs_dir/shim/real-jq"
+cat >"$rs_dir/shim/jq" <<'SHIM'
+#!/bin/bash
+real_jq="$(cat "${0%/*}/real-jq")"
+"$real_jq" "$@" || exit $?
+if [[ "$1" == -ejRs && -n "${replace_report:-}" ]]; then
+	# This runs after validation read the bytes and before the caller publishes.
+	printf '%s\n' '{"claimed":[9],"quarantined":[9],"design_deltas":[9]}' >"$replace_report"
+fi
+SHIM
+chmod +x "$rs_dir/shim/jq"
+probe_fixer_publication() (
+	local helper="$1" cell="$2" rc=0
+	local -a reports=("$rs_dir/one.json")
+	[[ -n "$rs_publish_fence" ]] || return 1
+	cp "$helper" "$rs_dir/skill/lib/publish-fixer-report.sh"
+	printf '  {"claimed":[1], "quarantined":[2], "design_deltas":[3]}\r\n\n' >"$rs_dir/one.json"
+	cp "$rs_dir/one.json" "$rs_dir/expected.json"
+	printf '%s\n' '{"claimed":[4],"quarantined":[5],"design_deltas":[6]}' >"$rs_dir/two.json"
+	if [[ "$cell" != single ]]; then reports+=("$rs_dir/two.json"); fi
+	if [[ "$cell" == duplicate ]]; then
+		printf '%s\n' '{"claimed":[],"quarantined":[],"design_deltas":[],"meta":{"n":1,"n":2}}' >"$rs_dir/two.json"
+	fi
+	if [[ "$cell" == nul ]]; then printf '\0' >>"$rs_dir/two.json"; fi
+	rm -f -- "$rs_dir/fixer-report.json"
+	PATH="$rs_dir/shim:$PATH" replace_report="$rs_dir/one.json" SKILL_DIR="$rs_dir/skill" gate_out_dir="$rs_dir" \
+		bash -euo pipefail -c 'fence="$1"; shift; raw_fixer_reports=("$@"); eval "$fence"' \
+		_ "$rs_publish_fence" "${reports[@]}" || rc=$?
+	case "$cell" in
+	single) [[ "$rc" == 0 ]] && cmp -s "$rs_dir/expected.json" "$rs_dir/fixer-report.json" ;;
+	multi)
+		[[ "$rc" == 0 ]] &&
+			jq -e '. == {claimed:[1,4], quarantined:[2,5], design_deltas:[3,6]}' "$rs_dir/fixer-report.json" >/dev/null
+		;;
+	duplicate | nul) [[ "$rc" != 0 && ! -e "$rs_dir/fixer-report.json" ]] ;;
+	esac
+)
+rs_publisher="$rs_codex_skill/lib/publish-fixer-report.sh"
+for rs_cell in single multi duplicate nul; do
+	if probe_fixer_publication "$rs_publisher" "$rs_cell" 2>/dev/null; then
+		pass "Codex fixer publication: $rs_cell"
+	else
+		fail "Codex fixer publication: $rs_cell"
+	fi
+done
+for rs_cell in single multi duplicate; do
+	case "$rs_cell" in
+	single) rs_mutation='s@gauntlet_guarded_atomic_write "\$target" "" fixer-report replace .*@gauntlet_guarded_atomic_generate "$target" "" fixer-report replace cat -- "$1"@' ;;
+	multi)
+		rs_mutation='s#printf .* |#cat -- "$@" |#'
+		;;
+	duplicate) rs_mutation='s/\$raw | strict_report/\$raw | fromjson/' ;;
+	esac
+	sed "$rs_mutation" "$rs_publisher" >"$rs_dir/publisher-mutant.sh"
+	if cmp -s "$rs_publisher" "$rs_dir/publisher-mutant.sh" || ! bash -n "$rs_dir/publisher-mutant.sh" ||
+		probe_fixer_publication "$rs_dir/publisher-mutant.sh" "$rs_cell" 2>/dev/null; then
+		fail "Codex fixer publication: $rs_cell mutation survived"
+	else
+		pass "Codex fixer publication: $rs_cell catches its mutation"
+	fi
+done
+rm -rf -- "${rs_dir:?}"
+
+rs_dir="$(mktemp -d)"
+if probe_reopened_resume "$SKILL_MD"; then
+	pass "Claude resume routes a reopened stop directly to the fixer path"
+else
+	fail "Claude resume lacks the reopened stop route"
+fi
+sed '/^| Reopened `pending_triage` without `triage_start_oid`/d' "$SKILL_MD" >"$rs_dir/no-reopened-resume.md"
+if probe_reopened_resume "$rs_dir/no-reopened-resume.md"; then
+	fail "Claude resume accepted the missing reopened row"
+else
+	pass "Claude resume catches the missing reopened row"
+fi
+if probe_closed_resume "$SKILL_MD"; then
+	pass "Claude continuation leaves epoch and seam writes to the close helper"
+else
+	fail "Claude repeats a completed close write"
+fi
+sed '/^| `triaged` at the last ledger round/s/$/ Run --mark-epoch again./' "$SKILL_MD" >"$rs_dir/repeated-close.md"
+if probe_closed_resume "$rs_dir/repeated-close.md"; then
+	fail "Claude continuation accepted the repeated epoch write"
+else
+	pass "Claude continuation catches the repeated epoch write"
+fi
+
+assert_grep_fixed "$SKILL_MD" 'Before any gate, call `"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/root-cause-stop.sh --repair-triage --ledger "$ledger_path"`' \
+	"Claude closed-stop continuation repairs the ledger before gates"
+assert_grep_fixed "$SKILL_MD" 'Call `"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/root-cause-stop.sh --resume-triage --ledger "$ledger_path"`. Exit 0 closes the stop and selects a full pass.' \
+	"Claude pending-stop continuation attempts commit recovery before escalation"
+
+# The Claude fence names the helper through ${CLAUDE_PLUGIN_ROOT}; it runs
+# against a fixture plugin root so each mutant replaces only the helper.
+rs_claude_publish_fence="$(sed -n '/^bash "\${CLAUDE_PLUGIN_ROOT}"\/skills\/review-gauntlet\/lib\/publish-fixer-report.sh /p' "$SKILL_MD")"
+rs_claude_lib="$(dirname "$SKILL_MD")/lib"
+rs_claude_fixture_lib="$rs_dir/plugin/skills/review-gauntlet/lib"
+mkdir -p "$rs_dir/shim" "$rs_claude_fixture_lib"
+git init -q "$rs_dir"
+cp "$rs_claude_lib/"{state-path-guard.sh,strict-report.jq} "$rs_claude_fixture_lib/"
+command -v jq >"$rs_dir/shim/real-jq"
+cat >"$rs_dir/shim/jq" <<'SHIM'
+#!/bin/bash
+real_jq="$(cat "${0%/*}/real-jq")"
+"$real_jq" "$@" || exit $?
+if [[ "$1" == -ejRs && -n "${replace_report:-}" ]]; then
+	# This runs after validation read the bytes and before the caller publishes.
+	printf '%s\n' '{"claimed":[9],"quarantined":[9],"design_deltas":[9]}' >"$replace_report"
+fi
+SHIM
+chmod +x "$rs_dir/shim/jq"
+probe_claude_fixer_publication() (
+	local helper="$1" cell="$2" rc=0
+	local -a reports=("$rs_dir/one.json")
+	[[ -n "$rs_claude_publish_fence" ]] || return 1
+	cp "$helper" "$rs_claude_fixture_lib/publish-fixer-report.sh"
+	printf '  {"claimed":[1], "quarantined":[2], "design_deltas":[3]}\r\n\n' >"$rs_dir/one.json"
+	cp "$rs_dir/one.json" "$rs_dir/expected.json"
+	printf '%s\n' '{"claimed":[4],"quarantined":[5],"design_deltas":[6]}' >"$rs_dir/two.json"
+	if [[ "$cell" != single ]]; then reports+=("$rs_dir/two.json"); fi
+	if [[ "$cell" == duplicate ]]; then
+		printf '%s\n' '{"claimed":[],"quarantined":[],"design_deltas":[],"meta":{"n":1,"n":2}}' >"$rs_dir/two.json"
+	fi
+	if [[ "$cell" == nul ]]; then printf '\0' >>"$rs_dir/two.json"; fi
+	rm -f -- "$rs_dir/fixer-report.json"
+	PATH="$rs_dir/shim:$PATH" replace_report="$rs_dir/one.json" CLAUDE_PLUGIN_ROOT="$rs_dir/plugin" gate_out_dir="$rs_dir" \
+		bash -euo pipefail -c 'fence="$1"; shift; raw_fixer_reports=("$@"); eval "$fence"' \
+		_ "$rs_claude_publish_fence" "${reports[@]}" || rc=$?
+	case "$cell" in
+	single) [[ "$rc" == 0 ]] && cmp -s "$rs_dir/expected.json" "$rs_dir/fixer-report.json" ;;
+	multi)
+		[[ "$rc" == 0 ]] &&
+			jq -e '. == {claimed:[1,4], quarantined:[2,5], design_deltas:[3,6]}' "$rs_dir/fixer-report.json" >/dev/null
+		;;
+	duplicate | nul) [[ "$rc" != 0 && ! -e "$rs_dir/fixer-report.json" ]] ;;
+	esac
+)
+rs_claude_publisher="$rs_claude_lib/publish-fixer-report.sh"
+for rs_cell in single multi duplicate nul; do
+	if probe_claude_fixer_publication "$rs_claude_publisher" "$rs_cell" 2>/dev/null; then
+		pass "Claude fixer publication: $rs_cell"
+	else
+		fail "Claude fixer publication: $rs_cell"
+	fi
+done
+for rs_cell in single multi duplicate; do
+	case "$rs_cell" in
+	single) rs_mutation='s@gauntlet_guarded_atomic_write "\$target" "" fixer-report replace .*@gauntlet_guarded_atomic_generate "$target" "" fixer-report replace cat -- "$1"@' ;;
+	multi) rs_mutation='s#printf .* |#cat -- "$@" |#' ;;
+	duplicate) rs_mutation='s/\$raw | strict_report/\$raw | fromjson/' ;;
+	esac
+	sed "$rs_mutation" "$rs_claude_publisher" >"$rs_dir/claude-publisher-mutant.sh"
+	if cmp -s "$rs_claude_publisher" "$rs_dir/claude-publisher-mutant.sh" || ! bash -n "$rs_dir/claude-publisher-mutant.sh" ||
+		probe_claude_fixer_publication "$rs_dir/claude-publisher-mutant.sh" "$rs_cell" 2>/dev/null; then
+		fail "Claude fixer publication: $rs_cell mutation survived"
+	else
+		pass "Claude fixer publication: $rs_cell catches its mutation"
+	fi
+done
+rm -rf -- "${rs_dir:?}"
+
 echo "Results: $pass_count passed, $fail_count failed"
 
 if [[ "$fail_count" -gt 0 ]]; then

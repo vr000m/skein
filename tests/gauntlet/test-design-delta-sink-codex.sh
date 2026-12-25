@@ -1398,7 +1398,15 @@ provenance_setup() {
 		;;
 	bad-record) printf '{"v":1,"stops":[\n' >"$1/root-cause-stop.json" ;;
 	ordinary) ;;
-	no-python | scrubbed-env) write_round "$1" 1 "$2-delta" ;;
+	no-python)
+		stops "$1" "$TK1 triaged fixer 1"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" no-python-delta
+		;;
+	scrubbed-env) write_round "$1" 1 "$2-delta" ;;
+	triage-duplicate)
+		stops "$1" "$TK1 triaged fixer 1"
+		printf '%s\n' '{"design_deltas":[],"m":{"n":1,"n":2}}' >"$r1/triage-report-${TK1:0:12}.json"
+		;;
 	not-selected)
 		stops "$1" "$TK1 escalated - 1" "$TK2 waived - 1"
 		triage_report "$r1/triage-report.json" leaked-delta
@@ -1466,7 +1474,7 @@ provenance_expected() {
 		;;
 	scrubbed-env) grep -Fq 'Summary: "scrubbed-env-delta"' "$4" ;;
 	multiple-legacy | missing | two-objects | nan | bad-record | string-round | mismatched-round | unlisted-round | \
-		lone-high | lone-low | lone-key | long-integer | overflow | null-deltas)
+		lone-high | lone-low | lone-key | long-integer | overflow | null-deltas | triage-duplicate)
 		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq legacy-delta "$4"
 		;;
 	ordinary-nan | ordinary-infinity | ordinary-overflow | ordinary-lone-low | ordinary-lone-key | ordinary-duplicate | ordinary-shadowed-nan)
@@ -1529,16 +1537,17 @@ done
 for ordinary_cell in ordinary-nan ordinary-infinity ordinary-overflow ordinary-lone-low ordinary-lone-key ordinary-duplicate ordinary-shadowed-nan; do
 	check "ordinary report rejects ${ordinary_cell#ordinary-}" probe_triage_provenance "$ordinary_cell"
 done
+check "triage report rejects duplicate keys" probe_triage_provenance triage-duplicate
 check "ordinary report with finite numbers publishes its delta" probe_triage_provenance ordinary-finite
 check "ordinary report accepts surrogate pairs and distinct object scopes" probe_triage_provenance ordinary-valid-unicode
 
 normalize_only="$WORKDIR/normalize-only-sink.sh"
 sed 's/strict_report | if has/fromjson | if has/' "$SINK_FN" >"$normalize_only"
-for ordinary_cell in ordinary-lone-low ordinary-duplicate ordinary-shadowed-nan; do
+for ordinary_cell in ordinary-lone-low ordinary-duplicate ordinary-shadowed-nan triage-duplicate; do
 	if probe_triage_provenance "$ordinary_cell" "$normalize_only"; then
-		fail "ordinary report $ordinary_cell normalization mutant survived"
+		fail "report $ordinary_cell normalization mutant survived"
 	else
-		pass "ordinary report $ordinary_cell catches parse-before-validation"
+		pass "report $ordinary_cell catches parse-before-validation"
 	fi
 done
 

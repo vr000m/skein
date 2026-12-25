@@ -473,6 +473,10 @@ validate_common_args() {
 		echo "convergence-ledger: a ledger path cannot end in .findings.json in any letter case (the derived findings file of another ledger): $LEDGER_PATH" >&2
 		exit 2
 	fi
+	if gauntlet_is_stop_lock_ledger "$LEDGER_PATH"; then
+		echo "convergence-ledger: reserved stop-lock ledger name: $LEDGER_PATH" >&2
+		exit 2
+	fi
 	if ! is_nonneg_int "$CAP" || [[ "$CAP" -eq 0 ]]; then
 		echo "convergence-ledger: --cap must be a positive integer (got '${CAP}')" >&2
 		exit 2

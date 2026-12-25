@@ -42,4 +42,6 @@ def strict_report:
 
   tokens as $tokens
   | if $tokens[0] == "{" and after_value($tokens; 0) == ($tokens | length)
-    then fromjson else error("expected one JSON object") end;
+    then fromjson else error("expected one JSON object") end
+  | if has("design_deltas") and (.design_deltas | type) != "array"
+    then error("expected array-valued design_deltas") else . end;

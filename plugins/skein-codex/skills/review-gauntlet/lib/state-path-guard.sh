@@ -556,10 +556,19 @@ gauntlet_state_path_writable() {
 	esac
 }
 
+GAUNTLET_STOP_LOCK_BASENAME=.root-cause-stop.lock
+
+gauntlet_is_stop_lock_ledger() {
+	# APFS can alias ASCII s and k to long s and Kelvin sign respectively.
+	jq -en --arg name "${1##*/}" --arg reserved "$GAUNTLET_STOP_LOCK_BASENAME.json" '
+		($name | ascii_downcase | gsub("\u017f"; "s") | gsub("\u212a"; "k")) == $reserved
+	' >/dev/null
+}
+
 gauntlet_with_stop_lock() (
 	# Init clears the run directory while holding this sibling lock.
 	# Bash 3.2 unwinds function locals before the EXIT trap on an explicit exit.
-	gauntlet_stop_lock="${1%.[jJ][sS][oO][nN]}.root-cause-stop.lock"
+	gauntlet_stop_lock="$(dirname -- "$1")/$GAUNTLET_STOP_LOCK_BASENAME"
 	gauntlet_state_path_writable "$gauntlet_stop_lock" "$2" directory || {
 		printf '%s: unsafe lock path %s\n' "$2" "$gauntlet_stop_lock" >&2
 		exit 1

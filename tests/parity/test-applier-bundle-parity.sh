@@ -225,10 +225,7 @@ fi
 # well as *.sh.
 # findings-ledger.sh derives the read-only per-finding table from the ledger
 # and round files; a drifted copy would change what the terminal summary shows.
-# report-json.py is the one report parser both the triage-report writer and
-# the design-delta sink run, so a drifted copy would let the two boundaries
-# disagree again; the enumeration therefore walks *.py too.
-GAUNTLET_LIB_PARITY_FILES=(run-gate.sh convergence-ledger.sh gate-bounded.sh state-path-guard.sh resolve-plan.sh write-design-deltas.sh ledger-promote.jq findings-ledger.sh write-root-causes.sh root-causes-common.sh root-cause-stop.sh report-json.py strict-report.jq)
+GAUNTLET_LIB_PARITY_FILES=(run-gate.sh convergence-ledger.sh gate-bounded.sh state-path-guard.sh resolve-plan.sh write-design-deltas.sh ledger-promote.jq findings-ledger.sh write-root-causes.sh root-causes-common.sh root-cause-stop.sh strict-report.jq publish-fixer-report.sh)
 for f in "${GAUNTLET_LIB_PARITY_FILES[@]}"; do
 	claude_f="$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/$f"
 	codex_f="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/$f"

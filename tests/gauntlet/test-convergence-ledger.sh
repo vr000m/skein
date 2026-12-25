@@ -2814,7 +2814,7 @@ ut_skill_unit() {
 # shellcheck disable=SC2016  # literal SKILL.md text
 UT_WRITE_ANCHORS=(
 	'**Round OIDs.**'
-	"fixer's JSON report verbatim"
+	'gauntlet_state_path_writable "$gate_out_dir/fixer-report.json" fixer-report'
 	'quarantine.tmp.tool-out.json'
 	'Persist each such open finding'
 	'present-findings.tmp.tool-out.json'
