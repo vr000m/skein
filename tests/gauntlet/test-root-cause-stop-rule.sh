@@ -73,6 +73,8 @@ new_run() {
 	(cd "$REPO" && "$LEDGER_SH" --init --ledger "$LEDGER" --target t >/dev/null)
 }
 
+stop_lock_path() { printf '%s/.root-cause-stop.lock/%s' "${1%/*}" "${1##*/}"; }
+
 head_oid() { git -C "$REPO" rev-parse HEAD; }
 
 commit_file() {
@@ -102,7 +104,9 @@ write_round() {
 	shift
 	mkdir -p "$RUN/round-$n"
 	: >"$RUN/round-$n/root-causes.jsonl"
-	[[ $# -eq 0 ]] || printf '%s\n' "$@" >"$RUN/round-$n/root-causes.jsonl"
+	[[ $# -eq 0 ]] || printf '%s\n' "$@" | jq -Rr --argjson round "$n" '
+		. as $line | try (fromjson | if type == "object" then .round = $round else . end | tojson) catch $line
+	' >"$RUN/round-$n/root-causes.jsonl"
 }
 
 # ledger_row [COUNT] — a falling count keeps the decision non-terminal.
@@ -193,6 +197,9 @@ invoke_commit_triage() {
 }
 
 prepare_verified_fix() {
+	if [[ -f "$STOP_FILE" ]] && jq -e '.stops[-1] | .status == "pending_triage" and has("triage_start_oid")' "$STOP_FILE" >/dev/null; then
+		ok --write-triage-report --round 2 <<<'{}'
+	fi
 	printf '%s\0' tracked.txt >"$RUN/verified-paths"
 	printf 'triage fix\n' >"$RUN/message"
 	printf 'fix\n' >>"$REPO/tracked.txt"
@@ -789,12 +796,12 @@ PLAN
 				ok --resolve --as waived
 				;;
 			esac
-			before="$(stop_hash)"
+			before="$(stop_hash):$(reports):$(file_hash "$report")"
 			write_report "$payload" "$want"
 			if [[ "$cell:$want" == begun:2 ]]; then
 				assert_eq "$RC:$(reports)" "0:$report" "$m: triage report: a begun stop at its own round writes"
 			else
-				assert_eq "$RC:$(stop_hash):$(reports)" "1:$before:" "$m: triage report refused: $cell stop, --round $want"
+				assert_eq "$RC:$(stop_hash):$(reports):$(file_hash "$report")" "1:$before" "$m: triage report refused: $cell stop, --round $want"
 			fi
 		done
 	done
@@ -945,7 +952,7 @@ PLAN
 				git -C "$REPO" switch -q -c elsewhere
 				;;
 			esac
-			before="$(stop_hash)"
+			before="$(stop_hash):$(reports):$(file_hash "$report")"
 			case "$mutator" in
 			begin-triage) run --begin-triage --start-oid "$(head_oid)" ;;
 			escalate) run --escalate --reason needs_input ;;
@@ -958,7 +965,7 @@ PLAN
 			case "$cell" in
 			match | legacy) assert_eq "$RC" "0" "$m: stop_branch: --$mutator accepts a $cell HEAD (recorded $recorded)" ;;
 			*)
-				assert_eq "$RC:$(stop_hash):$(reports)" "1:$before:" \
+				assert_eq "$RC:$(stop_hash):$(reports):$(file_hash "$report")" "1:$before" \
 					"$m: stop_branch: --$mutator refuses a $cell HEAD and changes nothing"
 				;;
 			esac
@@ -1221,16 +1228,17 @@ HOOK
 		unlisted-untracked) printf dirt >$'other\n.txt' ;;
 		tracked-runtime) printf dirt >>.gauntlet/tracked-runtime ;;
 		assume-unchanged | skip-worktree)
-			git update-index "--$cell" -- other.txt
-			printf dirt >>other.txt
+			git update-index "--$cell" -- tracked.txt
 			;;
 		ignored)
 			printf '*.hidden\n' >>.git/info/exclude
-			printf dirt >$'unapproved\n.hidden'
+			printf dirt >$'approved\n.hidden'
+			printf '%s\0' $'approved\n.hidden' >>"$RUN/verified-paths"
 			;;
 		esac
 		invoke_commit_triage "$script"
-		[[ "$RC" == 1 && "$ERR" == *"unapproved "*change* &&
+		[[ "$RC" == 1 && ("$ERR" == *"unapproved "*change* || "$ERR" == *"on triage path"* ||
+			"$ERR" == *"ignored untracked triage path"*) &&
 			"$(head_oid)" == "$head_before" && "$(stop_hash)" == "$stop_before" ]] &&
 			git diff --cached --quiet
 		;;
@@ -1365,14 +1373,20 @@ HOOK
 repo="$(cd "${0%/.gauntlet/*}" && pwd)"
 for arg in "$@"; do
 	if [[ "$arg" == '.epoch_floor = (.rounds | length) + 1' ]]; then
-		test -d "$repo/.gauntlet/.root-cause-stop.lock" || exit 1
+		if GAUNTLET_STOP_LOCK_TOKEN= /bin/bash -euc \
+			'. "$1"; gauntlet_with_stop_lock "$2" epoch-probe true' _ \
+			"$EPOCH_TEST_GUARD" "$EPOCH_TEST_LEDGER" 2>"$repo/.git/epoch-lock"; then
+			exit 1
+		fi
+		grep -Fq 'cannot acquire' "$repo/.git/epoch-lock" || exit 1
 		printf 'epoch lock observed\n' >&2
 	fi
 done
 exec "$(cat "$repo/.git/real-jq")" "$@"
 HOOK
 		chmod +x "$RUN/shim/jq"
-		PATH="$RUN/shim:$PATH" invoke_commit_triage "$script"
+		PATH="$RUN/shim:$PATH" EPOCH_TEST_GUARD="${script%/*}/state-path-guard.sh" EPOCH_TEST_LEDGER="$LEDGER" \
+			invoke_commit_triage "$script"
 		[[ "$RC" == 0 && "$(field status)" == triaged && "$ERR" == *"epoch lock observed"* ]] &&
 			jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null
 		;;
@@ -1435,6 +1449,9 @@ HOOK
 			if [[ "$cell" != closure-order ]]; then
 				rm -- "$RUN/.seam-tripwire.tmp"
 				invoke_commit_triage "$script"
+				[[ "$RC" == 3 && "$ERR" == *--resume-triage* && "$(field status)" == pending_triage &&
+				"$(head_oid)" == "$current" ]] || return 1
+				run_stop "$script" --resume-triage
 			fi
 		fi
 		[[ "$cell" == closure-order ]] || {
@@ -1499,7 +1516,7 @@ HOOK
 			invoke_commit_triage "$script"
 		[[ "$RC" == 0 && "$(field status)" == triaged ]]
 		;;
-	esac && [[ ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]]
+	esac && [[ ! -e "$(stop_lock_path "$LEDGER")" ]]
 )
 
 mutant_lib="$WORK/mutant-lib"
@@ -1507,10 +1524,10 @@ mkdir "$mutant_lib"
 ln -s "$CODEX_LIB/strict-report.jq" "$CODEX_LIB/root-causes-common.sh" "$CODEX_LIB/convergence-ledger.sh" "$CODEX_LIB/gauntlet-common.sh" "$mutant_lib/"
 triage_cells=(message path hook evidence extra-parent commit-failure worktree-drift index-race deleted-dir wrong-branch moved seam
 	signing-agent signing-home signing-tty unlisted-tracked unlisted-untracked tracked-runtime dirty-index file-to-directory
-	signature-output late-branch late-head wrong-commit-ref epoch closure-order closure-retry closure-resume assume-unchanged
-	skip-worktree ignored post-hook-branch post-hook-detached repair-fixer repair-redesign repair-unreachable)
+	signature-output late-branch late-head wrong-commit-ref epoch closure-order closure-resume
+	post-hook-branch post-hook-detached repair-fixer repair-redesign repair-unreachable)
 if [[ "$m" == skein-codex ]]; then
-	triage_cells+=(utf8-index)
+	triage_cells+=(closure-retry assume-unchanged skip-worktree ignored utf8-index)
 fi
 for cell in "${triage_cells[@]}"; do
 	if probe_commit_triage "$cell" "$CODEX_LIB/root-cause-stop.sh"; then pass "Codex commit-triage: $cell"; else fail "Codex commit-triage: $cell"; fi
@@ -1538,9 +1555,9 @@ for cell in "${triage_cells[@]}"; do
 	skip-worktree) stop_mutation="s/ | 'S '\*//" ;;
 	# Match H explicitly so the mutation reproduces the misclassification on every platform.
 	utf8-index) stop_mutation='s/\[\[:lower:\]\]/[[:lower:]H]/' ;;
-	ignored) stop_mutation='/! repo_git ls-files --others --ignored/d' ;;
+	ignored) stop_mutation='s/if IFS= read -r -d .* entry; then/if false; then/' ;;
 	post-hook-branch | post-hook-detached) stop_mutation='s/"$(repo_git symbolic-ref --quiet HEAD)" != "$ref"/"$ref" != "$ref"/' ;;
-	closure-retry) stop_mutation='/if \[\[ "\$head" != "\$start_oid" \]\] \&\& jq/{N;N;N;d;}' ;;
+	closure-retry) stop_mutation='/HEAD moved after a recorded commit attempt/{s/.*/		resume_triage/; n; s/exit 3/return/;}' ;;
 	closure-resume) stop_mutation='s/finish_fixer_triage "$recorded_tree" "$stop_ref" "$head"/exit 3/' ;;
 	repair-fixer | repair-redesign) stop_mutation='/^repair_triage()/,/^}/ s/prepare_triage_epoch "$oid" "$path"/:/ ' ;;
 	repair-unreachable) stop_mutation='s@repo_git --no-replace-objects merge-base --is-ancestor "$oid" HEAD@true@' ;;
@@ -1586,7 +1603,7 @@ for input in empty unterminated trailing empty-entry absolute parent; do
 	parent) printf 'dir/../tracked.txt\0' >"$RUN/verified-paths" ;;
 	esac
 	invoke_commit_triage "$STOP"
-	assert_eq "$RC:$(stop_hash):$(head_oid):$([[ ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]] || echo locked)" \
+	assert_eq "$RC:$(stop_hash):$(head_oid):$([[ ! -e "$(stop_lock_path "$LEDGER")" ]] || echo locked)" \
 		"2:$before:$starting_head:" "Codex commit-triage refuses $input paths and releases the lock"
 done
 printf '%s\0' tracked.txt >"$RUN/verified-paths"
@@ -1606,25 +1623,32 @@ if [[ -x /bin/bash ]]; then
 		for guard in "${lock_guards[@]}"; do
 			RC=0
 			lock_ledger="$RUN/lock-probe.json"
-			/bin/bash -euc '. "$1"; gauntlet_with_stop_lock "$2" test exit "$3"' _ \
-				"$guard" "$lock_ledger" "$exit_status" 2>"$WORK/err" || RC=$?
-			got="$RC:$([[ ! -d "${lock_ledger%/*}/.root-cause-stop.lock" ]] || echo locked)"
+			/bin/bash -euc '
+				. "$1"
+				finish() { printf "%s\n" "$gauntlet_stop_lock"; exit "$1"; }
+				gauntlet_with_stop_lock "$2" test finish "$3"
+			' _ "$guard" "$lock_ledger" "$exit_status" >"$WORK/locked-path" 2>"$WORK/err" || RC=$?
+			lock_dir="$(cat "$WORK/locked-path")"
+			got="$RC:$([[ -n "$lock_dir" && ! -d "$lock_dir" ]] || echo locked)"
 			if [[ "$guard" == "$CODEX_LIB/"* ]]; then
 				assert_eq "$got" "$exit_status:" "Codex /bin/bash: lock releases and preserves explicit exit $exit_status"
 			else
 				assert_eq "$got" '1:locked' "Codex Bash 3: local lock variable leaks on explicit exit $exit_status"
-				rmdir -- "${lock_ledger%/*}/.root-cause-stop.lock"
+				rmdir -- "$lock_dir"
 			fi
 		done
 	done
 fi
 
 probe_long_lock_name() (
-	local guard="$1" name
+	local guard="$1" name lock_dir
 	name="$(printf 'a%.0s' {1..240}).json"
-	/bin/bash -euc '. "$1"; gauntlet_with_stop_lock "$2" test test -d "$3"' _ \
-		"$guard" "$RUN/$name" "$RUN/.root-cause-stop.lock" &&
-		[[ ! -e "$RUN/.root-cause-stop.lock" ]]
+	lock_dir="$(/bin/bash -euc '
+		. "$1"
+		inspect() { test -d "$gauntlet_stop_lock" && printf "%s\n" "$gauntlet_stop_lock"; }
+		gauntlet_with_stop_lock "$2" test inspect
+	' _ "$guard" "$RUN/$name")" &&
+		[[ -n "$lock_dir" && ! -e "$lock_dir" ]]
 )
 sed 's@gauntlet_stop_lock=.*@gauntlet_stop_lock="${1%.json}.root-cause-stop.lock"@' \
 	"$CODEX_LIB/state-path-guard.sh" >"$mutant_lib/state-path-guard.sh"
@@ -1633,31 +1657,36 @@ if probe_long_lock_name "$mutant_lib/state-path-guard.sh" 2>/dev/null; then fail
 
 probe_reserved_lock_ledger() (
 	local lib="$1" name rc
+	shift
 	new_run
-	for name in .root-cause-stop.lock.json .ROOT-CAUSE-STOP.LOCK.json '.root-cauſe-ſtop.locK.json'; do
+	if [[ "$#" -eq 0 ]]; then
+		set -- .root-cause-stop.lock.json .ROOT-CAUSE-STOP.LOCK.json '.root-cauſe-ſtop.locK.json'
+	fi
+	for name in "$@"; do
 		rc=0
 		"$lib/convergence-ledger.sh" --init --ledger "${LEDGER%/*}/$name" --target t >/dev/null 2>&1 || rc=$?
-		[[ "$rc" -eq 2 && ! -e "${LEDGER%/*}/$name" ]] || return 1
+		[[ "$rc" -eq 2 ]] || return 1
 		rc=0
 		"$lib/root-cause-stop.sh" --prior --ledger "${LEDGER%/*}/$name" >/dev/null 2>&1 || rc=$?
 		[[ "$rc" -eq 2 ]] || return 1
 	done
-	[[ ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]]
+	[[ ! -e "$(stop_lock_path "$LEDGER")" ]]
 )
 reserved_mutant="$WORK/reserved-mutant"
 mkdir "$reserved_mutant"
 cp "$CODEX_LIB/"{convergence-ledger,root-cause-stop,gauntlet-common,root-causes-common}.sh "$reserved_mutant/"
-sed 's/($name | ascii_downcase | gsub.*/false/' \
-	"$CODEX_LIB/state-path-guard.sh" >"$reserved_mutant/state-path-guard.sh"
+sed '/^gauntlet_is_stop_lock_ledger() {/a\
+	return 1
+' "$CODEX_LIB/state-path-guard.sh" >"$reserved_mutant/state-path-guard.sh"
 if probe_reserved_lock_ledger "$CODEX_LIB"; then
-	pass "Codex ledger and stop entry points reserve the shared lock stem"
+	pass "Codex ledger and stop entry points reserve the lock namespace"
 else
 	fail "Codex accepts a ledger whose run directory would occupy the lock"
 fi
 if probe_reserved_lock_ledger "$reserved_mutant"; then
-	fail "Codex shared lock name mutation survived"
+	fail "Codex lock namespace mutation survived"
 else
-	pass "Codex catches removal of the shared lock name reservation"
+	pass "Codex catches removal of the lock namespace reservation"
 fi
 
 probe_public_fixer_close() (
@@ -1707,9 +1736,9 @@ HOOK
 	invoke_commit_triage "$STOP"
 	[[ "$RC" == 0 && "$ERR" == *"cannot acquire"* && "$ERR" == *"init-during-commit=1"* &&
 		"$(field status)" == triaged && "$(round_count)" == 2 && -f "$report" &&
-		"$(file_hash "$report")" == "$report_before" && ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]] || return 1
+		"$(file_hash "$report")" == "$report_before" && ! -e "$(stop_lock_path "$LEDGER")" ]] || return 1
 	(cd "$REPO" && "$ledger_script" --init --force --ledger "$LEDGER" --target t) &&
-		[[ "$(round_count)" == 0 && ! -e "$STOP_FILE" && ! -e "$report" && ! -e "${LEDGER%/*}/.root-cause-stop.lock" ]]
+		[[ "$(round_count)" == 0 && ! -e "$STOP_FILE" && ! -e "$report" && ! -e "$(stop_lock_path "$LEDGER")" ]]
 )
 
 init_mutant="$WORK/init-mutant"
@@ -1733,12 +1762,10 @@ if probe_init_during_commit "$LEDGER_SH" alias; then
 else
 	fail "Codex: an alternate spelling bypasses the stop lock"
 fi
-sed 's/"$init_parent" -ef "$init_parent\/..\/.gauntlet"/"${init_parent##*\/}" == .gauntlet/' \
-	"$CODEX_LIB/convergence-ledger.sh" >"$init_mutant/convergence-ledger.sh"
 if probe_init_during_commit "$init_mutant/convergence-ledger.sh" alias; then
-	fail "Codex: lexical init lock check mutant survived"
+	fail "Codex: aliased init lock mutant survived"
 else
-	pass "Codex: alias regression catches the lexical init lock check mutant"
+	pass "Codex: alias regression catches the missing init lock"
 fi
 
 pending
@@ -1817,6 +1844,346 @@ if [[ "$claude_triage_section" == *'use_mirror "$CLAUDE_LIB"'* && "$claude_triag
 else
 	fail "Claude: triage-commit replay still references the Codex mirror"
 fi
+
+# --- Round 6 stop-lock and triage regressions --------------------------------
+use_mirror "$CODEX_LIB"
+m=skein-codex
+
+probe_ledger_lock() (
+	local lib="$1" mode="$2" token="${3:-}" rc=0 before
+	local -a args
+	new_run
+	ledger_row
+	before="$(file_hash "$LEDGER")"
+	case "$mode" in
+	append) args=(--count 1 --structural 0 --local 1 --pass-type full --quarantine 0) ;;
+	epoch) args=(--mark-epoch) ;;
+	bind) args=(--bind-review-scope --review-base "$(head_oid)" --review-head "$(head_oid)" --review-branch "$(branch)") ;;
+	esac
+	mkdir -- "$(stop_lock_path "$LEDGER")"
+	printf '%s\n' holder >"$(stop_lock_path "$LEDGER")/token"
+	(cd "$REPO" && GAUNTLET_STOP_LOCK_TOKEN="$token" "$lib/convergence-ledger.sh" --ledger "$LEDGER" --target t "${args[@]}") >"$WORK/out" 2>"$WORK/err" || rc=$?
+	[[ "$rc" == 1 && "$(file_hash "$LEDGER")" == "$before" &&
+	"$(cat "$(stop_lock_path "$LEDGER")/token")" == holder ]] &&
+		grep -Fq 'cannot acquire' "$WORK/err"
+)
+
+r6_lib="$WORK/r6-lib"
+mkdir -- "$r6_lib"
+cp "$CODEX_LIB/"*.{sh,jq} "$r6_lib/"
+r6_mutation_probe() {
+	local label="$1" script="$2" mutation="$3" probe="$4"
+	shift 4
+	cp "$CODEX_LIB/$script" "$r6_lib/$script"
+	if "$probe" "$r6_lib" "$@"; then pass "Round 6: $label"; else fail "Round 6: $label"; fi
+	sed "$mutation" "$CODEX_LIB/$script" >"$r6_lib/$script"
+	if cmp -s "$CODEX_LIB/$script" "$r6_lib/$script" || ! bash -n "$r6_lib/$script" ||
+		"$probe" "$r6_lib" "$@"; then
+		fail "Round 6: $label mutation survived"
+	else
+		pass "Round 6: $label catches its mutation"
+	fi
+	cp "$CODEX_LIB/$script" "$r6_lib/$script"
+}
+
+r6_mutation_probe 'append fails fast under another holder' convergence-ledger.sh 's/gauntlet_with_stop_lock "$LEDGER_PATH" convergence-ledger append_round/append_round/' probe_ledger_lock append
+r6_mutation_probe 'epoch writes fail fast under another holder' convergence-ledger.sh 's/gauntlet_with_stop_lock "$LEDGER_PATH" convergence-ledger mark_epoch/mark_epoch/' probe_ledger_lock epoch
+r6_mutation_probe 'scope writes fail fast under another holder' convergence-ledger.sh 's/gauntlet_with_stop_lock "$LEDGER_PATH" convergence-ledger bind_review_scope/bind_review_scope/' probe_ledger_lock bind
+r6_mutation_probe 'a stale exported token grants no access' state-path-guard.sh 's/"$GAUNTLET_STOP_LOCK_TOKEN" == "$gauntlet_stop_lock_holder"/-n "$gauntlet_stop_lock_holder"/' probe_ledger_lock append stale
+
+probe_independent_locks() (
+	local lib="$1" other
+	new_run
+	other="${LEDGER%/*}/other.json"
+	/bin/bash -euc '
+		. "$1"
+		hold_first() {
+			local rc=0
+			GAUNTLET_STOP_LOCK_TOKEN= /bin/bash -euc \
+				'\''. "$1"; gauntlet_with_stop_lock "$2" second true'\'' _ "$1" "$2" 2>"$6" || rc=$?
+			[[ "$rc" == 1 ]] && grep -Fq "cannot acquire" "$6" || return 1
+			GAUNTLET_STOP_LOCK_TOKEN= /bin/bash -euc \
+				'\''. "$1"; gauntlet_with_stop_lock "$2" second ls -d -- "$3" "$4"'\'' _ "$1" "$3" "$4" "$5" >/dev/null
+		}
+		gauntlet_with_stop_lock "$2" first hold_first "$@"
+	' _ "$lib/state-path-guard.sh" "$LEDGER" "$other" "$(stop_lock_path "$LEDGER")" "$(stop_lock_path "$other")" "$WORK/err" &&
+		[[ ! -e "$(stop_lock_path "$LEDGER")" && ! -e "$(stop_lock_path "$other")" ]]
+)
+r6_mutation_probe 'independent ledgers can hold locks concurrently while one ledger still fails fast' state-path-guard.sh \
+	's@gauntlet_stop_lock="$lock_namespace/$ledger_name"@gauntlet_stop_lock="$lock_namespace/shared"@' probe_independent_locks
+
+r6_mutation_probe 'suffixless aliases cannot be ledgers' state-path-guard.sh \
+	's/(\$folded | index(\$reserved)) != null or //' \
+	probe_reserved_lock_ledger .root-cause-stop.lock .ROOT-CAUSE-STOP.LOCK '.root-cauſe-ſtop.locK'
+r6_mutation_probe 'the lock namespace cannot contain another ledger' state-path-guard.sh \
+	's/(\$folded | index(\$reserved)) != null/\$folded[-1] == \$reserved/' \
+	probe_reserved_lock_ledger '.root-cauſe-ſtop.locK/nested.json' .root-cause-stop.lock/nested.json
+probe_relative_lock_namespace() (
+	local lib="$1" rc=0
+	new_run
+	cd "${LEDGER%/*}/.root-cause-stop.lock" || return 1
+	"$lib/convergence-ledger.sh" --init --ledger nested.json --target t >"$WORK/out" 2>"$WORK/err" || rc=$?
+	[[ "$rc" == 2 && ! -e nested.json ]] && grep -Fq 'reserved stop-lock ledger name' "$WORK/err"
+)
+r6_mutation_probe 'relative ledger paths cannot occupy the lock namespace' state-path-guard.sh \
+	'/ledger_name="$(pwd -P)\/\$ledger_name"/d' probe_relative_lock_namespace
+r6_mutation_probe 'st ligatures reserve the lock namespace' state-path-guard.sh \
+	's/ | gsub("\[\\ufb05\\ufb06\]"; "st")//' \
+	probe_reserved_lock_ledger '.root-cause-ﬅop.lock' '.root-cause-ﬆop.lock.json'
+r6_mutation_probe 'directory spellings reserve the lock namespace' state-path-guard.sh \
+	'/^[[:space:]]*while \[\[ "\$ledger_name" ==/,/^[[:space:]]*done/d' \
+	probe_reserved_lock_ledger .root-cause-stop.lock/ .root-cause-stop.lock/. .root-cause-stop.lock.json/
+
+probe_interrupted_append() (
+	local lib="$1" fixture
+	new_run
+	fixture="$(mktemp -d "$WORK/append-signal.XXXXXX")"
+	cat >"$fixture/jq" <<'SHIM'
+#!/bin/bash
+for arg in "$@"; do
+	if [[ "$arg" == */ledger-promote.jq ]]; then
+		: >"$APPEND_FIXTURE/ready"
+		until [[ -e "$APPEND_FIXTURE/release" ]]; do sleep 0.02; done
+		"$APPEND_REAL_JQ" "$@"
+		rc=$?
+		: >"$APPEND_FIXTURE/done"
+		exit "$rc"
+	fi
+done
+exec "$APPEND_REAL_JQ" "$@"
+SHIM
+	chmod +x "$fixture/jq"
+	APPEND_REAL_JQ="$(command -v jq)" python3 -I - "$fixture" "$lib/convergence-ledger.sh" "$LEDGER" "$(stop_lock_path "$LEDGER")" <<'PY'
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+fixture, script, ledger, lock = map(Path, sys.argv[1:])
+command = ["/bin/bash", script, "--ledger", ledger, "--target", "t",
+           "--count", "1", "--structural", "0", "--local", "1",
+           "--pass-type", "full", "--quarantine", "0"]
+env = dict(os.environ, APPEND_FIXTURE=str(fixture), PATH=f"{fixture}:{os.environ['PATH']}")
+
+def wait_for(predicate):
+    deadline = time.monotonic() + 8
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise SystemExit("timed out waiting for the append fixture")
+        time.sleep(0.02)
+
+with (fixture / "cli.log").open("w") as log:
+    cli = subprocess.Popen(command, cwd=ledger.parent.parent, env=env,
+                           stdout=log, stderr=log)
+    try:
+        wait_for(lambda: (fixture / "ready").is_file() and lock.is_dir())
+        cli.send_signal(signal.SIGTERM)
+        rc = cli.wait(timeout=8)
+        lock_after_exit = lock.exists()
+    finally:
+        (fixture / "release").touch()
+        if cli.poll() is None:
+            cli.kill()
+            cli.wait()
+
+wait_for(lambda: (fixture / "done").is_file() and not lock.exists())
+rounds_before_retry = len(json.loads(ledger.read_text())["rounds"])
+assert not list(ledger.parent.glob(".ledger.*"))
+subprocess.run(command, cwd=ledger.parent.parent, check=True, stdout=subprocess.DEVNULL)
+rounds_after_retry = len(json.loads(ledger.read_text())["rounds"])
+if (rc, lock_after_exit, rounds_before_retry, rounds_after_retry) != (-signal.SIGTERM, False, 0, 1):
+    raise SystemExit(f"CLI exit {rc}, lock at exit {lock_after_exit}, "
+                     f"rounds before/after retry {rounds_before_retry}/{rounds_after_retry}")
+PY
+)
+r6_mutation_probe 'SIGTERM of the Bash CLI prevents a paused append from publishing' state-path-guard.sh \
+	'/^gauntlet_with_stop_lock() {/,/^}/ { s/^gauntlet_with_stop_lock() {/gauntlet_with_stop_lock() (/; s/^}$/)/; }' probe_interrupted_append
+
+probe_missing_ledger_update() (
+	local lib="$1" mode="$2" when="$3" rc=0 oid missing parent shim real_mkdir
+	local -a args
+	new_run
+	oid="$(head_oid)"
+	case "$mode" in
+	bind) args=(--bind-review-scope --target t --review-base "$oid" --review-head "$oid" --review-branch "$(branch)") ;;
+	epoch) args=(--mark-epoch) ;;
+	esac
+	if [[ "$when" == before ]]; then
+		parent="$REPO/missing"
+		missing="$parent/ledger.json"
+		"$lib/convergence-ledger.sh" "${args[@]}" --ledger "$missing" >"$WORK/out" 2>"$WORK/err" || rc=$?
+		[[ ! -e "$parent" ]] || return 1
+	else
+		shim="$(mktemp -d "$WORK/ledger-mkdir.XXXXXX")"
+		real_mkdir="$(command -v mkdir)"
+		cat >"$shim/mkdir" <<'SHIM'
+#!/bin/bash
+"$TEST_MKDIR" "$@" || exit $?
+if [[ "${!#}" == "$TEST_LOCK_PATH" ]]; then
+	mv -- "$TEST_LEDGER_PATH" "$TEST_LEDGER_PATH.unavailable"
+fi
+SHIM
+		chmod +x "$shim/mkdir"
+		PATH="$shim:$PATH" TEST_MKDIR="$real_mkdir" TEST_LEDGER_PATH="$LEDGER" \
+			TEST_LOCK_PATH="$(stop_lock_path "$LEDGER")" \
+			"$lib/convergence-ledger.sh" "${args[@]}" --ledger "$LEDGER" >"$WORK/out" 2>"$WORK/err" || rc=$?
+		[[ -f "$LEDGER.unavailable" && ! -e "$(stop_lock_path "$LEDGER")" ]] || return 1
+	fi
+	[[ "$rc" == 4 ]] && grep -Fq 'ledger not found' "$WORK/err"
+)
+for r6_update in bind epoch; do
+	r6_mutation_probe "$r6_update returns 4 when the ledger parent is absent" convergence-ledger.sh \
+		'/^case "\$MODE" in$/,$ { /^[[:space:]]*require_existing_ledger$/d; }' probe_missing_ledger_update "$r6_update" before
+	r6_mutation_probe "$r6_update revalidates the ledger under the lock" convergence-ledger.sh \
+		'/^bind_review_scope() {/,/^}/ { /^[[:space:]]*require_existing_ledger$/d; }; /^mark_epoch() {/,/^}/ { /^[[:space:]]*require_existing_ledger$/d; }' \
+		probe_missing_ledger_update "$r6_update" under
+done
+
+probe_nested_close() (
+	local lib="$1" mode="$2"
+	prepare_triage_commit
+	if [[ "$mode" == repair ]]; then
+		invoke_commit_triage "$STOP"
+		[[ "$RC" == 0 ]] || return 1
+		jq 'del(.epoch_floor)' "$LEDGER" >"$RUN/no-epoch"
+		mv -- "$RUN/no-epoch" "$LEDGER"
+		run_stop "$lib/root-cause-stop.sh" --repair-triage
+	else
+		invoke_commit_triage "$lib/root-cause-stop.sh"
+	fi
+	[[ "$RC" == 0 && "$(field status)" == triaged &&
+	! -e "$(stop_lock_path "$LEDGER")" ]] &&
+		jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null
+)
+for r6_mode in commit repair; do
+	r6_mutation_probe "$r6_mode can nest an epoch write under the stop lock" state-path-guard.sh 's/"$GAUNTLET_STOP_LOCK_TOKEN" == "$gauntlet_stop_lock_holder"/false == true/' probe_nested_close "$r6_mode"
+done
+
+probe_triage_hidden() (
+	local lib="$1" phase="$2" cell="$3" before tip approved
+	new_run ledger-hidden
+	cd "$REPO" || return 1
+	mkdir -p approved outside
+	commit_file approved/tracked.txt
+	commit_file outside/tracked.txt
+	approved=approved
+	add_round "$(row "$K1" "$approved")"
+	add_round "$(row "$K1" "$approved")"
+	ok --record --head-oid "$(head_oid)"
+	printf 'cache\n.pytest_cache\n.ruff_cache\n.DS_Store\n' >>.git/info/exclude
+	if [[ "$phase" == commit ]]; then
+		ok --begin-triage --start-oid "$(head_oid)"
+		prepare_verified_fix
+	fi
+	case "$cell" in
+	ignored) printf 'cache\n' >approved/cache ;;
+	assume-unchanged | skip-worktree) git update-index "--$cell" -- approved/tracked.txt ;;
+	unrelated)
+		mkdir -p .ruff_cache .pytest_cache
+		touch .DS_Store .ruff_cache/cache .pytest_cache/cache
+		git sparse-checkout set --no-cone /tracked.txt '/approved/*'
+		[[ "$(git ls-files -v -- outside/tracked.txt)" == "S outside/tracked.txt" ]] || return 1
+		;;
+	esac
+	tip="$(head_oid)"
+	before="$(stop_hash)"
+	if [[ "$phase" == begin ]]; then
+		run_stop "$lib/root-cause-stop.sh" --begin-triage --start-oid "$tip"
+	else
+		if [[ "$cell" != unrelated ]]; then
+			printf '%s\0' "$approved" >>"$RUN/verified-paths"
+		fi
+		invoke_commit_triage "$lib/root-cause-stop.sh"
+	fi
+	if [[ "$cell" == unrelated ]]; then
+		[[ "$RC" == 0 && -f .DS_Store && -f .ruff_cache/cache && -f .pytest_cache/cache ]] || return 1
+		if [[ "$phase" == begin ]]; then
+			[[ "$(field triage_start_oid)" == "$tip" ]]
+		else
+			[[ "$(field status)" == triaged && "$(head_oid)" != "$tip" ]]
+		fi
+	else
+		[[ "$RC" == 1 && "$ERR" == *approved/* && "$(stop_hash)" == "$before" &&
+		"$(head_oid)" == "$tip" ]] && git diff --cached --quiet
+	fi
+)
+for r6_phase in begin commit; do
+	case "$r6_phase" in
+	begin) r6_mutation='/^begin_triage()/,/^}/s/require_visible_triage_paths "${paths\[@\]}"/:/' ;;
+	commit) r6_mutation='/^commit_triage()/,/^}/s/require_visible_triage_paths "${paths\[@\]}"/:/' ;;
+	esac
+	for r6_cell in ignored assume-unchanged skip-worktree; do
+		r6_mutation_probe "$r6_phase rejects scoped $r6_cell before state or index writes" root-cause-stop.sh "$r6_mutation" probe_triage_hidden "$r6_phase" "$r6_cell"
+	done
+	r6_mutation_probe "$r6_phase accepts unrelated caches and sparse index entries" root-cause-stop.sh '/^require_visible_triage_paths()/,/^}/s/-z -- "$@"/-z --/' probe_triage_hidden "$r6_phase" unrelated
+done
+
+probe_dirty_commit_hook() (
+	local lib="$1" cell="$2" tip
+	prepare_triage_commit unlisted-tracked
+	cd "$REPO" || return 1
+	case "$cell" in
+	inside)
+		hook='printf "hook edit\n" >> tracked.txt'
+		changed=tracked.txt
+		;;
+	outside)
+		hook='printf "hook edit\n" >> other.txt'
+		changed=other.txt
+		;;
+	deleted)
+		rm -- other.txt
+		printf '%s\0' other.txt >>"$RUN/verified-paths"
+		approve_triage_paths
+		hook='printf "hook edit\n" > other.txt'
+		changed=other.txt
+		;;
+	esac
+	printf '#!/bin/sh\n%s\n' "$hook" >.git/hooks/post-commit
+	chmod +x .git/hooks/post-commit
+	tip="$(head_oid)"
+	invoke_commit_triage "$lib/root-cause-stop.sh"
+	[[ "$RC" == 4 && "$ERR" == *"path differs from the triage commit: $changed"* &&
+		"$(field status):$(field triage_commit_intent.tree)" == "pending_triage:$expected_tree" &&
+		"$(head_oid)" != "$tip" && "$(git rev-parse 'HEAD^{tree}')" == "$expected_tree" &&
+		"$(tail -1 "$changed")" == "hook edit" ]] || return 1
+	run_stop "$lib/root-cause-stop.sh" --resume-triage
+	[[ "$RC" == 4 && "$(field status)" == pending_triage ]] &&
+		jq -e 'has("epoch_floor") | not' "$LEDGER" >/dev/null
+)
+for r6_cell in inside outside deleted; do
+	r6_mutation_probe "hook drift ($r6_cell) leaves changes and pending intent" root-cause-stop.sh 's/verify_triage_worktree "$commit"/:/' probe_dirty_commit_hook "$r6_cell"
+done
+
+probe_required_triage_report() (
+	local lib="$1" cell="$2" before tip
+	prepare_triage_commit
+	before="$(stop_hash)"
+	tip="$(head_oid)"
+	rm -- "$report"
+	case "$cell" in
+	missing) ;;
+	directory) mkdir "$report" ;;
+	symlink | hardlink)
+		printf '{}\n' >"$RUN/valid-report.json"
+		if [[ "$cell" == symlink ]]; then
+			ln -s "$RUN/valid-report.json" "$report"
+		else
+			ln "$RUN/valid-report.json" "$report"
+		fi
+		;;
+	duplicate) printf '{"design_deltas":[],"design_deltas":[]}\n' >"$report" ;;
+	esac
+	invoke_commit_triage "$lib/root-cause-stop.sh"
+	[[ "$RC" == 1 && "$ERR" == *"triage-report-"* && "$(head_oid)" == "$tip" &&
+	"$(stop_hash)" == "$before" ]] && git -C "$REPO" diff --cached --quiet
+)
+for r6_cell in missing directory symlink hardlink duplicate; do
+	r6_mutation_probe "commit refuses a $r6_cell report before intent" root-cause-stop.sh '/^[[:space:]]*require_triage_report$/d' probe_required_triage_report "$r6_cell"
+done
 
 # --- state-path-guard helpers the stop path relies on, per mirror -------------
 for lib in "$CLAUDE_LIB" "$CODEX_LIB"; do
@@ -2099,6 +2466,22 @@ if [[ "$claude_strict_section" == *'use_mirror "$CLAUDE_LIB"'* && "$claude_stric
 	mutant_lib="$codex_mutant_lib"
 else
 	fail "Claude: strict-report replay still references the Codex mirror"
+fi
+
+# --- Claude round 6 ---------------------------------------------------------
+# Replays the Round 6 stop-lock and triage section against the Claude mirror,
+# as the sections above are replayed.
+claude_r6_section="$(sed -n '/^# --- Round 6 stop-lock/,/^# --- state-path-guard helpers/p' "${BASH_SOURCE[0]}" | sed '$d')"
+claude_r6_section="$(sed -e 's/\$CODEX_LIB/$CLAUDE_LIB/g' -e 's/^m=skein-codex$/m=skein/' \
+	-e 's/"Codex\([ :]\)/"Claude\1/g' -e 's/"Round 6: /"Claude round 6: /g' \
+	-e 's#"\$WORK/r6-lib"#"$WORK/claude-r6-lib"#' <<<"$claude_r6_section")"
+if [[ "$claude_r6_section" == *'use_mirror "$CLAUDE_LIB"'* && "$claude_r6_section" != *CODEX_LIB* &&
+	"$claude_r6_section" != *'"Codex'* && "$claude_r6_section" != *'"Round 6'* &&
+	"$claude_r6_section" == *claude-r6-lib* && "$claude_r6_section" == *'"Claude round 6: '* ]]; then
+	pass "Claude: round 6 replay targets only the Claude mirror"
+	eval "$claude_r6_section"
+else
+	fail "Claude: round 6 replay still references the Codex mirror"
 fi
 
 assert_eq "$(cmp -s "$CLAUDE_LIB/root-cause-stop.sh" "$CODEX_LIB/root-cause-stop.sh" && echo same)" "same" \

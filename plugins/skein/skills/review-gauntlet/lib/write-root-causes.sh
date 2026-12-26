@@ -94,26 +94,27 @@ excluded="$(keyed_rows "$round_dir/quarantine.jsonl")" || exit 1
 open_keys="$(keyed_rows "$run_dir/open-guardrail8.jsonl")" || exit 1
 excluded+=$'\n'"$open_keys"
 
-applied_claims=""
-if [[ -n "$manifest" ]]; then
-	input_present "$manifest" || fail "file not found: $manifest"
-	envelope="$round_dir/annotated-envelope.json"
-	if input_present "$envelope"; then
-		applied_claims="$("$CLAIMED_FINDINGS" --envelope "$envelope" --manifest "$manifest")" ||
-			fail "cannot join the applier's findings from $manifest and $envelope"
+applier_claims() {
+	if [[ -n "$manifest" ]]; then
+		input_present "$manifest" || fail "file not found: $manifest"
+		local envelope="$round_dir/annotated-envelope.json"
+		if input_present "$envelope"; then
+			"$CLAIMED_FINDINGS" --envelope "$envelope" --manifest "$manifest" ||
+				fail "cannot join the applier's findings from $manifest and $envelope"
+		fi
 	fi
-fi
+}
 
 report="$round_dir/claimed-findings.jsonl"
 input_present "$report" || fail "file not found: $report"
 # The conductor appends fixer claims after the applier claims. Remove one
 # occurrence of each full applier object, preserving the other claims even
 # when file, line, and key all match.
-claims="$(jq -cRs --arg applied "$applied_claims" '
+claims="$(applier_claims | jq -cRs --slurpfile applied /dev/stdin '
+  def claim: if type == "object" then . else error("invalid claim") end;
   def objects:
-    [split("\n")[] | select(test("^[ \t\r]*$") | not) | fromjson
-     | if type == "object" then . else error("invalid claim") end];
-  reduce ($applied | objects[]) as $owned (objects;
+    [split("\n")[] | select(test("^[ \t\r]*$") | not) | fromjson | claim];
+  reduce ($applied[] | claim) as $owned (objects;
     index($owned) as $i | if $i == null then . else del(.[$i]) end)
   | .[]
 ' "$report")" || fail "invalid verified claims at $report"

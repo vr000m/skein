@@ -655,10 +655,27 @@ root_cause_space() {
 	run_findings "$lib" --ledger "$L"
 	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}a claiming round's file without a row for the finding leaves the key null"
 
-	# The reader takes a row's round from its directory, not from the row.
-	rc_row "$d4" "$knew" 1 >"$R/round-3/root-causes.jsonl"
-	run_findings "$lib" --ledger "$L"
-	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "\"$knew\"" "${p}a row's own round field does not move it to another round"
+	if [[ "$lib" == "$CODEX_LIB" ]]; then
+		rc_row "$d4" "$knew" 1 >"$R/round-3/root-causes.jsonl"
+		run_findings "$lib" --ledger "$L"
+		assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}a copied row from the wrong round supplies no key"
+		if [[ "$ERR" == *"skipping 1 malformed row(s)"* ]]; then
+			pass "${p}a row with a mismatched round is warned about"
+		else
+			fail "${p}a row with a mismatched round was not warned about (err='$ERR')"
+		fi
+	fi
+	if [[ "$lib" == "$CLAUDE_LIB" ]]; then
+		rc_row "$d4" "$knew" 1 >"$R/round-3/root-causes.jsonl"
+		run_findings "$lib" --ledger "$L"
+		assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}a copied row from the wrong round supplies no key"
+		if [[ "$ERR" == *"skipping 1 malformed row(s)"* ]]; then
+			pass "${p}a row with a mismatched round is warned about"
+		else
+			fail "${p}a row with a mismatched round was not warned about (err='$ERR')"
+		fi
+	fi
+	rc_row "$d4" "$knew" 3 >"$R/round-3/root-causes.jsonl"
 
 	# --- only ledger-listed rounds are read --------------------------------
 	mkdir -p "$R/round-4"

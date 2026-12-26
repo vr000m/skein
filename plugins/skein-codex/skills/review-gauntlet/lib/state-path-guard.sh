@@ -38,7 +38,8 @@
 #   gauntlet_checkout_ledger_path <ledger>
 #     Guard an existing ledger in that checkout and print its canonical path.
 #   gauntlet_with_stop_lock <ledger> <label> <command> [args...]
-#     Serialize stop mutations and ledger initialization.
+#     Serialize writes to one ledger and its stop state. Use as the CLI's
+#     final operation so its EXIT trap releases the lock in the same process.
 #   gauntlet_guarded_atomic_write <target> <temp> <label> <replace|once> <payload>
 #     Atomically publish the payload via a guarded, exclusively created temp.
 #   gauntlet_guarded_atomic_generate <target> <temp> <label> <replace|once> <producer> [args...]
@@ -559,28 +560,85 @@ gauntlet_state_path_writable() {
 GAUNTLET_STOP_LOCK_BASENAME=.root-cause-stop.lock
 
 gauntlet_is_stop_lock_ledger() {
-	# APFS can alias ASCII s and k to long s and Kelvin sign respectively.
-	jq -en --arg name "${1##*/}" --arg reserved "$GAUNTLET_STOP_LOCK_BASENAME.json" '
-		($name | ascii_downcase | gsub("\u017f"; "s") | gsub("\u212a"; "k")) == $reserved
+	local ledger_name="$1"
+	[[ "$ledger_name" == /* ]] || ledger_name="$(pwd -P)/$ledger_name"
+	while [[ "$ledger_name" == */ || "$ledger_name" == */. ]]; do
+		ledger_name="${ledger_name%/.}"
+		ledger_name="${ledger_name%/}"
+	done
+	# APFS folds long s, the Kelvin sign and both st ligatures to ASCII.
+	jq -en --arg name "$ledger_name" --arg reserved "$GAUNTLET_STOP_LOCK_BASENAME" '
+		($name | ascii_downcase | gsub("\u017f"; "s") | gsub("\u212a"; "k") | gsub("[\ufb05\ufb06]"; "st") | split("/")) as $folded
+		| ($folded | index($reserved)) != null or $folded[-1] == ($reserved + ".json")
 	' >/dev/null
 }
 
-gauntlet_with_stop_lock() (
-	# Init clears the run directory while holding this sibling lock.
-	# Bash 3.2 unwinds function locals before the EXIT trap on an explicit exit.
-	gauntlet_stop_lock="$(dirname -- "$1")/$GAUNTLET_STOP_LOCK_BASENAME"
-	gauntlet_state_path_writable "$gauntlet_stop_lock" "$2" directory || {
+# Standalone ledgers can live outside Git. Only use the filesystem guard
+# there when every ancestor is accessible and there is no checkout boundary.
+gauntlet_stop_lock_outside_checkout() {
+	local candidate
+	candidate="$(CDPATH='' cd -- "$1" && pwd -P)" || return 1
+	while :; do
+		[[ -x "$candidate" && ! -e "$candidate/.git" && ! -L "$candidate/.git" ]] || return 1
+		[[ "$candidate" != / ]] || break
+		candidate="${candidate%/*}"
+		[[ -n "$candidate" ]] || candidate=/
+	done
+	! gauntlet_clean_git -C "$1" rev-parse --git-dir >/dev/null 2>&1
+}
+
+gauntlet_release_stop_lock() {
+	if [[ "$gauntlet_stop_lock_owned" == true ]]; then
+		rm -f -- "$gauntlet_stop_lock_token_file"
+		rmdir -- "$gauntlet_stop_lock"
+	fi
+}
+
+gauntlet_with_stop_lock() {
+	local ledger_parent lock_namespace ledger_name="${1##*/}" guard_rc=0
+	[[ -n "$ledger_name" && "$ledger_name" != . && "$ledger_name" != .. ]] || return 1
+	ledger_parent="$(dirname -- "$1")"
+	lock_namespace="$ledger_parent/$GAUNTLET_STOP_LOCK_BASENAME"
+	# Reuse the basename under the reserved directory so the filesystem
+	# applies the same length and filename-equivalence rules to both paths.
+	gauntlet_stop_lock="$lock_namespace/$ledger_name"
+	# Bash 3.2 unwinds function locals before EXIT on an explicit exit.
+	gauntlet_stop_lock_owned=false
+	gauntlet_state_path_writable "$gauntlet_stop_lock" "$2" directory || guard_rc=$?
+	if [[ "$guard_rc" -ne 0 ]] &&
+		! { [[ "$guard_rc" -eq 4 ]] && gauntlet_stop_lock_outside_checkout "$ledger_parent"; }; then
 		printf '%s: unsafe lock path %s\n' "$2" "$gauntlet_stop_lock" >&2
-		exit 1
-	}
-	(umask 077 && mkdir -- "$gauntlet_stop_lock") || {
+		return 1
+	fi
+	gauntlet_stop_lock_token_file="$gauntlet_stop_lock/token"
+	if [[ -n "${GAUNTLET_STOP_LOCK_TOKEN:-}" && ! -L "$gauntlet_stop_lock_token_file" &&
+		-f "$gauntlet_stop_lock_token_file" ]] &&
+		IFS= read -r gauntlet_stop_lock_holder <"$gauntlet_stop_lock_token_file" &&
+		[[ "$GAUNTLET_STOP_LOCK_TOKEN" == "$gauntlet_stop_lock_holder" ]]; then
+		shift 2
+		"$@"
+		return
+	fi
+	(umask 077 && [[ -d "$ledger_parent" ]] && mkdir -p -- "$lock_namespace" && mkdir -- "$gauntlet_stop_lock") || {
 		printf '%s: cannot acquire %s\n' "$2" "$gauntlet_stop_lock" >&2
-		exit 1
+		return 1
 	}
-	trap 'rmdir -- "$gauntlet_stop_lock"' EXIT
+	gauntlet_stop_lock_owned=true
+	trap gauntlet_release_stop_lock EXIT
+	if ! GAUNTLET_STOP_LOCK_TOKEN="$(od -An -N 32 -tx1 /dev/urandom | tr -d '[:space:]')" ||
+		[[ ! "$GAUNTLET_STOP_LOCK_TOKEN" =~ ^[0-9a-f]{64}$ ]] ||
+		! (
+			umask 077
+			set -C
+			printf '%s\n' "$GAUNTLET_STOP_LOCK_TOKEN" >"$gauntlet_stop_lock_token_file"
+		); then
+		printf '%s: cannot create a holder token for %s\n' "$2" "$gauntlet_stop_lock" >&2
+		return 1
+	fi
+	export GAUNTLET_STOP_LOCK_TOKEN
 	shift 2
 	"$@"
-)
+}
 
 gauntlet_guarded_atomic_write() {
 	[[ "$#" -eq 5 ]] || return 1

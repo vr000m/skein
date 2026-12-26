@@ -2997,6 +2997,95 @@ for rc_mirror in "Claude:$LEDGER_SCRIPT" "Codex:$CODEX_LEDGER_SCRIPT"; do
 	done
 done
 
+probe_publisher_temp_cleanup() {
+	local script="$1" mode="$2" name="$3" repo ledger round rc=0
+	repo="$(mktemp -d)"
+	TMP_DIRS+=("$repo")
+	repo="$(cd "$repo" && pwd -P)"
+	git init -q "$repo"
+	ledger="$repo/.gauntlet/ledger-publisher.json"
+	round="${ledger%.json}/round-1"
+	if [[ "$mode" == prepare ]]; then
+		(cd "$repo" && "$script" --init --ledger "$ledger" --target fresh) >"$TMP_SINK" 2>&1 || return 1
+	fi
+	mkdir -p "$round"
+	printf 'partial report\n' >"$round/$name"
+	if [[ "$mode" == prepare ]]; then
+		(cd "$repo" && "$script" --prepare-round 1 --ledger "$ledger") >"$TMP_SINK" 2>&1 || rc=$?
+	else
+		(cd "$repo" && "$script" --init --ledger "$ledger" --target fresh) >"$TMP_SINK" 2>&1 || rc=$?
+	fi
+	case "$name:$mode" in
+	.gauntlet-write.*.extra:prepare) [[ "$rc" == 1 && "$(cat "$round/$name")" == "partial report" ]] ;;
+	.gauntlet-write.*.extra:init) [[ "$rc" == 0 && "$(cat "$round/$name")" == "partial report" ]] ;;
+	*) [[ "$rc" == 0 && ! -e "$round/$name" ]] ;;
+	esac
+}
+
+r6_ledger_mutant="$(mktemp -d)"
+TMP_DIRS+=("$r6_ledger_mutant")
+cp "$CODEX_LEDGER_LIB/"{gauntlet-common,state-path-guard}.sh "$r6_ledger_mutant/"
+r6_mutant_script="$r6_ledger_mutant/convergence-ledger.sh"
+for r6_mode in init prepare; do
+	for r6_cell in owned unknown; do
+		case "$r6_cell" in
+		owned)
+			r6_name=.gauntlet-write.241.331.145
+			r6_mutation='s/|\\.gauntlet-write\\.\[0-9\]+\\.\[0-9\]+\\.\[0-9\]+//'
+			;;
+		unknown)
+			r6_name=.gauntlet-write.241.331.145.extra
+			r6_mutation='/triage-report-\[0-9a-f\]/s/|\\.gauntlet-write.*/|\\.gauntlet-write.*)$ ]] || return 1 ;; /'
+			;;
+		esac
+		if probe_publisher_temp_cleanup "$CODEX_LEDGER_SCRIPT" "$r6_mode" "$r6_name"; then
+			pass "Codex $r6_mode handles $r6_cell publisher temp names"
+		else
+			fail "Codex $r6_mode mishandles $r6_cell publisher temp names: $(cat "$TMP_SINK")"
+		fi
+		sed "$r6_mutation" "$CODEX_LEDGER_SCRIPT" >"$r6_mutant_script"
+		chmod +x "$r6_mutant_script"
+		if cmp -s "$CODEX_LEDGER_SCRIPT" "$r6_mutant_script" || ! bash -n "$r6_mutant_script" ||
+			probe_publisher_temp_cleanup "$r6_mutant_script" "$r6_mode" "$r6_name"; then
+			fail "Codex $r6_mode $r6_cell publisher temp mutation survived"
+		else
+			pass "Codex $r6_mode catches the $r6_cell publisher temp mutation"
+		fi
+	done
+done
+
+claude_r6_ledger_mutant="$(mktemp -d)"
+TMP_DIRS+=("$claude_r6_ledger_mutant")
+cp "${LEDGER_SCRIPT%/*}/"{gauntlet-common,state-path-guard}.sh "$claude_r6_ledger_mutant/"
+claude_r6_mutant_script="$claude_r6_ledger_mutant/convergence-ledger.sh"
+for r6_mode in init prepare; do
+	for r6_cell in owned unknown; do
+		case "$r6_cell" in
+		owned)
+			r6_name=.gauntlet-write.241.331.145
+			r6_mutation='s/|\\.gauntlet-write\\.\[0-9\]+\\.\[0-9\]+\\.\[0-9\]+//'
+			;;
+		unknown)
+			r6_name=.gauntlet-write.241.331.145.extra
+			r6_mutation='/triage-report-\[0-9a-f\]/s/|\\.gauntlet-write.*/|\\.gauntlet-write.*)$ ]] || return 1 ;; /'
+			;;
+		esac
+		if probe_publisher_temp_cleanup "$LEDGER_SCRIPT" "$r6_mode" "$r6_name"; then
+			pass "Claude $r6_mode handles $r6_cell publisher temp names"
+		else
+			fail "Claude $r6_mode mishandles $r6_cell publisher temp names: $(cat "$TMP_SINK")"
+		fi
+		sed "$r6_mutation" "$LEDGER_SCRIPT" >"$claude_r6_mutant_script"
+		chmod +x "$claude_r6_mutant_script"
+		if cmp -s "$LEDGER_SCRIPT" "$claude_r6_mutant_script" || ! bash -n "$claude_r6_mutant_script" ||
+			probe_publisher_temp_cleanup "$claude_r6_mutant_script" "$r6_mode" "$r6_name"; then
+			fail "Claude $r6_mode $r6_cell publisher temp mutation survived"
+		else
+			pass "Claude $r6_mode catches the $r6_cell publisher temp mutation"
+		fi
+	done
+done
+
 # --- epoch_floor and --mark-epoch (root-cause stop rule, Phase 3) -----------
 # A post-triage fix lands outside any round, so only epoch_floor can keep the
 # rounds before it from counting toward a stall.

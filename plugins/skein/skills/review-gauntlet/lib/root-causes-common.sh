@@ -8,8 +8,7 @@
 #
 # Provides:
 #   root_causes_read_round <run-dir> <round>
-#     Prints the round's usable rows as JSON Lines, with `round` set to
-#     <round>. A missing file prints nothing. A file that is a symlink, is not
+#     Prints the round's usable version-1 rows as JSON Lines. A missing file prints nothing. A file that is a symlink, is not
 #     a regular file or cannot be read is warned about and not read. Blank
 #     lines are skipped; malformed rows are warned about and skipped.
 #     Returns 1 only when the read itself fails.
@@ -31,15 +30,14 @@ root_causes_read_round() {
 			"test-gap", "other"];
 		[split("\n")[] | select(test("^[ \t\r]*$") | not) | (try fromjson catch null)] as $all
 		| [$all[]
-			| select(type == "object"
+			| select(type == "object" and .v == 1 and .round == $round
 				and (.finding_key | text and test("\\A[0-9a-f]{40}\\z"))
 				and (.file | text)
 				and (.root_cause_key | text and test("\\A[0-9a-f]{64}\\z"))
 				and (.label as $label | labels | index([$label]) != null)
 				and (.text | text and (explode | all(. != 0)))
 				and (.mechanism | text and utf8bytelength <= 120
-					and (explode | all(. != 0)) and test("[A-Za-z0-9]")))
-			| .round = $round] as $good
+					and (explode | all(. != 0)) and test("[A-Za-z0-9]")))] as $good
 		| (($all | length) - ($good | length)), $good[]
 	' "$file")" || return 1
 	skipped="${out%%$'\n'*}"

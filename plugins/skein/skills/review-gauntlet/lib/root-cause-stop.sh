@@ -25,8 +25,8 @@
 # stop (pending_triage or escalated). Repair operates on a last-round triaged
 # stop. Embed rendered JSON directly in prompts so its escapes stay intact.
 # Exit 0 on success, 1 on a refused transition or a state/I/O error, 2 on
-# invalid arguments. The fixer close modes also exit 3 for interrupted triage
-# without a candidate commit and 4 when the candidate cannot be verified.
+# invalid arguments. Exit 3 means interrupted triage or recovery must use
+# --resume-triage. Exit 4 means the candidate or the checkout failed verification.
 # shellcheck disable=SC2016  # jq programs use jq variables, not shell variables.
 
 set -euo pipefail
@@ -397,7 +397,8 @@ require_automatic_stop_head() {
 }
 
 begin_triage() {
-	local head end_oid
+	local head end_oid cluster_paths entry
+	local -a paths=()
 	load_open_stop
 	require_status pending_triage
 	require_stop_branch
@@ -409,6 +410,18 @@ begin_triage() {
 		require_automatic_stop_head "$head"
 		end_oid="$(stop_round_oid "$round" end_oid)" || exit 1
 		[[ -n "$end_oid" ]] || fail "entry check failed: round $round has no end_oid"
+	fi
+	# Before dispatch, only the cluster paths are known. Commit checks the full
+	# verified change set, including any paths the fixer adds to its scope.
+	cluster_paths="$(jq -ce '.cluster.files // [] | select(type == "array")
+		| map(select(type == "string" and length > 0 and (contains("\u0000") | not)
+			and (startswith("/") | not) and (split("/") | index("..") == null)))' <<<"$open")" ||
+		fail "cannot read the cluster paths"
+	while IFS= read -r -d '' entry; do
+		paths+=("$entry")
+	done < <(jq -j '.[] | ., "\u0000"' <<<"$cluster_paths")
+	if [[ "${#paths[@]}" -gt 0 ]]; then
+		require_visible_triage_paths "${paths[@]}"
 	fi
 	update_open_stop '.triage_start_oid = $oid' --arg oid "$head_oid"
 }
@@ -494,13 +507,7 @@ require_approved_worktree_paths() {
 	local kind="$1" changed approved
 	shift
 	while IFS= read -r -d '' changed; do
-		if [[ "$kind" == "flagged index" ]]; then
-			case "$changed" in
-			[[:lower:]]' '* | 'S '*) changed="${changed:2}" ;;
-			*) continue ;;
-			esac
-		fi
-		if [[ ("$kind" == untracked || "$kind" == ignored) && ("$changed" == .gauntlet/* || "$changed" == .deep-review/*) ]]; then
+		if [[ "$kind" == untracked && ("$changed" == .gauntlet/* || "$changed" == .deep-review/*) ]]; then
 			continue
 		fi
 		for approved in "$@"; do
@@ -509,6 +516,54 @@ require_approved_worktree_paths() {
 		printf 'root-cause-stop: unapproved %s change: %q\n' "$kind" "$changed" >&2
 		return 1
 	done
+}
+
+require_visible_triage_paths() {
+	if ! repo_git --literal-pathspecs ls-files -v -z -- "$@" | (
+		while IFS= read -r -d '' entry; do
+			case "$entry" in
+			[[:lower:]]' '* | 'S '*)
+				printf 'root-cause-stop: flagged index entry on triage path: %q\n' "${entry:2}" >&2
+				exit 1
+				;;
+			esac
+		done
+	) then
+		fail "cannot verify index entries on the triage paths"
+	fi
+	if ! repo_git --literal-pathspecs ls-files --others --ignored --exclude-standard -z -- "$@" | (
+		if IFS= read -r -d '' entry; then
+			printf 'root-cause-stop: ignored untracked triage path: %q\n' "$entry" >&2
+			exit 1
+		fi
+	); then
+		fail "cannot verify ignored files on the triage paths"
+	fi
+}
+
+report_triage_drift() {
+	local changed dirty=0
+	while IFS= read -r -d '' changed; do
+		printf 'root-cause-stop: path differs from the triage commit: %q\n' "$changed" >&2
+		dirty=1
+	done
+	return "$dirty"
+}
+
+verify_triage_worktree() {
+	local oid="$1" deleted
+	if ! {
+		repo_git diff --cached --name-only --no-renames --ignore-submodules=none -z "$oid" -- &&
+			repo_git diff --name-only --no-renames --ignore-submodules=none -z -- &&
+			repo_git diff-tree --no-commit-id --no-renames --diff-filter=D --name-only -r -z "$start_oid" "$oid" |
+			while IFS= read -r -d '' deleted; do
+				# A hook can recreate an approved deletion as an untracked file.
+				repo_git --literal-pathspecs ls-files --others -z -- "$deleted" || exit 1
+			done
+	} | report_triage_drift; then
+		printf 'root-cause-stop: cannot verify the working tree at %s; stop remains pending\n' "$oid" >&2
+		exit 4
+	fi
 }
 
 require_triage_start_head() {
@@ -560,6 +615,7 @@ finish_fixer_triage() {
 		exit 4
 	fi
 	triage_head_matches "$stop_ref" "$commit" || exit 4
+	verify_triage_worktree "$commit"
 	close_triage "$commit" fixer "$stop_ref"
 	printf '%s\n' "$commit"
 }
@@ -576,7 +632,6 @@ resume_triage() {
 	fi
 	recorded_tree="$(jq -r .triage_commit_intent.tree <<<"$open")"
 	stop_ref="$(jq -r .triage_commit_intent.ref <<<"$open")"
-	[[ -z "$expected_tree" || "$expected_tree" == "$recorded_tree" ]] || fail "retry must use the recorded triage tree"
 	finish_fixer_triage "$recorded_tree" "$stop_ref" "$head"
 }
 
@@ -589,8 +644,8 @@ commit_triage() {
 	[[ -n "$start_oid" ]] || fail "refusing --commit-triage: triage was not begun"
 	head="$(repo_git rev-parse --verify HEAD)" || fail "cannot read HEAD of $repo_root"
 	if [[ "$head" != "$start_oid" ]] && jq -e 'has("triage_commit_intent")' <<<"$open" >/dev/null; then
-		resume_triage
-		return
+		printf 'root-cause-stop: HEAD moved after a recorded commit attempt. Use --resume-triage to verify and close the stop.\n' >&2
+		exit 3
 	fi
 	gauntlet_assert_no_symlink "$paths_file" root-cause-stop || exit 1
 	[[ -f "$paths_file" && -r "$paths_file" ]] || fail "expected a readable paths file"
@@ -611,9 +666,9 @@ commit_triage() {
 		fail "--expected-tree does not name a tree object"
 	repo_git diff --cached --quiet --ignore-submodules=none "$start_oid" -- ||
 		fail "expected an unchanged index before staging"
-	if ! repo_git ls-files -v -z -- | require_approved_worktree_paths "flagged index" "${paths[@]}" ||
-		! repo_git ls-files --others --ignored --exclude-standard -z -- | require_approved_worktree_paths ignored ||
-		! repo_git diff --name-only --no-renames --ignore-submodules=none -z "$start_oid" -- |
+	require_visible_triage_paths "${paths[@]}"
+	require_triage_report
+	if ! repo_git diff --name-only --no-renames --ignore-submodules=none -z "$start_oid" -- |
 		require_approved_worktree_paths tracked "${paths[@]}" ||
 		! repo_git ls-files --others --exclude-standard -z -- |
 		require_approved_worktree_paths untracked "${paths[@]}"; then
@@ -666,6 +721,22 @@ resolve() {
 	update_open_stop '.status = "waived" | .triage_round = .stop_round | del(.triage_commit_intent)'
 }
 
+triage_report_key_prefix() {
+	jq -er '.key | select(test("\\A[0-9a-f]{64}\\z")) | .[0:12]' <<<"$open" ||
+		fail "invalid stop key in $stop_file"
+}
+
+require_triage_report() {
+	local key_prefix report
+	key_prefix="$(triage_report_key_prefix)" || exit 1
+	report="$run_dir/round-$round/triage-report-$key_prefix.json"
+	gauntlet_state_path_writable "$report" root-cause-stop file || fail "unsafe triage report at $report"
+	[[ -f "$report" && -r "$report" ]] || fail "expected a readable regular triage report at $report"
+	iconv -f UTF-8 -t UTF-8 <"$report" |
+		jq -eRs -L "$SCRIPT_DIR" 'include "strict-report"; strict_report' >/dev/null ||
+		fail "invalid triage report at $report"
+}
+
 write_triage_report() {
 	local report stop_key dir requested_round="$round"
 	load_open_stop
@@ -673,8 +744,7 @@ write_triage_report() {
 	require_stop_branch
 	[[ -n "$start_oid" ]] || fail "refusing --write-triage-report: triage was not begun"
 	[[ "$requested_round" == "$round" ]] || fail "--round does not match the open stop's round $round"
-	stop_key="$(jq -er '.key | select(test("\\A[0-9a-f]{64}\\z")) | .[0:12]' <<<"$open")" ||
-		fail "invalid stop key in $stop_file"
+	stop_key="$(triage_report_key_prefix)" || exit 1
 	report="$(iconv -f UTF-8 -t UTF-8 |
 		jq -ceRs -L "$SCRIPT_DIR" 'include "strict-report"; strict_report')" ||
 		fail "expected one JSON object on stdin with an array-valued design_deltas field if present"

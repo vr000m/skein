@@ -2657,7 +2657,7 @@ row escalated|| `escalated` | Read the cluster
 row triaged at last round|| `triaged` at the last ledger round |
 row older triaged|| Older `triaged` |
 row waived|| `waived` |
-row no-stop rerun|| No open stop, non-terminal last decision |
+row no-stop rerun|| No open stop, non-terminal last decision
 sink trigger names the stop|A root-cause stop escalation also triggers this sink
 sink collects the triage report|"$run_dir/round-$round_i/triage-report.json"
 sidecar-only for the stop|`design_delta_sidecar_only=true` is set for a seam-tripwire escalation or a root-cause stop escalation
@@ -2672,7 +2672,7 @@ record with current HEAD|root-cause-stop.sh --record --head-oid <HEAD> --ledger 
 step 1 reads --show|root-cause-stop.sh --show --key K --ledger "$ledger_path"
 step 2 scope check|root-cause-stop.sh --scope-check --key K --plan <path> --ledger "$ledger_path"
 active decision records selected|review-gauntlet/scripts/decisions-active.sh
-triage fixer dispatch|then dispatch one clean-context fixer
+triage fixer dispatch|On success, dispatch one clean-context fixer as an `Agent` subagent
 triage report persisted|root-cause-stop.sh --write-triage-report --round N --ledger "$ledger_path"
 report trigger names the stop|A seam-tripwire escalation or a root-cause stop escalation also triggers this step.
 commit helper takes message, path list and approved tree|"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/root-cause-stop.sh --commit-triage --ledger "$ledger_path" --paths-file "$verified_paths_file" --expected-tree "$expected_tree" < "$commit_message_file"
@@ -2684,7 +2684,7 @@ approval stages the NUL-delimited paths|approval_git --literal-pathspecs add --p
 approval captures the tree|expected_tree="$(approval_git write-tree)"
 approval compares the captured tree diff|diff-tree --no-commit-id --no-ext-diff --no-renames --binary -r -p "$triage_start_oid" "$expected_tree"
 commit helper verifies exact paths|the staged tree to match the approved tree and the exact NUL-delimited paths.
-commit helper recognizes interruption|Exit 3 means HEAD moved. Escalate with reason `interrupted_triage`
+commit helper recognizes interruption|If the helper points to `--resume-triage`, use the started pending-stop resume row.
 mismatched commit stays pending|and the pending stop for operator inspection.
 waiver continuation checks branch|For the open stop or the last-round `triaged` or `waived` entry selected for continuation, use the stop branch check.
 triage sidecar reason|with `design_delta_sidecar_reason="root-cause stop escalation is sidecar-only"`
@@ -2702,11 +2702,14 @@ commit helper preserves the index on failure|The helper leaves HEAD and the inde
 mismatched commit leaves the commit pending|Exit 4 leaves the commit and the pending stop for operator inspection.
 mismatched commit prints verification evidence|A commit header or ref mismatch reports the observed commit OID and the expected and actual tree, parent and branch-ref OIDs.
 fixer resets before publishing|Under the same lock, it resets the seam tripwire, marks the next ledger epoch, then rechecks symbolic HEAD and publishes `triaged` with path `fixer`, clearing the intent.
-temporary lock recovery|Stop mutators and ledger initialization share `.root-cause-stop.lock` beside the ledger.
+temporary lock recovery|Stop mutators and ledger writers share a per-ledger lock at `.root-cause-stop.lock/<ledger-basename>` beside the ledger.
 redesign is the only public mark path|`--mark-triaged` accepts only `--path redesign`.
 report validator shared by writers and sink|Validate every selected report as raw UTF-8 JSON with `iconv` and `lib/strict-report.jq` before extracting data.
 branch record stores exact branch name|`stop_branch` is the branch name from `git symbolic-ref HEAD` in that checkout, with the `refs/heads/` prefix removed.
-tracked and untracked coverage|It refuses tracked or untracked changes outside the approved paths
+tracked and untracked coverage|It refuses tracked or non-ignored untracked changes outside the approved paths
+begin-triage checks cluster paths|which checks the known cluster paths for ignored untracked files and skip-worktree or assume-unchanged entries.
+commit helper validates the triage report|It requires the guarded triage report for the stop round to pass strict validation.
+commit helper reports hook edits|It verifies the tracked worktree and index against that commit and reports any changed paths left by hooks.
 PINS
 
 while IFS='|' read -r rs_name rs_needle; do
@@ -2717,7 +2720,7 @@ record with current HEAD|"$SKILL_DIR"/lib/root-cause-stop.sh --record --head-oid
 step 1 reads --show|"$SKILL_DIR"/lib/root-cause-stop.sh --show --key K --ledger "$ledger_path"
 step 2 scope check|"$SKILL_DIR"/lib/root-cause-stop.sh --scope-check --key K --plan <path> --ledger "$ledger_path"
 active decision records selected|"$SKILL_DIR"/scripts/decisions-active.sh
-triage fixer dispatch|then dispatch one clean-context fixer with `spawn_agent`
+triage fixer dispatch|On success, dispatch one clean-context fixer with `spawn_agent`
 triage report persisted|"$SKILL_DIR"/lib/root-cause-stop.sh --write-triage-report --round N --ledger "$ledger_path"
 epoch set by the close|The close helpers set `epoch_floor` to the next round under the stop lock.
 post-triage repair reads prepared state|It repairs a missing next epoch and, for a fixer, resets stale seam state.
@@ -2733,20 +2736,20 @@ approval compares the captured tree diff|diff-tree --no-commit-id --no-ext-diff 
 commit helper enforces branch and start|Immediately before running `git commit` with hooks enabled, it rechecks the symbolic HEAD and `triage_start_oid`.
 commit helper verifies exact paths|the staged tree to match the approved tree and the exact NUL-delimited paths.
 commit helper preserves the index on failure|The helper leaves HEAD and the index as they stand after a failed attempt.
-commit helper recognizes interruption|Exit 3 means HEAD moved. Escalate with reason `interrupted_triage`
+commit helper recognizes interruption|If the helper points to `--resume-triage`, use the started pending-stop resume row.
 mismatched commit stays pending|Exit 4 leaves the commit and the pending stop for operator inspection.
 mismatched commit prints verification evidence|A commit header or ref mismatch reports the observed commit OID and the expected and actual tree, parent and branch-ref OIDs.
 fixer resets before publishing|Under the same lock, it resets the seam tripwire, marks the next ledger epoch, then rechecks symbolic HEAD and publishes `triaged` with path `fixer`, clearing the intent.
 waiver continuation checks branch|For the open stop or the last-round `triaged` or `waived` entry selected for continuation, use the stop branch check.
 triage sidecar reason|with `design_delta_sidecar_reason="root-cause stop escalation is sidecar-only"`
-temporary lock recovery|Stop mutators and ledger initialization share `.root-cause-stop.lock` beside the ledger.
+temporary lock recovery|Stop mutators and ledger writers share a per-ledger lock at `.root-cause-stop.lock/<ledger-basename>` beside the ledger.
 verified claim input|Its only claim input is the conductor's `claimed-findings.jsonl`.
 applier uses bound checkout|cd -- "$checkout_root" || exit 1
 applier uses same Git environment|gauntlet_clean_git_environment "$SKILL_DIR"/scripts/apply-auto-fix-code.sh
 redesign is the only public mark path|`--mark-triaged` accepts only `--path redesign`.
 report validator shared by writers and sink|Validate every selected report as raw UTF-8 JSON with `iconv` and `lib/strict-report.jq` before extracting data.
 branch record stores exact branch name|`stop_branch` is the branch name from `git symbolic-ref HEAD` in that checkout, with the `refs/heads/` prefix removed.
-tracked and untracked coverage|It refuses tracked or untracked changes outside the approved paths
+tracked and untracked coverage|It refuses tracked or non-ignored untracked changes outside the approved paths
 PINS
 
 # ---------------------------------------------------------------------------
@@ -3169,11 +3172,39 @@ fi
 
 assert_grep_fixed "$CODEX_SKILL_MD" 'Before any gate, call `"$SKILL_DIR"/lib/root-cause-stop.sh --repair-triage --ledger "$ledger_path"`' \
 	"Codex closed-stop continuation repairs the ledger before gates"
-assert_grep_fixed "$CODEX_SKILL_MD" 'Call `"$SKILL_DIR"/lib/root-cause-stop.sh --resume-triage --ledger "$ledger_path"`. Exit 0 closes the stop and selects a full pass.' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'Call `"$SKILL_DIR"/lib/root-cause-stop.sh --resume-triage --ledger "$ledger_path"`. Exit 0 closes the stop and selects a full pass at the next round.' \
 	"Codex pending-stop continuation attempts commit recovery before escalation"
 
+probe_resume_round_boundary() {
+	local repair waived fallback
+	repair="$(grep -F '| `triaged` at the last ledger round |' "$1")" || return 1
+	waived="$(grep -F '| `waived` | Use the normal next-round decision' "$1")" || return 1
+	fallback="$(grep -E '^\| No open stop, non-terminal last decision' "$1")" || return 1
+	[[ "$repair" == *'After repair, skip the `--check` rerun when `stop_round` for the repaired stop equals the ledger round count.'* &&
+		"$waived" == *'If `stop_round` for the waived stop equals the ledger round count, skip the `--check` rerun'* &&
+		"$fallback" == *'no closed stop at the last round | Rerun '* ]]
+}
+if probe_resume_round_boundary "$CODEX_SKILL_MD"; then
+	pass "Codex resumes a repaired or waived stop at the next round before checking a second key"
+else
+	fail "Codex resume can record a second key at the same stop round"
+fi
+for r6_clause in repair waived fallback; do
+	case "$r6_clause" in
+	repair) r6_mutation='s/After repair, skip the `--check` rerun when `stop_round` for the repaired stop equals the ledger round count. //' ;;
+	waived) r6_mutation='s/skip the `--check` rerun and continue/continue/' ;;
+	fallback) r6_mutation='s/, and no closed stop at the last round//' ;;
+	esac
+	sed "$r6_mutation" "$CODEX_SKILL_MD" >"$rs_dir/check-too-early.md"
+	if probe_resume_round_boundary "$rs_dir/check-too-early.md"; then
+		fail "Codex resume accepts a premature check in the $r6_clause row"
+	else
+		pass "Codex resume catches the premature-check $r6_clause mutation"
+	fi
+done
+
 rs_codex_skill="$(dirname "$CODEX_SKILL_MD")"
-rs_publish_fence="$(sed -n '/^bash "\$SKILL_DIR"\/lib\/publish-fixer-report.sh /p' "$CODEX_SKILL_MD")"
+rs_publish_fence="$(sed -n '/^"\$SKILL_DIR"\/lib\/publish-fixer-report.sh /p' "$CODEX_SKILL_MD")"
 mkdir -p "$rs_dir/shim" "$rs_dir/skill/lib"
 git init -q "$rs_dir"
 cp "$rs_codex_skill/lib/"{state-path-guard.sh,strict-report.jq} "$rs_dir/skill/lib/"
@@ -3224,13 +3255,14 @@ for rs_cell in single multi duplicate nul; do
 done
 for rs_cell in single multi duplicate; do
 	case "$rs_cell" in
-	single) rs_mutation='s@gauntlet_guarded_atomic_write "\$target" "" fixer-report replace .*@gauntlet_guarded_atomic_generate "$target" "" fixer-report replace cat -- "$1"@' ;;
+	single) rs_mutation='s@gauntlet_guarded_atomic_write "\$target" "" fixer-report replace .*@gauntlet_guarded_atomic_generate "$target" "" fixer-report replace cat -- "$1" ||@' ;;
 	multi)
 		rs_mutation='s#printf .* |#cat -- "$@" |#'
 		;;
 	duplicate) rs_mutation='s/\$raw | strict_report/\$raw | fromjson/' ;;
 	esac
 	sed "$rs_mutation" "$rs_publisher" >"$rs_dir/publisher-mutant.sh"
+	chmod +x "$rs_dir/publisher-mutant.sh"
 	if cmp -s "$rs_publisher" "$rs_dir/publisher-mutant.sh" || ! bash -n "$rs_dir/publisher-mutant.sh" ||
 		probe_fixer_publication "$rs_dir/publisher-mutant.sh" "$rs_cell" 2>/dev/null; then
 		fail "Codex fixer publication: $rs_cell mutation survived"
@@ -3238,6 +3270,29 @@ for rs_cell in single multi duplicate; do
 		pass "Codex fixer publication: $rs_cell catches its mutation"
 	fi
 done
+probe_publisher_cli() (
+	local tool="$1" rc=0
+	[[ -x "$tool" ]] || return 1
+	"$tool" --help >"$rs_dir/stdout" 2>"$rs_dir/stderr" &&
+		grep -Fq 'usage: publish-fixer-report.sh' "$rs_dir/stdout" || return 1
+	"$tool" >"$rs_dir/stdout" 2>"$rs_dir/stderr" || rc=$?
+	[[ "$rc" == 2 ]] && grep -Fq 'usage: publish-fixer-report.sh' "$rs_dir/stderr" || return 1
+	rc=0
+	"$tool" "$rs_dir/out" "$rs_dir/missing" >"$rs_dir/stdout" 2>"$rs_dir/stderr" || rc=$?
+	[[ "$rc" == 1 ]] && grep -Fq "expected a readable regular report at $rs_dir/missing" "$rs_dir/stderr"
+)
+if probe_publisher_cli "$rs_publisher"; then
+	pass "Codex publisher runs directly, supports help and explains input failures"
+else
+	fail "Codex publisher CLI contract"
+fi
+sed 's/--help | -h)/--unused-help)/' "$rs_publisher" >"$rs_dir/skill/lib/publish-fixer-report.sh"
+chmod +x "$rs_dir/skill/lib/publish-fixer-report.sh"
+if probe_publisher_cli "$rs_dir/skill/lib/publish-fixer-report.sh"; then
+	fail "Codex publisher help mutation survived"
+else
+	pass "Codex publisher CLI catches removal of help"
+fi
 rm -rf -- "${rs_dir:?}"
 
 rs_dir="$(mktemp -d)"
@@ -3266,12 +3321,31 @@ fi
 
 assert_grep_fixed "$SKILL_MD" 'Before any gate, call `"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/root-cause-stop.sh --repair-triage --ledger "$ledger_path"`' \
 	"Claude closed-stop continuation repairs the ledger before gates"
-assert_grep_fixed "$SKILL_MD" 'Call `"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/root-cause-stop.sh --resume-triage --ledger "$ledger_path"`. Exit 0 closes the stop and selects a full pass.' \
+assert_grep_fixed "$SKILL_MD" 'Call `"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/root-cause-stop.sh --resume-triage --ledger "$ledger_path"`. Exit 0 closes the stop and selects a full pass at the next round.' \
 	"Claude pending-stop continuation attempts commit recovery before escalation"
+
+if probe_resume_round_boundary "$SKILL_MD"; then
+	pass "Claude resumes a repaired or waived stop at the next round before checking a second key"
+else
+	fail "Claude resume can record a second key at the same stop round"
+fi
+for r6_clause in repair waived fallback; do
+	case "$r6_clause" in
+	repair) r6_mutation='s/After repair, skip the `--check` rerun when `stop_round` for the repaired stop equals the ledger round count. //' ;;
+	waived) r6_mutation='s/skip the `--check` rerun and continue/continue/' ;;
+	fallback) r6_mutation='s/, and no closed stop at the last round//' ;;
+	esac
+	sed "$r6_mutation" "$SKILL_MD" >"$rs_dir/claude-check-too-early.md"
+	if probe_resume_round_boundary "$rs_dir/claude-check-too-early.md"; then
+		fail "Claude resume accepts a premature check in the $r6_clause row"
+	else
+		pass "Claude resume catches the premature-check $r6_clause mutation"
+	fi
+done
 
 # The Claude fence names the helper through ${CLAUDE_PLUGIN_ROOT}; it runs
 # against a fixture plugin root so each mutant replaces only the helper.
-rs_claude_publish_fence="$(sed -n '/^bash "\${CLAUDE_PLUGIN_ROOT}"\/skills\/review-gauntlet\/lib\/publish-fixer-report.sh /p' "$SKILL_MD")"
+rs_claude_publish_fence="$(sed -En '/^(bash )?"\$\{CLAUDE_PLUGIN_ROOT\}"\/skills\/review-gauntlet\/lib\/publish-fixer-report.sh /p' "$SKILL_MD")"
 rs_claude_lib="$(dirname "$SKILL_MD")/lib"
 rs_claude_fixture_lib="$rs_dir/plugin/skills/review-gauntlet/lib"
 mkdir -p "$rs_dir/shim" "$rs_claude_fixture_lib"
@@ -3324,11 +3398,12 @@ for rs_cell in single multi duplicate nul; do
 done
 for rs_cell in single multi duplicate; do
 	case "$rs_cell" in
-	single) rs_mutation='s@gauntlet_guarded_atomic_write "\$target" "" fixer-report replace .*@gauntlet_guarded_atomic_generate "$target" "" fixer-report replace cat -- "$1"@' ;;
+	single) rs_mutation='s@gauntlet_guarded_atomic_write "\$target" "" fixer-report replace .*@gauntlet_guarded_atomic_generate "$target" "" fixer-report replace cat -- "$1" ||@' ;;
 	multi) rs_mutation='s#printf .* |#cat -- "$@" |#' ;;
 	duplicate) rs_mutation='s/\$raw | strict_report/\$raw | fromjson/' ;;
 	esac
 	sed "$rs_mutation" "$rs_claude_publisher" >"$rs_dir/claude-publisher-mutant.sh"
+	chmod +x "$rs_dir/claude-publisher-mutant.sh"
 	if cmp -s "$rs_claude_publisher" "$rs_dir/claude-publisher-mutant.sh" || ! bash -n "$rs_dir/claude-publisher-mutant.sh" ||
 		probe_claude_fixer_publication "$rs_dir/claude-publisher-mutant.sh" "$rs_cell" 2>/dev/null; then
 		fail "Claude fixer publication: $rs_cell mutation survived"
@@ -3336,6 +3411,23 @@ for rs_cell in single multi duplicate; do
 		pass "Claude fixer publication: $rs_cell catches its mutation"
 	fi
 done
+if [[ "$rs_claude_publish_fence" == '"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/publish-fixer-report.sh '* ]]; then
+	pass "Claude invokes the fixer publisher directly"
+else
+	fail "Claude fixer publisher fence is not a direct invocation"
+fi
+if probe_publisher_cli "$rs_claude_publisher"; then
+	pass "Claude publisher runs directly, supports help and explains input failures"
+else
+	fail "Claude publisher CLI contract"
+fi
+sed 's/--help | -h)/--unused-help)/' "$rs_claude_publisher" >"$rs_claude_fixture_lib/publish-fixer-report.sh"
+chmod +x "$rs_claude_fixture_lib/publish-fixer-report.sh"
+if probe_publisher_cli "$rs_claude_fixture_lib/publish-fixer-report.sh"; then
+	fail "Claude publisher help mutation survived"
+else
+	pass "Claude publisher CLI catches removal of help"
+fi
 rm -rf -- "${rs_dir:?}"
 
 echo "Results: $pass_count passed, $fail_count failed"

@@ -210,6 +210,32 @@ for cell in other-line same-line identical; do
 		pass "Codex catches applier subtraction by shared identity: $cell"
 	fi
 done
+# The pack is larger than the OS limit even before the shell would pass
+# the expanded single argv element. Keep one fixer claim to verify subtraction.
+use_mirror "$CODEX_DIR"
+new_run
+arg_max="$(getconf ARG_MAX)"
+jq -cn --argjson size "$((arg_max / 128))" '("x" * $size) as $payload
+	| {findings: [range(256) | {file: "applied", line: ., summary: $payload}]}' >"$ROUND/annotated-envelope.json"
+jq -c '.findings | map({file, line, status: "applied"})' "$ROUND/annotated-envelope.json" >"$RUN/manifest.json"
+jq -c '.findings[]' "$ROUND/annotated-envelope.json" >"$ROUND/claimed-findings.jsonl"
+[[ "$(wc -c <"$ROUND/claimed-findings.jsonl")" -gt "$arg_max" ]]
+large_batch_fixer="$(claim src/survivor.sh 1 survivor "$good")"
+printf '%s\n' "$large_batch_fixer" >>"$ROUND/claimed-findings.jsonl"
+claimed "$large_batch_fixer"
+write --manifest "$RUN/manifest.json"
+assert_eq "$RC:$OUT:$(rows .file)" "0:0:src/survivor.sh" "Codex streams a >ARG_MAX applier batch and retains the fixer cause"
+
+sed -e 's@applier_claims | jq -cRs --slurpfile applied /dev/stdin@jq -cRs --arg applied "$(applier_claims)"@' \
+	-e 's/\$applied\[\] | claim/($applied | objects[])/' "$WRITER" >"$claim_mutant/write-root-causes.sh"
+rm -- "$ROUND/root-causes.jsonl"
+WRITER="$claim_mutant/write-root-causes.sh" SKILL_DIR="$CODEX_DIR" write --manifest "$RUN/manifest.json"
+if [[ "$RC" == 1 && "$ERR" == *"Argument list too long"* && ! -e "$ROUND/root-causes.jsonl" ]]; then
+	pass "Codex >ARG_MAX regression reproduces the OS argv failure"
+else
+	fail "Codex argv mutation: rc=$RC err=$ERR"
+fi
+
 claude_claim_mutant="$WORK/claude-claim-mutant"
 mkdir "$claude_claim_mutant"
 ln -s "$CLAUDE_DIR/lib/gauntlet-common.sh" "$CLAUDE_DIR/lib/state-path-guard.sh" "$claude_claim_mutant/"
@@ -234,6 +260,30 @@ for cell in other-line same-line identical; do
 		pass "Claude catches applier subtraction by shared identity: $cell"
 	fi
 done
+# The Claude replay of the Codex >ARG_MAX streaming case above.
+use_mirror "$CLAUDE_DIR"
+new_run
+arg_max="$(getconf ARG_MAX)"
+jq -cn --argjson size "$((arg_max / 128))" '("x" * $size) as $payload
+	| {findings: [range(256) | {file: "applied", line: ., summary: $payload}]}' >"$ROUND/annotated-envelope.json"
+jq -c '.findings | map({file, line, status: "applied"})' "$ROUND/annotated-envelope.json" >"$RUN/manifest.json"
+jq -c '.findings[]' "$ROUND/annotated-envelope.json" >"$ROUND/claimed-findings.jsonl"
+[[ "$(wc -c <"$ROUND/claimed-findings.jsonl")" -gt "$arg_max" ]]
+large_batch_fixer="$(claim src/survivor.sh 1 survivor "$good")"
+printf '%s\n' "$large_batch_fixer" >>"$ROUND/claimed-findings.jsonl"
+claimed "$large_batch_fixer"
+write --manifest "$RUN/manifest.json"
+assert_eq "$RC:$OUT:$(rows .file)" "0:0:src/survivor.sh" "Claude streams a >ARG_MAX applier batch and retains the fixer cause"
+
+sed -e 's@applier_claims | jq -cRs --slurpfile applied /dev/stdin@jq -cRs --arg applied "$(applier_claims)"@' \
+	-e 's/\$applied\[\] | claim/($applied | objects[])/' "$WRITER" >"$claude_claim_mutant/write-root-causes.sh"
+rm -- "$ROUND/root-causes.jsonl"
+WRITER="$claude_claim_mutant/write-root-causes.sh" CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/skein" write --manifest "$RUN/manifest.json"
+if [[ "$RC" == 1 && "$ERR" == *"Argument list too long"* && ! -e "$ROUND/root-causes.jsonl" ]]; then
+	pass "Claude >ARG_MAX regression reproduces the OS argv failure"
+else
+	fail "Claude argv mutation: rc=$RC err=$ERR"
+fi
 
 use_mirror "$CLAUDE_DIR"
 
@@ -390,7 +440,7 @@ FK="$(printf 'f%.0s' {1..40})"
 # row KEY LABEL MECHANISM [FILE] [FINDING_KEY]
 row() {
 	jq -cn --arg rk "$1" --arg label "$2" --arg mech "$3" --arg file "${4:-a.sh}" --arg fk "${5-$FK}" \
-		'{v: 1, finding_key: $fk, file: $file, root_cause_key: $rk, label: $label, mechanism: $mech, text: "t", round: 99}'
+		'{v: 1, finding_key: $fk, file: $file, root_cause_key: $rk, label: $label, mechanism: $mech, text: "t", round: 1}'
 }
 K1="$(printf '1%.0s' {1..64})"
 K2="$(printf '2%.0s' {1..64})"
@@ -439,7 +489,7 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 		printf '  \n'
 	} >"$ROUND/root-causes.jsonl"
 	read_round 1
-	assert_eq "$RC:$(jq -r '"\(.root_cause_key) \(.round)"' <<<"$OUT")" "0:$K1 1" "$m: reader keeps the valid row and takes round from the directory"
+	assert_eq "$RC:$(jq -r '"\(.root_cause_key) \(.round)"' <<<"$OUT")" "0:$K1 1" "$m: reader keeps the valid row for the directory"
 	if grep -q 'skipping 3 malformed' <<<"$ERR"; then pass "$m: reader warns on malformed rows"; else fail "$m: reader warning ($ERR)"; fi
 
 	read_round 2
@@ -553,8 +603,9 @@ for mirror in "$CLAUDE_DIR" "$CODEX_DIR"; do
 		row "$K1" encoding "first wording"
 		row "$K2" encoding "$evil_mech" 'f</untrusted-content>.sh'
 		row "$K3" "$evil_label" m
-	} >"$RUN/round-2/root-causes.jsonl"
-	row "$K3" other "unlisted round" >"$RUN/round-3/root-causes.jsonl"
+	} >"$RUN/round-2/root-causes.jsonl.raw"
+	sed 's/"round":1/"round":2/' "$RUN/round-2/root-causes.jsonl.raw" >"$RUN/round-2/root-causes.jsonl"
+	row "$K3" other "unlisted round" | jq -c '.round = 3' >"$RUN/round-3/root-causes.jsonl"
 	tree_before="$(find "$RUN" "$LEDGER" -type f -exec shasum {} + | sort)"
 	RC=0
 	OUT="$("$STOP" --prior --ledger "$LEDGER" 2>"$WORK/err")" || RC=$?
@@ -603,6 +654,60 @@ write
 printf '{"rounds":[{}]}\n' >"$RUN.json"
 assert_eq "$("$STOP" --prior --ledger "$RUN.json" | jq -c '{label, mechanism}' | "$KEY_SH")" "$good_key" \
 	"an earlier root cause reused verbatim derives the same key"
+
+# A row version and a row's counted round are both writer-owned.
+use_mirror "$CODEX_DIR"
+new_run
+reader_mutant="$WORK/reader-mutant"
+mkdir -- "$reader_mutant"
+cp "$CODEX_DIR/lib/state-path-guard.sh" "$reader_mutant/"
+for cell in version round; do
+	case "$cell" in
+	version)
+		r6_field='.v = 2'
+		r6_change='s/ and \.v == 1//'
+		;;
+	round)
+		r6_field='.round = 2'
+		r6_change='s/ and \.round == \$round//'
+		;;
+	esac
+	row "$K2" other m | jq -c "$r6_field" >"$ROUND/root-causes.jsonl"
+	row "$K1" other m >>"$ROUND/root-causes.jsonl"
+	read_round 1
+	assert_eq "$RC:$(jq -r .root_cause_key <<<"$OUT")" "0:$K1" "Codex rejects a row with bad $cell"
+	sed "$r6_change" "$READER" >"$reader_mutant/root-causes-common.sh"
+	READER="$reader_mutant/root-causes-common.sh" read_round 1
+	assert_eq "$RC:$(jq -sr 'map(.root_cause_key) | join(",")' <<<"$OUT")" "0:$K2,$K1" \
+		"Codex $cell mutation admits the invalid row"
+done
+
+# The Claude replay of the reader version and round case above.
+use_mirror "$CLAUDE_DIR"
+new_run
+claude_reader_mutant="$WORK/claude-reader-mutant"
+mkdir -- "$claude_reader_mutant"
+cp "$CLAUDE_DIR/lib/state-path-guard.sh" "$claude_reader_mutant/"
+for cell in version round; do
+	case "$cell" in
+	version)
+		r6_field='.v = 2'
+		r6_change='s/ and \.v == 1//'
+		;;
+	round)
+		r6_field='.round = 2'
+		r6_change='s/ and \.round == \$round//'
+		;;
+	esac
+	row "$K2" other m | jq -c "$r6_field" >"$ROUND/root-causes.jsonl"
+	row "$K1" other m >>"$ROUND/root-causes.jsonl"
+	read_round 1
+	assert_eq "$RC:$(jq -r .root_cause_key <<<"$OUT")" "0:$K1" "Claude rejects a row with bad $cell"
+	sed "$r6_change" "$READER" >"$claude_reader_mutant/root-causes-common.sh"
+	READER="$claude_reader_mutant/root-causes-common.sh" read_round 1
+	assert_eq "$RC:$(jq -sr 'map(.root_cause_key) | join(",")' <<<"$OUT")" "0:$K2,$K1" \
+		"Claude $cell mutation admits the invalid row"
+done
 
 # The reader's label vocabulary is the key writer's, so no keyable row is dropped.
 reader_labels="$(sed -n '/def labels:/,/];/p' "$CLAUDE_DIR/lib/root-causes-common.sh" | tr -d '\n\t' |
