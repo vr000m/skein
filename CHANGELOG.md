@@ -4,6 +4,8 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-27
+
 ### Added
 - `review-gauntlet` (Claude and Codex): per-round root-cause capture. Each substantive direct-edit claim carries `root_cause: {label, mechanism, text}`, and `lib/write-root-causes.sh` writes `round-N/root-causes.jsonl` for the claims the conductor verified, keyed by the new `scripts/root-cause-key.sh` hash of the label and normalised mechanism. A missing or malformed `root_cause` leaves the claim eligible and is counted in the round's `Unreported root causes: <N>` status line. Fixer briefs list earlier root causes (`root-cause-stop.sh --prior`) so that a fixer can reuse one.
 - `review-gauntlet` (Claude and Codex): a root-cause stop rule, `lib/root-cause-stop.sh`. It ends the fix loop when one key has claims in two counted rounds, or a retired key recurs after its triage; a terminal ledger decision or a seam-tripwire escalation takes precedence. Its modes are `--prior`, `--check`, `--clusters`, `--show`, `--scope-check`, `--record`, `--begin-triage`, `--escalate`, `--mark-triaged` (redesign path only), `--commit-triage`, `--resume-triage` (closes a fixer triage whose commit landed before the close), `--reopen`, `--resolve --as waived` and `--write-triage-report`. A fixer triage closes only through `--commit-triage`, which stages the verified paths, commits with hooks and checks the result against the approved tree. The stop record is `.gauntlet/<ledger-stem>/root-cause-stop.json`. The terminal per-finding table adds one line per recorded stop.
@@ -501,7 +503,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/vr000m/skein/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/vr000m/skein/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/vr000m/skein/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/vr000m/skein/compare/v0.16.0...v0.16.1
