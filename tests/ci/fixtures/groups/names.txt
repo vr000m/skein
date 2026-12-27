@@ -3,5 +3,6 @@ parity-release
 parity
 gauntlet-a
 gauntlet-b
+gauntlet-c
 pytest
 py313

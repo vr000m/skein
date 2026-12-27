@@ -96,10 +96,12 @@ parity-tests-pytest:
 
 # Run the review-gauntlet test suite (schema + injection coverage, plus the
 # skill-shape, convergence, reuse-wiring, marker, and hook tests).
-gauntlet-tests: gauntlet-tests-a gauntlet-tests-b
+gauntlet-tests: gauntlet-tests-a gauntlet-tests-b gauntlet-tests-c
 
 # Gauntlet shards (balanced on tests/ci/fixtures/timings.txt: test-design-deltas.sh
 # is the slow member of the first shard, test-gate-timeout.sh of the second).
+# test-root-cause-stop-rule.sh takes about 12 minutes on the Ubuntu runner, so it
+# is the third shard on its own; in the second it pushed the leg past 20 minutes.
 gauntlet-tests-a:
     uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
     uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
@@ -130,11 +132,13 @@ gauntlet-tests-b:
     bash tests/gauntlet/test-findings-ledger.sh
     bash tests/gauntlet/test-root-cause-key.sh
     bash tests/gauntlet/test-write-root-causes.sh
-    bash tests/gauntlet/test-root-cause-stop-rule.sh
     bash tests/gauntlet/test-status-row.sh
     bash tests/gauntlet/test-render-report.sh
     bash tests/gauntlet/test-report-shape-claude.sh
     bash tests/gauntlet/test-report-shape-codex.sh
+
+gauntlet-tests-c:
+    bash tests/gauntlet/test-root-cause-stop-rule.sh
 
 # Phase 2 disk-first streamed lens results: persist-lens-result.sh (writer),
 # collect-lens-results.sh (reader/merge), persist-deep-review-state.sh's
