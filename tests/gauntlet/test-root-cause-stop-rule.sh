@@ -1200,10 +1200,14 @@ HOOK
 			"$(field status):$(field triage_commit_intent.tree)" == "pending_triage:$expected_tree" ]]
 		;;
 	extra-parent)
-		second_parent="$(git commit-tree 'HEAD^{tree}' -p HEAD^ -m side)" || return 1
-		printf '%s\n' "$second_parent" >"$REPO/.git/MERGE_HEAD"
-		printf 'no-ff' >"$REPO/.git/MERGE_MODE"
+		printf 'occupied\n' >"$RUN/.seam-tripwire.tmp"
 		invoke_commit_triage "$script"
+		[[ "$RC" == 1 && "$(head_oid)" != "$head_before" ]] || return 1
+		rm -- "$RUN/.seam-tripwire.tmp"
+		second_parent="$(git commit-tree 'HEAD^{tree}' -p HEAD^ -m side)" || return 1
+		current="$(git commit-tree 'HEAD^{tree}' -p "$head_before" -p "$second_parent" -m merge)" || return 1
+		git update-ref HEAD "$current" || return 1
+		run_stop "$script" --resume-triage
 		[[ "$RC" == 4 && "$ERR" == *"actual parents: $head_before $second_parent"* &&
 			"$(git rev-parse 'HEAD^{tree}')" == "$expected_tree" && "$(field status)" == pending_triage ]]
 		;;
@@ -1542,8 +1546,12 @@ for cell in "${triage_cells[@]}"; do
 	commit-failure) stop_mutation='/if ! repo_git commit/a\
 		repo_git read-tree "$start_oid"
 		' ;;
-	unlisted-tracked | tracked-runtime) stop_mutation='s/require_approved_worktree_paths tracked "${paths\[@\]}"/cat >\/dev\/null/' ;;
-	unlisted-untracked) stop_mutation='s/require_approved_worktree_paths untracked "${paths\[@\]}"/cat >\/dev\/null/' ;;
+	unlisted-tracked | tracked-runtime)
+		stop_mutation='s@require_approved_worktree_paths tracked "[^"]*"@cat >/dev/null@; s@triage_path_check tracked 3< <(printf .* ||$@cat >/dev/null ||@'
+		;;
+	unlisted-untracked)
+		stop_mutation='s@require_approved_worktree_paths untracked "[^"]*"@cat >/dev/null@; s@triage_path_check untracked 3< <(printf .*; then$@cat >/dev/null; then@'
+		;;
 	dirty-index) stop_mutation='/repo_git diff --cached --quiet --ignore-submodules=none "\$start_oid" --/{N;d;}' ;;
 	file-to-directory) stop_mutation='s@|| "/\$entry/" == \*/../\* @|| "/$entry/" == */../* || ( -d "$repo_root/$entry" \&\& ! -L "$repo_root/$entry" ) @' ;;
 	signature-output) stop_mutation='/if \[\[ "$expected_tree" != "$committed_tree"/i\
@@ -1551,11 +1559,11 @@ for cell in "${triage_cells[@]}"; do
 		' ;;
 	late-branch) stop_mutation='s/"$(repo_git symbolic-ref --quiet HEAD)" == "$stop_ref"/"$stop_ref" == "$stop_ref"/' ;;
 	late-head) stop_mutation='/stop_branch="$(jq -r/,/if ! repo_git commit/ { /^[[:space:]]*require_triage_start_head$/d; }' ;;
-	assume-unchanged) stop_mutation="s/\[[^']*\]' '\* | 'S '/'S '/" ;;
-	skip-worktree) stop_mutation="s/ | 'S '\*//" ;;
+	assume-unchanged) stop_mutation='s/ or tag.islower()//' ;;
+	skip-worktree) stop_mutation='s/tag == b"S" or //' ;;
 	# Match H explicitly so the mutation reproduces the misclassification on every platform.
-	utf8-index) stop_mutation='s/\[\[:lower:\]\]/[[:lower:]H]/' ;;
-	ignored) stop_mutation='s/if IFS= read -r -d .* entry; then/if false; then/' ;;
+	utf8-index) stop_mutation='s/tag.islower()/tag.islower() or tag == b"H"/' ;;
+	ignored) stop_mutation='s/elif selected(entry):/elif mode != "ignored" and selected(entry):/' ;;
 	post-hook-branch | post-hook-detached) stop_mutation='s/"$(repo_git symbolic-ref --quiet HEAD)" != "$ref"/"$ref" != "$ref"/' ;;
 	closure-retry) stop_mutation='/HEAD moved after a recorded commit attempt/{s/.*/		resume_triage/; n; s/exit 3/return/;}' ;;
 	closure-resume) stop_mutation='s/finish_fixer_triage "$recorded_tree" "$stop_ref" "$head"/exit 3/' ;;
@@ -1565,7 +1573,9 @@ for cell in "${triage_cells[@]}"; do
 	epoch) stop_mutation='s@"$SCRIPT_DIR/convergence-ledger.sh" --mark-epoch --ledger "$ledger_path"@true@' ;;
 	closure-order) stop_mutation='/seam-tripwire replace jq/s@||$@|| true ||@' ;;
 	worktree-drift | index-race) stop_mutation='s/"$tree" == "$expected_tree"/"$tree" == "$tree"/' ;;
-	deleted-dir) stop_mutation='s/match_triage_paths "${paths\[@\]}"; then/cat >\/dev\/null; then/' ;;
+	deleted-dir)
+		stop_mutation='s@match_triage_paths .*; then$@cat >/dev/null; then@; s/sys.exit(sorted(entries) != sorted(paths))/sys.exit(0)/'
+		;;
 	wrong-branch) stop_mutation='/^commit_triage()/,/^reopen()/ { /^[[:space:]]*require_stop_branch$/d; }' ;;
 	moved) stop_mutation='s/"$head" != "$start_oid"/"$head" != "$head"/' ;;
 	seam) stop_mutation='s/{round: $round, seams: \[\]}/{seams: []}/' ;;
@@ -1634,7 +1644,10 @@ if [[ -x /bin/bash ]]; then
 				assert_eq "$got" "$exit_status:" "Codex /bin/bash: lock releases and preserves explicit exit $exit_status"
 			else
 				assert_eq "$got" '1:locked' "Codex Bash 3: local lock variable leaks on explicit exit $exit_status"
-				rmdir -- "$lock_dir"
+				if [[ -d "$lock_dir" ]]; then
+					rm -f -- "$lock_dir/token"
+					rmdir -- "$lock_dir"
+				fi
 			fi
 		done
 	done
@@ -1650,7 +1663,7 @@ probe_long_lock_name() (
 	' _ "$guard" "$RUN/$name")" &&
 		[[ -n "$lock_dir" && ! -e "$lock_dir" ]]
 )
-sed 's@gauntlet_stop_lock=.*@gauntlet_stop_lock="${1%.json}.root-cause-stop.lock"@' \
+sed -E 's@^([[:space:]]*)(lock_path|gauntlet_stop_lock)="\$lock_namespace/\$ledger_name"@\1\2="${1%.json}.root-cause-stop.lock"@' \
 	"$CODEX_LIB/state-path-guard.sh" >"$mutant_lib/state-path-guard.sh"
 if probe_long_lock_name "$CODEX_LIB/state-path-guard.sh"; then pass "Codex lock accepts a 245-byte ledger name"; else fail "long ledger lock"; fi
 if probe_long_lock_name "$mutant_lib/state-path-guard.sh" 2>/dev/null; then fail "long ledger lock mutant survived"; else pass "long ledger lock catches the unbounded basename"; fi
@@ -1872,18 +1885,18 @@ r6_lib="$WORK/r6-lib"
 mkdir -- "$r6_lib"
 cp "$CODEX_LIB/"*.{sh,jq} "$r6_lib/"
 r6_mutation_probe() {
-	local label="$1" script="$2" mutation="$3" probe="$4"
+	local label="$1" script="$2" mutation="$3" probe="$4" source_lib="${STOP%/*}"
 	shift 4
-	cp "$CODEX_LIB/$script" "$r6_lib/$script"
-	if "$probe" "$r6_lib" "$@"; then pass "Round 6: $label"; else fail "Round 6: $label"; fi
-	sed "$mutation" "$CODEX_LIB/$script" >"$r6_lib/$script"
-	if cmp -s "$CODEX_LIB/$script" "$r6_lib/$script" || ! bash -n "$r6_lib/$script" ||
+	cp "$source_lib/$script" "$r6_lib/$script"
+	if "$probe" "$r6_lib" "$@"; then pass "$m: $label"; else fail "$m: $label"; fi
+	sed "$mutation" "$source_lib/$script" >"$r6_lib/$script"
+	if cmp -s "$source_lib/$script" "$r6_lib/$script" || ! bash -n "$r6_lib/$script" ||
 		"$probe" "$r6_lib" "$@"; then
-		fail "Round 6: $label mutation survived"
+		fail "$m: $label mutation survived"
 	else
-		pass "Round 6: $label catches its mutation"
+		pass "$m: $label catches its mutation"
 	fi
-	cp "$CODEX_LIB/$script" "$r6_lib/$script"
+	cp "$source_lib/$script" "$r6_lib/$script"
 }
 
 r6_mutation_probe 'append fails fast under another holder' convergence-ledger.sh 's/gauntlet_with_stop_lock "$LEDGER_PATH" convergence-ledger append_round/append_round/' probe_ledger_lock append
@@ -1910,7 +1923,7 @@ probe_independent_locks() (
 		[[ ! -e "$(stop_lock_path "$LEDGER")" && ! -e "$(stop_lock_path "$other")" ]]
 )
 r6_mutation_probe 'independent ledgers can hold locks concurrently while one ledger still fails fast' state-path-guard.sh \
-	's@gauntlet_stop_lock="$lock_namespace/$ledger_name"@gauntlet_stop_lock="$lock_namespace/shared"@' probe_independent_locks
+	's@"$lock_namespace/$ledger_name"@"$lock_namespace/shared"@' probe_independent_locks
 
 r6_mutation_probe 'suffixless aliases cannot be ledgers' state-path-guard.sh \
 	's/(\$folded | index(\$reserved)) != null or //' \
@@ -1981,6 +1994,7 @@ with (fixture / "cli.log").open("w") as log:
     try:
         wait_for(lambda: (fixture / "ready").is_file() and lock.is_dir())
         cli.send_signal(signal.SIGTERM)
+        (fixture / "release").touch()
         rc = cli.wait(timeout=8)
         lock_after_exit = lock.exists()
     finally:
@@ -1994,7 +2008,9 @@ rounds_before_retry = len(json.loads(ledger.read_text())["rounds"])
 assert not list(ledger.parent.glob(".ledger.*"))
 subprocess.run(command, cwd=ledger.parent.parent, check=True, stdout=subprocess.DEVNULL)
 rounds_after_retry = len(json.loads(ledger.read_text())["rounds"])
-if (rc, lock_after_exit, rounds_before_retry, rounds_after_retry) != (-signal.SIGTERM, False, 0, 1):
+if rc not in (-signal.SIGTERM, 128 + signal.SIGTERM) or (
+    lock_after_exit, rounds_before_retry, rounds_after_retry
+) != (False, 0, 1):
     raise SystemExit(f"CLI exit {rc}, lock at exit {lock_after_exit}, "
                      f"rounds before/after retry {rounds_before_retry}/{rounds_after_retry}")
 PY
@@ -2118,7 +2134,9 @@ for r6_phase in begin commit; do
 	for r6_cell in ignored assume-unchanged skip-worktree; do
 		r6_mutation_probe "$r6_phase rejects scoped $r6_cell before state or index writes" root-cause-stop.sh "$r6_mutation" probe_triage_hidden "$r6_phase" "$r6_cell"
 	done
-	r6_mutation_probe "$r6_phase accepts unrelated caches and sparse index entries" root-cause-stop.sh '/^require_visible_triage_paths()/,/^}/s/-z -- "$@"/-z --/' probe_triage_hidden "$r6_phase" unrelated
+	r6_mutation_probe "$r6_phase accepts unrelated caches and sparse index entries" root-cause-stop.sh \
+		'/^require_visible_triage_paths()/,/^}/s/-z -- "$@"/-z --/; s/) and selected(path):/):/; s/elif selected(entry):/else:/' \
+		probe_triage_hidden "$r6_phase" unrelated
 done
 
 probe_dirty_commit_hook() (
@@ -2182,7 +2200,9 @@ probe_required_triage_report() (
 	"$(stop_hash)" == "$before" ]] && git -C "$REPO" diff --cached --quiet
 )
 for r6_cell in missing directory symlink hardlink duplicate; do
-	r6_mutation_probe "commit refuses a $r6_cell report before intent" root-cause-stop.sh '/^[[:space:]]*require_triage_report$/d' probe_required_triage_report "$r6_cell"
+	r6_mutation_probe "commit refuses a $r6_cell report before intent" root-cause-stop.sh \
+		'/^[[:space:]]*require_triage_report$/d; s/report_hash="$(require_triage_report)" || exit 1/report_hash="$(printf '\''%064d'\'' 0)"/' \
+		probe_required_triage_report "$r6_cell"
 done
 
 # --- state-path-guard helpers the stop path relies on, per mirror -------------
@@ -2477,11 +2497,374 @@ claude_r6_section="$(sed -e 's/\$CODEX_LIB/$CLAUDE_LIB/g' -e 's/^m=skein-codex$/
 	-e 's#"\$WORK/r6-lib"#"$WORK/claude-r6-lib"#' <<<"$claude_r6_section")"
 if [[ "$claude_r6_section" == *'use_mirror "$CLAUDE_LIB"'* && "$claude_r6_section" != *CODEX_LIB* &&
 	"$claude_r6_section" != *'"Codex'* && "$claude_r6_section" != *'"Round 6'* &&
-	"$claude_r6_section" == *claude-r6-lib* && "$claude_r6_section" == *'"Claude round 6: '* ]]; then
+	"$claude_r6_section" == *claude-r6-lib* && "$claude_r6_section" == *$'\nm=skein\n'* ]]; then
 	pass "Claude: round 6 replay targets only the Claude mirror"
 	eval "$claude_r6_section"
 else
 	fail "Claude: round 6 replay still references the Codex mirror"
+fi
+
+# --- Round 7 Codex stop and lock regressions --------------------------------
+use_mirror "$CODEX_LIB"
+m=skein-codex
+r6_lib="$WORK/r6-lib"
+
+probe_round7_stop() (
+	local lib="$1" cell="$2" start before n limit entry git_dir state target original
+	local REPO RUN LEDGER STOP_FILE report report_tmp STOP LEDGER_SH
+	use_mirror "$lib"
+	case "$cell" in
+	large)
+		new_run
+		start="$(head_oid)"
+		limit="$(getconf ARG_MAX)"
+		n=$((limit / 200 + 1))
+		for entry in 1 2; do
+			write_round "$entry"
+			jq -nc --arg key "$K1" --argjson count "$n" --argjson round "$entry" '
+				range($count) | tostring as $id | {v: 1, round: $round, root_cause_key: $key,
+					finding_key: (("0000000000000000000000000000000000000000" + $id)[-40:]),
+					file: (("dir/" + ("a" * 210)) + $id), label: "ordering", mechanism: "teardown order", text: "t"}
+			' >"$RUN/round-$entry/root-causes.jsonl" || return 1
+			oids "$entry" "$start" "$start"
+			ledger_row
+		done
+		run --check
+		[[ "$RC" == 0 && "${#OUT}" -gt "$limit" ]] || return 1
+		run --record --head-oid "$(head_oid)"
+		[[ "$RC" == 0 ]] || return 1
+		run --check
+		[[ "$RC" == 0 && "${#OUT}" -gt "$limit" ]] || return 1
+		run --scope-check --key "$K1" --plan "$RUN/plan"
+		[[ "$RC" == 0 && "$OUT" == needs_input:* ]] || return 1
+		printf '### Files to Modify\n- `dir/`\n' >"$RUN/plan"
+		run --scope-check --key "$K1" --plan "$RUN/plan"
+		[[ "$RC:$OUT" == 0:in_scope && "$(field 'cluster.findings | length')" -eq $((n * 2)) ]] || return 1
+		run --begin-triage --start-oid "$start"
+		if [[ "$RC" != 0 || "$(field triage_start_oid)" != "$start" ]]; then
+			printf 'large cluster --begin-triage rc=%s: %s\n' "$RC" "$ERR" >&2
+			return 1
+		fi
+		run --write-triage-report --round 2 <<<'{}'
+		[[ "$RC" == 0 ]] || return 1
+		jq -j '.stops[0].cluster.files[] | ., "\u0000"' "$STOP_FILE" >"$RUN/verified-paths" || return 1
+		[[ "$(wc -c <"$RUN/verified-paths")" -gt "$limit" ]] || return 1
+		mkdir -- "$REPO/dir" || return 1
+		while IFS= read -r -d '' entry; do printf 'fixed\n' >"$REPO/$entry" || return 1; done <"$RUN/verified-paths"
+		printf 'triage large cluster\n' >"$RUN/message"
+		approve_triage_paths
+		invoke_commit_triage "$STOP"
+		if [[ "$RC" != 0 ]]; then
+			printf 'large cluster --commit-triage rc=%s: %s\n' "$RC" "$ERR" >&2
+			return 1
+		fi
+		[[ "$OUT" == "$(head_oid)" && "$(field status)" == triaged &&
+		"$(git -C "$REPO" rev-parse 'HEAD^{tree}')" == "$expected_tree" ]] || return 1
+		jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null
+		;;
+	phase | phase-empty | phase-nbsp-empty | phase-nbsp-label)
+		new_run
+		if [[ "$cell" == phase ]]; then
+			add_round "$(row "$K1" one)" "$(row "$K1" two)" "$(row "$K1" three)" "$(row "$K1" four)" "$(row "$K1" five)"
+			add_round "$(row "$K1" one)"
+		else
+			add_round "$(row "$K1" forbidden)"
+			add_round "$(row "$K1" forbidden)"
+		fi
+		ok --record --head-oid "$(head_oid)"
+		{
+			printf '## Implementation Checklist\n'
+			case "$cell" in
+			phase)
+				printf '### Phase 2.1 — First\n**Impl files:** `one`\n'
+				printf '###\tPhase\t3a\t– Second\n**Impl files:** `two`\n'
+				printf '###  Phase  fourth : Third\n**Impl files:** `three`\n'
+				printf '### Phase 5:Fourth\n**Impl files:** `four`\n'
+				printf '###\302\240Phase\302\240six\302\240:\302\240Fifth\n**Impl files:** `five`\n'
+				;;
+			phase-empty) printf '### Phase 9:\n**Impl files:** `forbidden`\n' ;;
+			phase-nbsp-empty) printf '### Phase\302\2409:\n**Impl files:** `forbidden`\n' ;;
+			phase-nbsp-label) printf '### Phase a\302\240b: Invalid label\n**Impl files:** `forbidden`\n' ;;
+			esac
+		} >"$RUN/plan"
+		python3 -IB - "$ROOT_DIR/plugins/skein-codex/skills" "$RUN/plan" "$cell" <<'PY' || return 1
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from conduct.parser import parse_phases
+
+phases = parse_phases(Path(sys.argv[2]).read_text(encoding="utf-8"))
+expected = [("2.1", ["one"]), ("3a", ["two"]), ("fourth", ["three"]),
+            ("5", ["four"]), ("six", ["five"])] if sys.argv[3] == "phase" else []
+assert [(phase.label, phase.impl_files) for phase in phases] == expected
+PY
+		LC_ALL=C run --scope-check --key "$K1" --plan "$RUN/plan"
+		if [[ "$cell" == phase ]]; then
+			[[ "$RC:$OUT" == 0:in_scope ]]
+		else
+			[[ "$RC" == 0 && "$OUT" == needs_input:*outside* ]]
+		fi
+		;;
+	scope-symlink)
+		new_run
+		add_round "$(row "$K1" approved/link/missing/sub.txt)"
+		add_round "$(row "$K1" approved/link/missing/sub.txt)"
+		ok --record --head-oid "$(head_oid)"
+		printf '### Files to Modify\n- `approved/`\n' >"$RUN/plan"
+		target="$(mktemp -d "$WORK/outside.XXXXXX")"
+		mkdir "$REPO/approved"
+		ln -s "$target" "$REPO/approved/link"
+		run --scope-check --key "$K1" --plan "$RUN/plan"
+		[[ "$RC" == 0 && "$OUT" == needs_input:*symlink* ]]
+		;;
+	commit-symlink)
+		prepare_triage_commit
+		mkdir "$REPO/approved"
+		ln -s "$RUN" "$REPO/approved/link"
+		printf '%s\0' tracked.txt approved/link/missing/file >"$RUN/verified-paths"
+		before="$(stop_hash)"
+		invoke_commit_triage "$STOP"
+		[[ "$RC" == 1 && "$ERR" == *symlink* && "$(stop_hash)" == "$before" ]] &&
+			git -C "$REPO" diff --cached --quiet
+		;;
+	begin-operation | commit-operation)
+		new_run
+		target="$(mktemp -d "$WORK/worktree.XXXXXX")"
+		git -C "$REPO" worktree add -qb linked "$target" || return 1
+		REPO="$target"
+		LEDGER="$REPO/.gauntlet/ledger.json"
+		RUN="${LEDGER%.json}"
+		STOP_FILE="$RUN/root-cause-stop.json"
+		mkdir -p "$RUN"
+		report="$RUN/round-2/triage-report-${K1:0:12}.json"
+		(cd "$REPO" && "$LEDGER_SH" --init --ledger "$LEDGER" --target t) >/dev/null || return 1
+		record_pending_rounds
+		start="$(head_oid)"
+		git_dir="$(git -C "$REPO" rev-parse --absolute-git-dir)"
+		if [[ "$cell" == commit-operation ]]; then
+			ok --begin-triage --start-oid "$start"
+			prepare_verified_fix
+		fi
+		before="$(stop_hash)"
+		for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply sequencer; do
+			case "$state" in
+			*_HEAD) git -C "$REPO" commit-tree 'HEAD^{tree}' -p HEAD^ -m side >"$git_dir/$state" || return 1 ;;
+			*) mkdir "$git_dir/$state" || return 1 ;;
+			esac
+			if [[ "$cell" == begin-operation ]]; then
+				run --begin-triage --start-oid "$start"
+			else
+				invoke_commit_triage "$STOP"
+			fi
+			[[ "$RC" == 1 && "$ERR" == *"Git operation in progress"*"$state"* &&
+				"$(head_oid)" == "$start" && "$(stop_hash)" == "$before" ]] &&
+				git -C "$REPO" diff --cached --quiet || return 1
+			case "$state" in
+			*_HEAD) rm -- "$git_dir/$state" ;;
+			*) rmdir -- "$git_dir/$state" ;;
+			esac
+		done
+		;;
+	report-replace | report-resume | report-legacy)
+		prepare_triage_commit
+		original="$(file_hash "$report")"
+		start="$(head_oid)"
+		printf 'occupied\n' >"$RUN/.seam-tripwire.tmp"
+		invoke_commit_triage "$STOP"
+		[[ "$RC" == 1 && "$(head_oid)" != "$start" && "$(field status)" == pending_triage ]] || return 1
+		rm -- "$RUN/.seam-tripwire.tmp"
+		before="$(stop_hash)"
+		case "$cell" in
+		report-replace)
+			run --write-triage-report --round 2 <<<'{"design_deltas":[]}'
+			[[ "$RC" == 1 && "$(file_hash "$report")" == "$original" && "$(stop_hash)" == "$before" ]] || return 1
+			run --resume-triage
+			[[ "$RC" == 0 && "$(field status)" == triaged ]]
+			;;
+		report-resume)
+			printf '{"design_deltas":[]}\n' >"$report"
+			run --resume-triage
+			[[ "$RC" == 4 && "$ERR" == *"triage report differs"* && "$(stop_hash)" == "$before" &&
+			! -e "$RUN/seam-tripwire.json" ]] || return 1
+			jq -e 'has("epoch_floor") | not' "$LEDGER" >/dev/null
+			;;
+		report-legacy)
+			jq 'del(.stops[0].triage_commit_intent.report_sha256)' "$STOP_FILE" >"$RUN/legacy.json" || return 1
+			mv -- "$RUN/legacy.json" "$STOP_FILE" || return 1
+			before="$(stop_hash)"
+			run --resume-triage
+			[[ "$RC" == 4 && "$ERR" == *"missing the triage report digest"* && "$(stop_hash)" == "$before" ]]
+			;;
+		esac
+		;;
+	esac
+)
+
+probe_round7_lock() (
+	local lib="$1" cell="$2" signal_name="${3:-TERM}" fixture lock_ledger
+	fixture="$(mktemp -d "$WORK/lock-signal.XXXXXX")"
+	lock_ledger="$fixture/repo/.gauntlet/ledger.json"
+	mkdir -p "${lock_ledger%/*}" || return 1
+	git init -q "$fixture/repo" || return 1
+	cat >"$fixture/holder" <<'HOLDER'
+. "$1"
+hold() {
+	if [[ "$3" == reentry ]]; then
+		gauntlet_with_stop_lock "$2" inner true
+		[[ -f "$LOCK/token" ]]
+	elif [[ "$3" == held ]]; then
+		: >"$FIXTURE/ready"
+		while [[ ! -e "$FIXTURE/release" ]]; do sleep 0.02; done
+	else
+		: >"$FIXTURE/unexpected-callback"
+	fi
+}
+gauntlet_with_stop_lock "$2" outer hold "$@"
+HOLDER
+	cat >"$fixture/mkdir" <<'SHIM'
+#!/bin/bash
+/bin/mkdir "$@" || exit $?
+if [[ "${!#}" == "$LOCK" && "$CELL" == acquiring ]]; then
+	: >"$FIXTURE/ready"
+	until [[ -e "$FIXTURE/release" ]]; do sleep 0.02; done
+fi
+SHIM
+	chmod +x "$fixture/mkdir"
+	FIXTURE="$fixture" LOCK="$(stop_lock_path "$lock_ledger")" CELL="$cell" \
+		python3 -I - "$lib/state-path-guard.sh" "$lock_ledger" "$signal_name" <<'PY'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+guard, ledger, signal_name = sys.argv[1:]
+fixture = Path(os.environ["FIXTURE"])
+lock = Path(os.environ["LOCK"])
+cell = os.environ["CELL"]
+sig = getattr(signal, "SIG" + signal_name)
+command = ["/bin/bash", "-eu", fixture / "holder", guard, ledger, cell]
+env = dict(os.environ, PATH=f"{fixture}:{os.environ['PATH']}")
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+if cell == "reentry":
+    subprocess.run(command, env=env, check=True)
+else:
+    cli = subprocess.Popen(command, env=env)
+    try:
+        deadline = time.monotonic() + 8
+        while not (fixture / "ready").exists() or not lock.is_dir():
+            assert cli.poll() is None and time.monotonic() < deadline
+            time.sleep(0.02)
+        cli.send_signal(sig)
+        if cell == "acquiring":
+            (fixture / "release").touch()
+        rc = cli.wait(timeout=8)
+        assert rc == 128 + sig, rc
+    finally:
+        (fixture / "release").touch()
+        if cli.poll() is None:
+            cli.kill()
+            cli.wait()
+    assert not (fixture / "unexpected-callback").exists()
+assert not lock.exists(), lock
+subprocess.run(
+    ["/bin/bash", "-euc", '. "$1"; gauntlet_with_stop_lock "$2" retry true', "_", guard, ledger],
+    check=True,
+)
+assert not lock.exists(), lock
+PY
+)
+
+for r7_cell in scope-symlink commit-symlink begin-operation commit-operation report-replace report-resume report-legacy; do
+	if probe_round7_stop "$CODEX_LIB" "$r7_cell"; then pass "Round 7: $r7_cell"; else fail "Round 7: $r7_cell"; fi
+done
+r6_mutation_probe 'large cluster streams the index flag lookup' root-cause-stop.sh \
+	's/ls-files -v -z -- | triage_path_check/ls-files -v -z -- "$@" | triage_path_check/' probe_round7_stop large
+r6_mutation_probe 'large cluster streams the ignored-file lookup' root-cause-stop.sh \
+	's/ls-files --others --ignored --exclude-standard -z -- |/ls-files --others --ignored --exclude-standard -z -- "$@" |/' probe_round7_stop large
+r6_mutation_probe 'large cluster streams staging through commit and epoch closure' root-cause-stop.sh \
+	's/^\([[:space:]]*\)printf .* | repo_git --literal-pathspecs add .*/\1repo_git --literal-pathspecs add -- "${paths[@]}" ||/' probe_round7_stop large
+r6_mutation_probe 'a phase heading requires a title after the colon' root-cause-stop.sh \
+	'/^phase_heading = /s/(\.+?)/(.*?)/' probe_round7_stop phase-empty
+r6_mutation_probe 'a phase heading with NBSP still requires a title' root-cause-stop.sh \
+	'/^phase_heading = /s/(\.+?)/(.*?)/' probe_round7_stop phase-nbsp-empty
+r6_mutation_probe 'NBSP can separate valid phase heading fields' root-cause-stop.sh \
+	'/^phase_heading = /s/\\s/[ \\t]/g' probe_round7_stop phase
+r6_mutation_probe 'NBSP cannot be part of a phase label' root-cause-stop.sh \
+	'/^phase_heading = /s/\\S/[^ \\t]/g' probe_round7_stop phase-nbsp-label
+
+for r7_cell in acquiring held reentry; do
+	for r7_signal in TERM INT HUP; do
+		if probe_round7_lock "$CODEX_LIB" "$r7_cell" "$r7_signal"; then
+			pass "Round 7: stop lock $r7_cell ($r7_signal)"
+		else
+			fail "Round 7: stop lock $r7_cell ($r7_signal)"
+		fi
+		[[ "$r7_cell" != reentry ]] || break
+	done
+done
+
+probe_release_signal() (
+	local lib="$1" shell="$2" signal="$3" fixture ledger lock rc=0
+	fixture="$(mktemp -d "$WORK/release-signal.XXXXXX")"
+	git init -q "$fixture" || return 1
+	ledger="$fixture/.gauntlet/ledger.json"
+	mkdir -p "${ledger%/*}" || return 1
+	lock="$(stop_lock_path "$ledger")"
+	FIXTURE="$fixture" LOCK="$lock" TEST_SIGNAL="$signal" "$shell" -euc '
+		. "$1"
+		rm() {
+			command rm "$@"
+			if [[ "${!#}" == */token ]]; then
+				: >"$FIXTURE/token-removed"
+				if [[ -e "$LOCK" ]]; then : >"$FIXTURE/partial-lock"; fi
+				kill -s "$TEST_SIGNAL" "$$"
+			fi
+		}
+		gauntlet_with_stop_lock "$2" release-test test -f "$LOCK/token"
+	' _ "$lib/state-path-guard.sh" "$ledger" || rc=$?
+	if [[ "$rc" != 0 || ! -f "$fixture/token-removed" || -e "$fixture/partial-lock" || -e "$lock" ||
+		-n "$(find "${lock%/*}" -mindepth 1 -print)" ]]; then
+		printf 'lock release %s rc=%s partial=%s\n' "$signal" "$rc" "$(test ! -e "$fixture/partial-lock" || echo yes)" >&2
+		return 1
+	fi
+	"$shell" -euc '. "$1"; gauntlet_with_stop_lock "$2" release-retry true' _ "$lib/state-path-guard.sh" "$ledger"
+)
+
+current_bash="$(command -v bash)"
+for r7_shell in /bin/bash "$current_bash"; do
+	for r7_signal in TERM INT HUP; do
+		r6_mutation_probe "lock release ignores $r7_signal under $r7_shell" state-path-guard.sh \
+			'/^gauntlet_release_stop_lock() {/,/^}/ { /trap .* HUP INT TERM/d; }' probe_release_signal "$r7_shell" "$r7_signal"
+	done
+	r6_mutation_probe "lock release is atomic under $r7_shell" state-path-guard.sh \
+		'/^gauntlet_release_stop_lock() {/,/^}/ { s/if ! mv -- .*; then/if false; then/; s@"$retired/lock/token"@"$gauntlet_stop_lock_token_file"@; s@"$retired/lock" "$retired"$@"$gauntlet_stop_lock" "$retired"@; }' \
+		probe_release_signal "$r7_shell" TERM
+	[[ ! "$current_bash" -ef /bin/bash ]] || break
+done
+
+# --- Claude round 7 ---------------------------------------------------------
+# Replays the Round 7 section against the Claude mirror. Claude's conduct
+# parser is imported flat and keeps backticks on Impl files items, so the
+# grammar cross-check compares labels and backtick-stripped items.
+claude_r7_section="$(sed -n '/^# --- Round 7 Codex stop/,/^# --- Claude round 7 -/p' "${BASH_SOURCE[0]}" | sed '$d')"
+claude_r7_section="$(sed -e 's/\$CODEX_LIB/$CLAUDE_LIB/g' -e 's/^m=skein-codex$/m=skein/' \
+	-e 's/"Round 7: /"Claude round 7: /g' -e 's#"\$WORK/r6-lib"#"$WORK/claude-r6-lib"#' \
+	-e 's#"\$ROOT_DIR/plugins/skein-codex/skills"#"$ROOT_DIR/plugins/skein/skills/conduct"#' \
+	-e 's/^from conduct\.parser import parse_phases$/from parser import parse_phases/' \
+	-e 's/(phase\.label, phase\.impl_files)/(phase.label, [item.strip("`") for item in phase.impl_files])/' \
+	<<<"$claude_r7_section")"
+if [[ "$claude_r7_section" == *'use_mirror "$CLAUDE_LIB"'* && "$claude_r7_section" != *CODEX_LIB* &&
+	"$claude_r7_section" != *skein-codex* && "$claude_r7_section" != *'"Round 7'* &&
+	"$claude_r7_section" == *claude-r6-lib* && "$claude_r7_section" == *$'\nm=skein\n'* &&
+	"$claude_r7_section" == *'from parser import parse_phases'* &&
+	"$claude_r7_section" == *'"Claude round 7: '* ]]; then
+	pass "Claude: round 7 replay targets only the Claude mirror"
+	eval "$claude_r7_section"
+else
+	fail "Claude: round 7 replay still references the Codex mirror"
 fi
 
 assert_eq "$(cmp -s "$CLAUDE_LIB/root-cause-stop.sh" "$CODEX_LIB/root-cause-stop.sh" && echo same)" "same" \

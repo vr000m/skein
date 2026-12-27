@@ -755,7 +755,11 @@ round_dir_is_runtime_owned() {
 		name="${entry##*/}"
 		case "$name" in
 		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | root-causes.jsonl | .root-causes.tmp | triage-report.json | .triage-report.tmp | "$GUARDRAIL8_BASE" | "$GUARDRAIL8_TMP_PREFIX".??????) ;;
-		*) [[ "$name" =~ ^(triage-report-[0-9a-f]{12}\.json|\.triage-report-[0-9a-f]{12}\.tmp|\.gauntlet-write\.[0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 1 ;;
+		.gauntlet-write.*)
+			[[ "$name" =~ ^\.gauntlet-write\.([1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]] &&
+				((BASH_REMATCH[1] <= 4194304 && BASH_REMATCH[2] <= 32767 && BASH_REMATCH[3] <= 32767)) || return 1
+			;;
+		*) [[ "$name" =~ ^(triage-report-[0-9a-f]{12}\.json|\.triage-report-[0-9a-f]{12}\.tmp)$ ]] || return 1 ;;
 		esac
 	done
 	# An empty directory holds nothing Git could track; it needs no Git call.
@@ -1270,16 +1274,16 @@ append_round() {
 	# In-directory template — see write_fresh_ledger above for why a bare
 	# `mktemp` would break the atomic-replace guarantee this path relies on.
 	tmp_ledger="$(mktemp "$(dirname "$LEDGER_PATH")/.ledger.XXXXXX")"
-	trap 'rm -f -- "$tmp_ledger"; gauntlet_release_stop_lock' EXIT
+	trap 'gauntlet_release_stop_lock; rm -f -- "$tmp_ledger"' EXIT
 	# The filter itself lives in lib/ledger-promote.jq -- see that file's
 	# header for why (r11/F9: it is the pending_claims/fixed_keys promotion
 	# state machine, the most safety-critical logic in the ledger, and as an
 	# inline single-quoted program every apostrophe in its comments had to be
 	# escaped through a four-character shell dance). It is a pure function of
-	# {this ledger, the twelve args below}; jq errors on an undefined
+	# {this ledger, the inputs below}; jq errors on an undefined
 	# $variable, so dropping one is a hard failure, not a silent behaviour
 	# change. Resolved through SCRIPT_DIR so it works in both plugin mirrors.
-	jq \
+	printf '%s\n' "$present_keys_json" "$claimed_keys_json" | jq \
 		--argjson count "$COUNT" \
 		--argjson structural "$STRUCTURAL" \
 		--argjson local "$LOCAL" \
@@ -1288,8 +1292,7 @@ append_round() {
 		--argjson unresolved "$UNRESOLVED" \
 		--argjson cap "$CAP" \
 		--argjson k "$K" \
-		--argjson present_keys "$present_keys_json" \
-		--argjson claimed_keys "$claimed_keys_json" \
+		--slurpfile key_lists /dev/stdin \
 		--argjson keys_active "$keys_active" \
 		--argjson present_supplied "$present_supplied" \
 		-f "$SCRIPT_DIR/ledger-promote.jq" \

@@ -67,3 +67,7 @@ Deferred from review-gauntlet round 5 (grilled decision D11):
 
 - **Split `state-path-guard.sh`** — the containment-policy module now also holds the clean-Git helpers, the checkout-root lookup, the shared state lock and two atomic-write helpers. Move those into a separate byte-mirrored lib file so the module returns to path policy.
 - **`write-root-causes.sh` takes `--run-dir`** — its readers (`root-cause-stop.sh`, `findings-ledger.sh`) take `--ledger` and derive the run directory themselves; switch the writer to `--ledger` so both sides share one derivation.
+
+Deferred from review-gauntlet round 7 (quarantined; the final round under grilled decision D14):
+
+- **Rename the stop lock to a ledger lock** — `gauntlet_with_stop_lock`, `.root-cause-stop.lock` and `GAUNTLET_STOP_LOCK_TOKEN` now serialize every ledger write, not just stop mutations, so a plain append contends with triage under a stop-specific name. Rename them (for example `gauntlet_with_ledger_lock` and `.ledger.lock`) together with the `state-path-guard.sh` split above.

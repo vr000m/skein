@@ -2752,6 +2752,151 @@ branch record stores exact branch name|`stop_branch` is the branch name from `gi
 tracked and untracked coverage|It refuses tracked or non-ignored untracked changes outside the approved paths
 PINS
 
+codex_triage_private_inputs() {
+	local skill="$1"
+	[[ "$skill" == *'[[ "${TMPDIR:-}" == /* && -d "$TMPDIR" ]]'* &&
+		"$skill" == *'approval_parent="$(CDPATH='\'''\'' cd -- "$TMPDIR" && pwd -P)"'* &&
+		"$skill" == *'(( (8#$approval_mode & 0002) == 0 )) || [[ -k "$approval_parent" ]]'* &&
+		"$skill" == *'approval_round_dir="$run_dir/round-$round_n"'* &&
+		"$skill" == *'gauntlet_state_path_writable "$approval_round_dir" root-cause-stop directory "$checkout_root" || exit 1'* &&
+		"$skill" == *'approval_dir="$(umask 077 && mktemp -d "$approval_parent/skein-triage.XXXXXX")"'* &&
+		"$skill" == *'verified_paths_file="$approval_dir/verified-paths"'* &&
+		"$skill" == *'commit_message_file="$approval_dir/commit-message"'* &&
+		"$skill" == *'Create both input files exclusively with `umask 077` and Bash noclobber (`set -C`)'* &&
+		"$skill" == *'Keep the private directory and both input files through `--commit-triage` and any required `--resume-triage` call. Remove the directory after the helper returns.'* ]]
+}
+
+rs_private_inputs="$(<"$CODEX_SKILL_MD")"
+if codex_triage_private_inputs "$rs_private_inputs"; then
+	pass "Round 7 Codex triage inputs share a private exclusive lifetime"
+else
+	fail "Round 7 Codex triage inputs lack a private exclusive lifetime"
+fi
+for rs_private_pin in '== /* && -d "$TMPDIR"' 'cd -- "$TMPDIR" && pwd -P' '|| [[ -k "$approval_parent" ]]' \
+	'approval_round_dir="$run_dir/round-$round_n"' 'gauntlet_state_path_writable "$approval_round_dir"' \
+	'approval_dir="$(umask 077 && mktemp -d ' 'verified_paths_file="$approval_dir/' \
+	'commit_message_file="$approval_dir/' 'Create both input files exclusively' 'Keep the private directory'; do
+	if codex_triage_private_inputs "${rs_private_inputs/"$rs_private_pin"/missing}"; then
+		fail "Round 7 Codex triage input pin mutation survived: $rs_private_pin"
+	else
+		pass "Round 7 Codex triage input pin rejects mutation: $rs_private_pin"
+	fi
+done
+
+probe_codex_approval_parent() (
+	local recipe="$1" kind="$2" repo physical got expected input rc=0
+	repo="$(mktemp -d "${TMPDIR:-/tmp}/gauntlet-triage-approval.XXXXXX")"
+	repo="$(cd "$repo" && pwd -P)"
+	trap 'rm -rf -- "$repo"' EXIT
+	git init -q "$repo" || return 1
+	cd "$repo" || return 1
+	mkdir -p .gauntlet/ledger/round-2 temp nonsticky sticky || return 1
+	chmod 0777 nonsticky && chmod 1777 sticky || return 1
+	ln -s temp alias || return 1
+	: >regular
+	physical="$repo/temp"
+	expected="$repo/.gauntlet/ledger/round-2"
+	case "$kind" in
+	unset) unset TMPDIR ;;
+	absent) input="$repo/missing" ;;
+	regular | nonsticky) input="$repo/$kind" ;;
+	relative) input=temp ;;
+	alias)
+		input="$repo/alias"
+		expected="$physical"
+		;;
+	sticky)
+		input="$repo/sticky"
+		expected="$input"
+		;;
+	unsafe-fallback)
+		input="$repo/nonsticky"
+		rmdir -- "$expected" && ln -s "$physical" "$expected" || return 1
+		;;
+	esac
+	if [[ "$kind" != unset ]]; then export TMPDIR="$input"; fi
+	got="$(SKILL_DIR="${CODEX_SKILL_MD%/*}" checkout_root="$repo" run_dir="$repo/.gauntlet/ledger" round_n=2 \
+		bash -euc "$recipe"$'\nprintf \'%s\\n\' "$approval_dir"')" || rc=$?
+	if [[ "$kind" == unsafe-fallback ]]; then
+		[[ "$rc" == 1 && ! -d "$physical/skein-triage" && -z "$(ls -A "$physical")" ]]
+	else
+		[[ "$rc" == 0 && "${got%/*}" == "$expected" && "${got##*/}" == skein-triage.* && -d "$got" &&
+			"$(stat -c '%a' "$got" 2>/dev/null || stat -f '%Lp' "$got")" == 700 ]]
+	fi
+)
+
+rs_approval_recipe="$(sed -n '/^     approval_parent=""$/,/^     commit_message_file=/{s/^     //;p;}' "$CODEX_SKILL_MD")"
+rs_raw_tmpdir='approval_dir="$(mktemp -d "${TMPDIR:-/tmp}/skein-triage.XXXXXX")" || exit 1'
+for rs_parent_case in unset absent regular relative alias nonsticky sticky unsafe-fallback; do
+	if probe_codex_approval_parent "$rs_approval_recipe" "$rs_parent_case"; then
+		pass "Round 7 Codex approval parent handles $rs_parent_case"
+	else
+		fail "Round 7 Codex approval parent mishandles $rs_parent_case"
+	fi
+	case "$rs_parent_case" in
+	unset) rs_parent_mutant='approval_dir="$(mktemp -d "$checkout_root/temp/skein-triage.XXXXXX")"' ;;
+	sticky) rs_parent_mutant="${rs_approval_recipe/' || [[ -k "$approval_parent" ]]'/}" ;;
+	unsafe-fallback) rs_parent_mutant="$(sed '/gauntlet_state_path_writable/d' <<<"$rs_approval_recipe")" ;;
+	*) rs_parent_mutant="$rs_raw_tmpdir" ;;
+	esac
+	if probe_codex_approval_parent "$rs_parent_mutant" "$rs_parent_case" 2>/dev/null; then
+		fail "Round 7 Codex approval parent $rs_parent_case mutation survived"
+	else
+		pass "Round 7 Codex approval parent $rs_parent_case catches its mutation"
+	fi
+done
+
+# Claude mirror: the same pins and recipe probe. The pins are harness-neutral;
+# the recipe sources the guard through CLAUDE_PLUGIN_ROOT, set per probe.
+rs_claude_private_inputs="$(<"$SKILL_MD")"
+if codex_triage_private_inputs "$rs_claude_private_inputs" &&
+	[[ "$rs_claude_private_inputs" == *'. "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/state-path-guard.sh
+       approval_round_dir='* ]]; then
+	pass "Round 7 Claude triage inputs share a private exclusive lifetime"
+else
+	fail "Round 7 Claude triage inputs lack a private exclusive lifetime"
+fi
+for rs_private_pin in '== /* && -d "$TMPDIR"' 'cd -- "$TMPDIR" && pwd -P' '|| [[ -k "$approval_parent" ]]' \
+	'approval_round_dir="$run_dir/round-$round_n"' 'gauntlet_state_path_writable "$approval_round_dir"' \
+	'approval_dir="$(umask 077 && mktemp -d ' 'verified_paths_file="$approval_dir/' \
+	'commit_message_file="$approval_dir/' 'Create both input files exclusively' 'Keep the private directory'; do
+	if codex_triage_private_inputs "${rs_claude_private_inputs/"$rs_private_pin"/missing}"; then
+		fail "Round 7 Claude triage input pin mutation survived: $rs_private_pin"
+	else
+		pass "Round 7 Claude triage input pin rejects mutation: $rs_private_pin"
+	fi
+done
+if grep -qF 'approval_dir="$(mktemp -d "${TMPDIR:-/tmp}/skein-triage.XXXXXX")"' "$SKILL_MD"; then
+	fail "Round 7 Claude triage still uses the raw TMPDIR approval directory"
+else
+	pass "Round 7 Claude triage drops the raw TMPDIR approval directory"
+fi
+
+rs_claude_approval_recipe="$(sed -n '/^     approval_parent=""$/,/^     commit_message_file=/{s/^     //;p;}' "$SKILL_MD")"
+if [[ "$rs_claude_approval_recipe" == *CLAUDE_PLUGIN_ROOT* && "$rs_claude_approval_recipe" != *SKILL_DIR* ]]; then
+	pass "Round 7 Claude approval recipe uses the Claude anchor"
+else
+	fail "Round 7 Claude approval recipe uses the wrong anchor"
+fi
+for rs_parent_case in unset absent regular relative alias nonsticky sticky unsafe-fallback; do
+	if CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/skein" probe_codex_approval_parent "$rs_claude_approval_recipe" "$rs_parent_case"; then
+		pass "Round 7 Claude approval parent handles $rs_parent_case"
+	else
+		fail "Round 7 Claude approval parent mishandles $rs_parent_case"
+	fi
+	case "$rs_parent_case" in
+	unset) rs_parent_mutant='approval_dir="$(mktemp -d "$checkout_root/temp/skein-triage.XXXXXX")"' ;;
+	sticky) rs_parent_mutant="${rs_claude_approval_recipe/' || [[ -k "$approval_parent" ]]'/}" ;;
+	unsafe-fallback) rs_parent_mutant="$(sed '/gauntlet_state_path_writable/d' <<<"$rs_claude_approval_recipe")" ;;
+	*) rs_parent_mutant="$rs_raw_tmpdir" ;;
+	esac
+	if CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/skein" probe_codex_approval_parent "$rs_parent_mutant" "$rs_parent_case" 2>/dev/null; then
+		fail "Round 7 Claude approval parent $rs_parent_case mutation survived"
+	else
+		pass "Round 7 Claude approval parent $rs_parent_case catches its mutation"
+	fi
+done
+
 # ---------------------------------------------------------------------------
 # Round 1 of the root-cause stop gauntlet: stop_branch, per-stop triage
 # reports, manual temp recovery and the inline decision selector.

@@ -3,16 +3,17 @@
 #
 # Invoked ONLY from convergence-ledger.sh's append path as
 #
+#   printf '%s\n' "$present_keys_json" "$claimed_keys_json" | \
 #   jq -f "$SCRIPT_DIR/ledger-promote.jq" \
 #      --argjson count --argjson structural --argjson local \
 #      --arg pass_type --argjson quarantine --argjson unresolved \
 #      --argjson cap --argjson k \
-#      --argjson present_keys --argjson claimed_keys \
+#      --slurpfile key_lists /dev/stdin \
 #      --argjson keys_active --argjson present_supplied \
 #      "$LEDGER_PATH" > <temp>
 #
-# and it is a pure function of {ledger on stdin-file, those twelve args}. It
-# reads no files, shells out to nothing, and has no side effects; the caller
+# and it is a pure function of the ledger, key lists and scalar arguments.
+# It reads no other files and has no side effects; the caller
 # owns the temp-file + atomic-rename write.
 #
 # WHY IT IS A FILE (r11/F9). It used to be a single-quoted jq program embedded
@@ -27,7 +28,8 @@
 # EVERY ARGUMENT IS REQUIRED. jq fails on an undefined $variable, so a caller
 # that drops one gets a hard error rather than a silently different ledger.
 
-.loop_counter += 1
+$key_lists as [$present_keys, $claimed_keys]
+| .loop_counter += 1
 
 # cap/k are backfilled, never overwritten: a ledger that already persisted
 # them was created with those values and they stay authoritative over

@@ -2460,8 +2460,7 @@ promote_direct() {
 		--argjson unresolved "$unresolved" \
 		--argjson cap 10 \
 		--argjson k 2 \
-		--argjson present_keys "$present" \
-		--argjson claimed_keys "$claimed" \
+		--slurpfile key_lists <(printf '%s\n' "$present" "$claimed") \
 		--argjson keys_active true \
 		--argjson present_supplied "$present_supplied" \
 		-f "$PROMOTE_JQ"
@@ -2513,7 +2512,7 @@ r12g="$(printf '%s' '{"cap":10,"k":2,"loop_counter":1,"rounds":[]}' | jq \
 	--argjson count 1 --argjson structural 0 --argjson local 0 \
 	--arg pass_type full --argjson quarantine 0 --argjson unresolved 0 \
 	--argjson cap 10 --argjson k 2 \
-	--argjson present_keys '[]' --argjson claimed_keys '[]' \
+	--slurpfile key_lists <(printf '[]\n[]\n') \
 	--argjson keys_active false --argjson present_supplied false \
 	-f "$PROMOTE_JQ")"
 assert_eq "$(printf '%s' "$r12g" | jq -c 'has("fixed_keys") or has("pending_claims")')" "false" \
@@ -2998,7 +2997,7 @@ for rc_mirror in "Claude:$LEDGER_SCRIPT" "Codex:$CODEX_LEDGER_SCRIPT"; do
 done
 
 probe_publisher_temp_cleanup() {
-	local script="$1" mode="$2" name="$3" repo ledger round rc=0
+	local script="$1" mode="$2" name="$3" expected="${4:-owned}" repo ledger round rc=0
 	repo="$(mktemp -d)"
 	TMP_DIRS+=("$repo")
 	repo="$(cd "$repo" && pwd -P)"
@@ -3015,9 +3014,10 @@ probe_publisher_temp_cleanup() {
 	else
 		(cd "$repo" && "$script" --init --ledger "$ledger" --target fresh) >"$TMP_SINK" 2>&1 || rc=$?
 	fi
-	case "$name:$mode" in
-	.gauntlet-write.*.extra:prepare) [[ "$rc" == 1 && "$(cat "$round/$name")" == "partial report" ]] ;;
-	.gauntlet-write.*.extra:init) [[ "$rc" == 0 && "$(cat "$round/$name")" == "partial report" ]] ;;
+	[[ "$name" != *.extra ]] || expected=unknown
+	case "$expected:$mode" in
+	unknown:prepare) [[ "$rc" == 1 && -f "$round/$name" && "$(cat "$round/$name")" == "partial report" ]] ;;
+	unknown:init) [[ "$rc" == 0 && -f "$round/$name" && "$(cat "$round/$name")" == "partial report" ]] ;;
 	*) [[ "$rc" == 0 && ! -e "$round/$name" ]] ;;
 	esac
 }
@@ -3031,11 +3031,15 @@ for r6_mode in init prepare; do
 		case "$r6_cell" in
 		owned)
 			r6_name=.gauntlet-write.241.331.145
-			r6_mutation='s/|\\.gauntlet-write\\.\[0-9\]+\\.\[0-9\]+\\.\[0-9\]+//'
+			r6_mutation='s/|\\.gauntlet-write\\.\[0-9\]+\\.\[0-9\]+\\.\[0-9\]+//; /^[[:space:]]*\.gauntlet-write\.\*)$/a\
+				return 1
+			'
 			;;
 		unknown)
 			r6_name=.gauntlet-write.241.331.145.extra
-			r6_mutation='/triage-report-\[0-9a-f\]/s/|\\.gauntlet-write.*/|\\.gauntlet-write.*)$ ]] || return 1 ;; /'
+			r6_mutation='/triage-report-\[0-9a-f\]/s/|\\.gauntlet-write.*/|\\.gauntlet-write.*)$ ]] || return 1 ;; /; /^[[:space:]]*\.gauntlet-write\.\*)$/a\
+				continue
+			'
 			;;
 		esac
 		if probe_publisher_temp_cleanup "$CODEX_LEDGER_SCRIPT" "$r6_mode" "$r6_name"; then
@@ -3063,11 +3067,15 @@ for r6_mode in init prepare; do
 		case "$r6_cell" in
 		owned)
 			r6_name=.gauntlet-write.241.331.145
-			r6_mutation='s/|\\.gauntlet-write\\.\[0-9\]+\\.\[0-9\]+\\.\[0-9\]+//'
+			r6_mutation='s/|\\.gauntlet-write\\.\[0-9\]+\\.\[0-9\]+\\.\[0-9\]+//; /^[[:space:]]*\.gauntlet-write\.\*)$/a\
+				return 1
+			'
 			;;
 		unknown)
 			r6_name=.gauntlet-write.241.331.145.extra
-			r6_mutation='/triage-report-\[0-9a-f\]/s/|\\.gauntlet-write.*/|\\.gauntlet-write.*)$ ]] || return 1 ;; /'
+			r6_mutation='/triage-report-\[0-9a-f\]/s/|\\.gauntlet-write.*/|\\.gauntlet-write.*)$ ]] || return 1 ;; /; /^[[:space:]]*\.gauntlet-write\.\*)$/a\
+				continue
+			'
 			;;
 		esac
 		if probe_publisher_temp_cleanup "$LEDGER_SCRIPT" "$r6_mode" "$r6_name"; then
@@ -3085,6 +3093,102 @@ for r6_mode in init prepare; do
 		fi
 	done
 done
+
+r7_pid_mutant="$(mktemp -d)"
+TMP_DIRS+=("$r7_pid_mutant")
+cp "$CODEX_LEDGER_LIB/"{gauntlet-common,state-path-guard}.sh "$r7_pid_mutant/"
+sed 's/BASH_REMATCH\[1\] <= 4194304/BASH_REMATCH[1] <= 2147483647/' \
+	"$CODEX_LEDGER_SCRIPT" >"$r7_pid_mutant/convergence-ledger.sh"
+chmod +x "$r7_pid_mutant/convergence-ledger.sh"
+for r7_mode in init prepare; do
+	for r7_name in .gauntlet-write.000.999999.999999 .gauntlet-write.0241.0.1 \
+		.gauntlet-write.4194305.0.1 .gauntlet-write.2147483647.0.1 .gauntlet-write.2147483648.0.1 \
+		.gauntlet-write.241.00.1 .gauntlet-write.241.0.32768; do
+		if probe_publisher_temp_cleanup "$CODEX_LEDGER_SCRIPT" "$r7_mode" "$r7_name" unknown; then
+			pass "Round 7 Codex $r7_mode preserves $r7_name"
+		else
+			fail "Round 7 Codex $r7_mode removed or mishandled $r7_name"
+		fi
+		case "$r7_name" in
+		.gauntlet-write.4194305.* | .gauntlet-write.2147483647.*)
+			if probe_publisher_temp_cleanup "$r7_pid_mutant/convergence-ledger.sh" "$r7_mode" "$r7_name" unknown; then
+				fail "Round 7 Codex $r7_mode accepted the old PID limit for $r7_name"
+			else
+				pass "Round 7 Codex $r7_mode catches the old PID limit for $r7_name"
+			fi
+			;;
+		esac
+	done
+	if probe_publisher_temp_cleanup "$CODEX_LEDGER_SCRIPT" "$r7_mode" .gauntlet-write.4194304.0.32767; then
+		pass "Round 7 Codex $r7_mode clears publisher names at the PID and RANDOM limits"
+	else
+		fail "Round 7 Codex $r7_mode left a valid publisher temp"
+	fi
+done
+
+probe_large_key_append() (
+	local script="$1" repo ledger limit count
+	repo="$(mktemp -d)"
+	trap 'rm -rf -- "$repo"' EXIT
+	cd "$repo" || return 1
+	repo="$(pwd -P)"
+	git init -q
+	ledger="$repo/.gauntlet/ledger-large-keys.json"
+	limit="$(getconf ARG_MAX)"
+	count=$((limit / 40 + 1))
+	jq -nr --argjson count "$count" 'range($count) | tostring | ("0000000000000000000000000000000000000000" + .)[-40:]' >keys ||
+		return 1
+	"$script" --ledger "$ledger" --target fresh --count 1 --structural 0 --local 1 --pass-type full --quarantine 0 \
+		--present-keys keys --claimed-keys keys >/dev/null 2>"$TMP_SINK" || return 1
+	jq -e --argjson count "$count" '.rounds[0] | (.present_keys | length) == $count and .claimed_keys == .present_keys' "$ledger" >/dev/null
+)
+
+if probe_large_key_append "$CODEX_LEDGER_SCRIPT"; then
+	pass "Round 7 Codex append carries both large key lists"
+else
+	fail "Round 7 Codex append loses large key lists: $(cat "$TMP_SINK")"
+fi
+
+r7_claude_pid_mutant="$(mktemp -d)"
+TMP_DIRS+=("$r7_claude_pid_mutant")
+cp "${LEDGER_SCRIPT%/*}/"{gauntlet-common,state-path-guard}.sh "$r7_claude_pid_mutant/"
+sed 's/BASH_REMATCH\[1\] <= 4194304/BASH_REMATCH[1] <= 2147483647/' \
+	"$LEDGER_SCRIPT" >"$r7_claude_pid_mutant/convergence-ledger.sh"
+chmod +x "$r7_claude_pid_mutant/convergence-ledger.sh"
+if cmp -s "$LEDGER_SCRIPT" "$r7_claude_pid_mutant/convergence-ledger.sh"; then
+	fail "Round 7 Claude PID-limit mutation did not apply"
+fi
+for r7_mode in init prepare; do
+	for r7_name in .gauntlet-write.000.999999.999999 .gauntlet-write.0241.0.1 \
+		.gauntlet-write.4194305.0.1 .gauntlet-write.2147483647.0.1 .gauntlet-write.2147483648.0.1 \
+		.gauntlet-write.241.00.1 .gauntlet-write.241.0.32768; do
+		if probe_publisher_temp_cleanup "$LEDGER_SCRIPT" "$r7_mode" "$r7_name" unknown; then
+			pass "Round 7 Claude $r7_mode preserves $r7_name"
+		else
+			fail "Round 7 Claude $r7_mode removed or mishandled $r7_name"
+		fi
+		case "$r7_name" in
+		.gauntlet-write.4194305.* | .gauntlet-write.2147483647.*)
+			if probe_publisher_temp_cleanup "$r7_claude_pid_mutant/convergence-ledger.sh" "$r7_mode" "$r7_name" unknown; then
+				fail "Round 7 Claude $r7_mode accepted the old PID limit for $r7_name"
+			else
+				pass "Round 7 Claude $r7_mode catches the old PID limit for $r7_name"
+			fi
+			;;
+		esac
+	done
+	if probe_publisher_temp_cleanup "$LEDGER_SCRIPT" "$r7_mode" .gauntlet-write.4194304.0.32767; then
+		pass "Round 7 Claude $r7_mode clears publisher names at the PID and RANDOM limits"
+	else
+		fail "Round 7 Claude $r7_mode left a valid publisher temp"
+	fi
+done
+
+if probe_large_key_append "$LEDGER_SCRIPT"; then
+	pass "Round 7 Claude append carries both large key lists"
+else
+	fail "Round 7 Claude append loses large key lists: $(cat "$TMP_SINK")"
+fi
 
 # --- epoch_floor and --mark-epoch (root-cause stop rule, Phase 3) -----------
 # A post-triage fix lands outside any round, so only epoch_floor can keep the

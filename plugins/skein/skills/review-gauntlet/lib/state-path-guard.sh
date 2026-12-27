@@ -588,43 +588,75 @@ gauntlet_stop_lock_outside_checkout() {
 }
 
 gauntlet_release_stop_lock() {
+	trap '' HUP INT TERM
+	local retired
 	if [[ "$gauntlet_stop_lock_owned" == true ]]; then
-		rm -f -- "$gauntlet_stop_lock_token_file"
-		rmdir -- "$gauntlet_stop_lock"
+		retired="$(mktemp -d "${gauntlet_stop_lock%/*}/.released.XXXXXX")" || return 1
+		# Keep the token intact until the lock name is free for the next holder.
+		if ! mv -- "$gauntlet_stop_lock" "$retired/lock"; then
+			rmdir -- "$retired"
+			return 1
+		fi
+		gauntlet_stop_lock_owned=false
+		rm -f -- "$retired/lock/token"
+		rmdir -- "$retired/lock" "$retired"
+	fi
+}
+
+gauntlet_stop_lock_signal() {
+	if [[ "$gauntlet_stop_lock_acquiring" == true ]]; then
+		gauntlet_stop_lock_signal_status="$1"
+	else
+		trap '' HUP INT TERM
+		exit "$1"
 	fi
 }
 
 gauntlet_with_stop_lock() {
-	local ledger_parent lock_namespace ledger_name="${1##*/}" guard_rc=0
+	local ledger_parent lock_namespace lock_path token_file gauntlet_stop_lock_holder ledger_name="${1##*/}" guard_rc=0
 	[[ -n "$ledger_name" && "$ledger_name" != . && "$ledger_name" != .. ]] || return 1
 	ledger_parent="$(dirname -- "$1")"
 	lock_namespace="$ledger_parent/$GAUNTLET_STOP_LOCK_BASENAME"
 	# Reuse the basename under the reserved directory so the filesystem
 	# applies the same length and filename-equivalence rules to both paths.
-	gauntlet_stop_lock="$lock_namespace/$ledger_name"
-	# Bash 3.2 unwinds function locals before EXIT on an explicit exit.
-	gauntlet_stop_lock_owned=false
-	gauntlet_state_path_writable "$gauntlet_stop_lock" "$2" directory || guard_rc=$?
+	lock_path="$lock_namespace/$ledger_name"
+	gauntlet_state_path_writable "$lock_path" "$2" directory || guard_rc=$?
 	if [[ "$guard_rc" -ne 0 ]] &&
 		! { [[ "$guard_rc" -eq 4 ]] && gauntlet_stop_lock_outside_checkout "$ledger_parent"; }; then
-		printf '%s: unsafe lock path %s\n' "$2" "$gauntlet_stop_lock" >&2
+		printf '%s: unsafe lock path %s\n' "$2" "$lock_path" >&2
 		return 1
 	fi
-	gauntlet_stop_lock_token_file="$gauntlet_stop_lock/token"
-	if [[ -n "${GAUNTLET_STOP_LOCK_TOKEN:-}" && ! -L "$gauntlet_stop_lock_token_file" &&
-		-f "$gauntlet_stop_lock_token_file" ]] &&
-		IFS= read -r gauntlet_stop_lock_holder <"$gauntlet_stop_lock_token_file" &&
+	token_file="$lock_path/token"
+	if [[ -n "${GAUNTLET_STOP_LOCK_TOKEN:-}" && ! -L "$token_file" && -f "$token_file" ]] &&
+		IFS= read -r gauntlet_stop_lock_holder <"$token_file" &&
 		[[ "$GAUNTLET_STOP_LOCK_TOKEN" == "$gauntlet_stop_lock_holder" ]]; then
 		shift 2
 		"$@"
 		return
 	fi
-	(umask 077 && [[ -d "$ledger_parent" ]] && mkdir -p -- "$lock_namespace" && mkdir -- "$gauntlet_stop_lock") || {
+	# Bash 3.2 unwinds function locals before EXIT on an explicit exit.
+	gauntlet_stop_lock="$lock_path"
+	gauntlet_stop_lock_token_file="$token_file"
+	gauntlet_stop_lock_owned=false
+	gauntlet_stop_lock_acquiring=true
+	gauntlet_stop_lock_signal_status=0
+	trap gauntlet_release_stop_lock EXIT
+	trap 'gauntlet_stop_lock_signal 129' HUP
+	trap 'gauntlet_stop_lock_signal 130' INT
+	trap 'gauntlet_stop_lock_signal 143' TERM
+	# Defer the parent's exit until the foreground mkdir has reported ownership.
+	if (
+		trap '' HUP INT TERM
+		umask 077 && [[ -d "$ledger_parent" ]] && mkdir -p -- "$lock_namespace" && mkdir -- "$gauntlet_stop_lock"
+	); then
+		gauntlet_stop_lock_owned=true
+	fi
+	gauntlet_stop_lock_acquiring=false
+	[[ "$gauntlet_stop_lock_signal_status" == 0 ]] || gauntlet_stop_lock_signal "$gauntlet_stop_lock_signal_status"
+	if [[ "$gauntlet_stop_lock_owned" != true ]]; then
 		printf '%s: cannot acquire %s\n' "$2" "$gauntlet_stop_lock" >&2
 		return 1
-	}
-	gauntlet_stop_lock_owned=true
-	trap gauntlet_release_stop_lock EXIT
+	fi
 	if ! GAUNTLET_STOP_LOCK_TOKEN="$(od -An -N 32 -tx1 /dev/urandom | tr -d '[:space:]')" ||
 		[[ ! "$GAUNTLET_STOP_LOCK_TOKEN" =~ ^[0-9a-f]{64}$ ]] ||
 		! (

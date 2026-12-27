@@ -118,7 +118,10 @@ read_record() {
 				and (if has("triage_commit_intent") then
 					(.triage_start_oid | commit_oid)
 					and (.triage_commit_intent | type == "object" and (.tree | commit_oid)
-						and (.ref | type == "string" and startswith("refs/heads/")))
+						and (.ref | type == "string" and startswith("refs/heads/"))
+						and (if has("report_sha256") then
+							(.report_sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z"))
+						else true end))
 					and (if has("stop_branch") then .triage_commit_intent.ref == ("refs/heads/" + .stop_branch)
 						else true end)
 				else true end)
@@ -147,6 +150,16 @@ with_stop_lock() {
 
 repo_git() {
 	gauntlet_clean_git -C "$repo_root" "$@"
+}
+
+require_no_git_operation() {
+	local git_dir state
+	git_dir="$(repo_git rev-parse --absolute-git-dir)" || fail "cannot resolve the Git directory of $repo_root"
+	for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply sequencer; do
+		if [[ -e "$git_dir/$state" || -L "$git_dir/$state" ]]; then
+			fail "refusing --$mode: Git operation in progress ($state)"
+		fi
+	done
 }
 
 require_clean_tree() {
@@ -191,7 +204,7 @@ prior() {
 
 # Prints null, or {cluster, retired, other_keys} for the lowest firing key.
 firing_cluster() {
-	local record="$1" rc=0 count rows
+	local record="$1" rc=0 count
 	require_ledger
 	"$SCRIPT_DIR/convergence-ledger.sh" --last-decision --ledger "$ledger_path" >/dev/null || rc=$?
 	case "$rc" in
@@ -203,11 +216,10 @@ firing_cluster() {
 	*) fail "the convergence reader refuses the ledger at $ledger_path" ;;
 	esac
 	count="$(ledger_round_count)" || exit 1
-	rows="$(counted_rows "$count")" || exit 1
-	printf '%s' "$rows" | jq -cs --argjson record "$record" '
-		(reduce ($record.stops[] | select(.status == "triaged" or .status == "waived")) as $stop
+	{ printf '%s\n' "$record" && counted_rows "$count"; } | jq -cs '
+		(reduce (.[0].stops[] | select(.status == "triaged" or .status == "waived")) as $stop
 			({}; .[$stop.key] = ([.[$stop.key] // 0, $stop.triage_round] | max))) as $retired
-		| [group_by(.root_cause_key)[]
+		| [.[1:] | group_by(.root_cause_key)[]
 			| .[0].root_cause_key as $key
 			| $retired[$key] as $after
 			| map(select($after == null or .round > $after))
@@ -259,57 +271,52 @@ show() {
 	' <<<"$record" || fail "no recorded stop for that key"
 }
 
-# The plan's scope paths, one per line. Fences and headings follow
-# scripts/plan-scope-detect.sh.
+# Keep phase heading recognition aligned with conduct's PHASE_HEADING_RE.
 plan_scope_tokens() {
-	awk '
-		{ sub(/\r$/, "") }
-		{
-			fence_line = $0
-			sub(/^ {0,3}/, "", fence_line)
-			if (!in_fence && fence_line ~ /^(```|~~~)/) {
-				in_fence = 1
-				fence_char = substr(fence_line, 1, 1)
-				match(fence_line, /^(`+|~+)/)
-				fence_length = RLENGTH
-				next
-			}
-			if (in_fence) {
-				if (substr(fence_line, 1, 1) == fence_char && match(fence_line, /^(`+|~+)/) &&
-					RLENGTH >= fence_length && substr(fence_line, RLENGTH + 1) ~ /^[ \t]*$/) in_fence = 0
-				next
-			}
-		}
-		/^#{1,6}[ \t]/ {
-			match($0, /^#+/)
-			if (RLENGTH > 3) next
-			heading = $0
-			sub(/[ \t]+$/, "", heading)
-			section = ""
-			if (heading == "### Files to Modify" || heading == "### New Files to Create") section = "files"
-			else if (heading ~ /^### Phase [0-9]+[a-z]?:/) section = "phase"
-			next
-		}
-		section == "files" && /^[-*+][ \t]+`[^`]+`/ {
-			split($0, part, "`")
-			print part[2]
-			next
-		}
-		section == "phase" && /^\*\*Impl files:\*\*/ {
-			rest = $0
-			sub(/^\*\*Impl files:\*\*/, "", rest)
-			gsub(/`/, "", rest)
-			count = split(rest, item, ",")
-			for (i = 1; i <= count; i++) {
-				gsub(/^[ \t]+|[ \t]+$/, "", item[i])
-				if (item[i] != "") print item[i]
-			}
-		}
-	' "$1"
+	python3 -I -S - "$1" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+phase_heading = re.compile(r"^###\s+Phase\s+(\S+?)\s*[:—–]\s*(.+?)\s*(\([^)]*\))?\s*$")
+heading = re.compile(r"^(#{1,6})\s")
+fence_marker = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+file_bullet = re.compile(r"^[-*+][ \t]+`([^`]+)`")
+impl_prefix = "**Impl files:**"
+section = None
+fence = ""
+for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    marker = fence_marker.match(line)
+    if fence:
+        if marker and marker[1].startswith(fence) and not line[marker.end():].strip(" \t"):
+            fence = ""
+        continue
+    if marker:
+        fence = marker[1]
+        continue
+    title = heading.match(line)
+    if title:
+        if len(title[1]) <= 3:
+            section = None
+            if line.rstrip(" \t") in ("### Files to Modify", "### New Files to Create"):
+                section = "files"
+            elif phase_heading.match(line):
+                section = "phase"
+        continue
+    if section == "files":
+        bullet = file_bullet.match(line)
+        if bullet:
+            print(bullet[1])
+    elif section == "phase" and line.startswith(impl_prefix):
+        for item in line[len(impl_prefix):].replace("`", "").split(","):
+            token = item.strip(" \t")
+            if token:
+                print(token)
+PY
 }
 
 scope_check() {
-	local record files tokens plan="$plan_path"
+	local record files tokens verdict entry plan="$plan_path"
 	require_ledger
 	record="$(read_record)" || exit 1
 	files="$(jq -ce --arg key "$key" '
@@ -322,21 +329,31 @@ scope_check() {
 		echo "needs_input: the plan is missing, unreadable, symlinked or unresolvable"
 		return
 	fi
-	if ! tokens="$(plan_scope_tokens "$plan")"; then
+	if ! tokens="$(plan_scope_tokens "$plan" | jq -Rsc 'split("\n") | map(select(. != ""))')"; then
 		echo "needs_input: the plan cannot be read"
 		return
 	fi
-	printf '%s' "$tokens" | jq -rRs --argjson files "$files" '
-		(split("\n") | map(select(. != ""))) as $tokens
+	verdict="$(printf '%s\n' "$files" "$tokens" | jq -rs '
+		. as [$files, $tokens]
 		| if any($tokens[]; test("[*?\\[]")) then "needs_input: a plan scope path holds a glob character"
 		  elif ($files | length) == 0 or any($files[];
-				type != "string" or . == "" or startswith("/") or (split("/") | index([".."])) != null)
-			then "needs_input: a cluster file is empty, absolute or holds a .. component"
+				type != "string" or . == "" or startswith("/") or contains("\u0000") or (split("/") | index("..")) != null)
+			then "needs_input: a cluster file is invalid, empty, absolute or holds a .. component"
 		  elif any($files[]; . as $file | all($tokens[]; . as $token
 				| (if ($token | endswith("/")) then ($file | startswith($token)) else $file == $token end) | not))
 			then "needs_input: a cluster file is outside the plan scope paths"
 		  else "in_scope" end
-	'
+	')" || fail "cannot compare the cluster files with the plan scope paths"
+	if [[ "$verdict" == in_scope ]]; then
+		if ! jq -j '.[] | ., "\u0000"' <<<"$files" | (
+			while IFS= read -r -d '' entry; do
+				gauntlet_assert_no_symlink "$repo_root/$entry" root-cause-stop 2>/dev/null || exit 1
+			done
+		); then
+			verdict="needs_input: a cluster file has an unsafe or symlinked path"
+		fi
+	fi
+	printf '%s\n' "$verdict"
 }
 
 record_stop() {
@@ -352,8 +369,8 @@ record_stop() {
 	firing="$(firing_cluster "$record")" || exit 1
 	[[ "$firing" != null ]] || fail "no stop to record"
 	count="$(ledger_round_count)" || exit 1
-	updated="$(jq -c --argjson firing "$firing" --arg head "$head_oid" --arg branch "$branch" --argjson round "$count" '
-		.stops += [{
+	updated="$(printf '%s\n' "$record" "$firing" | jq -cs --arg head "$head_oid" --arg branch "$branch" --argjson round "$count" '
+		. as [$record, $firing] | $record | .stops += [{
 			key: $firing.cluster.key,
 			cluster: $firing.cluster,
 			status: (if $firing.retired then "escalated" else "pending_triage" end),
@@ -361,7 +378,7 @@ record_stop() {
 			stop_head_oid: $head,
 			stop_branch: $branch
 		} + (if $firing.retired then {escalation_reason: "retired_key"} else {} end)]
-	' <<<"$record")" || fail "cannot build the stop record"
+	')" || fail "cannot build the stop record"
 	write_state "$stop_file" "$stop_tmp" "$updated"
 	jq -c '.stops[-1] | {key, status}' <<<"$updated"
 }
@@ -403,6 +420,7 @@ begin_triage() {
 	require_status pending_triage
 	require_stop_branch
 	[[ -z "$start_oid" ]] || fail "refusing --begin-triage: triage_start_oid is already set"
+	require_no_git_operation
 	head="$(repo_git rev-parse --verify HEAD)" || fail "cannot read HEAD of $repo_root"
 	[[ "$head_oid" == "$head" ]] || fail "entry check failed: --start-oid is not HEAD"
 	require_clean_tree "entry check failed: the working tree is not clean"
@@ -455,7 +473,19 @@ prepare_triage_epoch() {
 }
 
 close_triage() {
-	local oid="$1" path="$2" stop_ref="${3:-}"
+	local oid="$1" path="$2" stop_ref="${3:-}" recorded_hash actual_hash
+	if [[ "$path" == fixer ]]; then
+		recorded_hash="$(jq -r '.triage_commit_intent.report_sha256 // ""' <<<"$open")"
+		if [[ -z "$recorded_hash" ]]; then
+			printf '%s\n' 'root-cause-stop: commit intent is missing the triage report digest; stop remains pending' >&2
+			exit 4
+		fi
+		actual_hash="$(require_triage_report)" || exit 4
+		if [[ "$actual_hash" != "$recorded_hash" ]]; then
+			printf '%s\n' 'root-cause-stop: triage report differs from the commit intent; stop remains pending' >&2
+			exit 4
+		fi
+	fi
 	prepare_triage_epoch "$oid" "$path"
 	if [[ "$path" == fixer ]]; then
 		triage_head_matches "$stop_ref" "$oid" || exit 4
@@ -503,40 +533,64 @@ repair_triage() {
 	prepare_triage_epoch "$oid" "$path"
 }
 
-require_approved_worktree_paths() {
-	local kind="$1" changed approved
-	shift
-	while IFS= read -r -d '' changed; do
-		if [[ "$kind" == untracked && ("$changed" == .gauntlet/* || "$changed" == .deep-review/*) ]]; then
-			continue
-		fi
-		for approved in "$@"; do
-			[[ "$changed" != "$approved" ]] || continue 2
-		done
-		printf 'root-cause-stop: unapproved %s change: %q\n' "$kind" "$changed" >&2
-		return 1
-	done
+# Read Git's NUL-delimited output on stdin and the paths to check on fd 3.
+# ls-files has no pathspec-from-file option. Match literal names and their
+# descendants for ls-files lookups, and exact bytes for approval checks.
+triage_path_check() {
+	python3 -I -S -c '
+import os
+import posixpath
+import sys
+
+mode = sys.argv[1]
+with os.fdopen(3, "rb") as stream:
+    paths = stream.read().split(b"\0")[:-1]
+entries = sys.stdin.buffer.read().split(b"\0")[:-1]
+
+if mode == "staged":
+    sys.exit(sorted(entries) != sorted(paths))
+
+if mode in ("tracked", "untracked"):
+    approved = set(paths)
+    for path in entries:
+        if mode == "untracked" and path.startswith((b".gauntlet/", b".deep-review/")):
+            continue
+        if path not in approved:
+            sys.exit(f"root-cause-stop: unapproved {mode} change: {path!r}")
+    sys.exit(0)
+
+normalized = {posixpath.normpath(path) for path in paths}
+
+def selected(path):
+    while path:
+        if path in normalized:
+            return True
+        path = posixpath.dirname(path)
+    return b"." in normalized
+
+for entry in entries:
+    if mode == "flagged":
+        tag, path = entry.split(b" ", 1)
+        if (tag == b"S" or tag.islower()) and selected(path):
+            sys.exit(f"root-cause-stop: flagged index entry on triage path: {path!r}")
+    elif selected(entry):
+        if mode == "ignored":
+            sys.exit(f"root-cause-stop: ignored untracked triage path: {entry!r}")
+        sys.stdout.buffer.write(entry + b"\0")
+' "$1"
 }
 
 require_visible_triage_paths() {
-	if ! repo_git --literal-pathspecs ls-files -v -z -- "$@" | (
-		while IFS= read -r -d '' entry; do
-			case "$entry" in
-			[[:lower:]]' '* | 'S '*)
-				printf 'root-cause-stop: flagged index entry on triage path: %q\n' "${entry:2}" >&2
-				exit 1
-				;;
-			esac
-		done
-	) then
+	local entry
+	for entry in "$@"; do
+		gauntlet_assert_no_symlink "$repo_root/$entry" root-cause-stop ||
+			fail "cannot verify the triage path is inside the checkout"
+	done
+	if ! repo_git ls-files -v -z -- | triage_path_check flagged 3< <(printf '%s\0' "$@"); then
 		fail "cannot verify index entries on the triage paths"
 	fi
-	if ! repo_git --literal-pathspecs ls-files --others --ignored --exclude-standard -z -- "$@" | (
-		if IFS= read -r -d '' entry; then
-			printf 'root-cause-stop: ignored untracked triage path: %q\n' "$entry" >&2
-			exit 1
-		fi
-	); then
+	if ! repo_git ls-files --others --ignored --exclude-standard -z -- |
+		triage_path_check ignored 3< <(printf '%s\0' "$@"); then
 		fail "cannot verify ignored files on the triage paths"
 	fi
 }
@@ -550,16 +604,22 @@ report_triage_drift() {
 	return "$dirty"
 }
 
+report_recreated_deletions() {
+	local deleted
+	local -a paths=()
+	while IFS= read -r -d '' deleted; do paths+=("$deleted"); done
+	[[ "${#paths[@]}" -gt 0 ]] || return 0
+	# A hook can recreate an approved deletion as an untracked file.
+	repo_git ls-files --others -z -- | triage_path_check recreated 3< <(printf '%s\0' "${paths[@]}")
+}
+
 verify_triage_worktree() {
-	local oid="$1" deleted
+	local oid="$1"
 	if ! {
 		repo_git diff --cached --name-only --no-renames --ignore-submodules=none -z "$oid" -- &&
 			repo_git diff --name-only --no-renames --ignore-submodules=none -z -- &&
 			repo_git diff-tree --no-commit-id --no-renames --diff-filter=D --name-only -r -z "$start_oid" "$oid" |
-			while IFS= read -r -d '' deleted; do
-				# A hook can recreate an approved deletion as an untracked file.
-				repo_git --literal-pathspecs ls-files --others -z -- "$deleted" || exit 1
-			done
+			report_recreated_deletions
 	} | report_triage_drift; then
 		printf 'root-cause-stop: cannot verify the working tree at %s; stop remains pending\n' "$oid" >&2
 		exit 4
@@ -573,18 +633,6 @@ require_triage_start_head() {
 		printf 'root-cause-stop: interrupted_triage: HEAD moved from %s to %s\n' "$start_oid" "$head" >&2
 		exit 3
 	fi
-}
-
-match_triage_paths() {
-	local changed approved count=0
-	while IFS= read -r -d '' changed; do
-		for approved in "$@"; do
-			[[ "$changed" != "$approved" ]] || break
-		done
-		[[ "$changed" == "$approved" ]] || return 1
-		count=$((count + 1))
-	done
-	[[ "$count" -eq "$#" ]]
 }
 
 triage_head_matches() {
@@ -636,12 +684,13 @@ resume_triage() {
 }
 
 commit_triage() {
-	local entry="" tree stop_ref head stop_branch
+	local entry="" tree stop_ref head stop_branch report_hash
 	local -a paths=()
 	load_open_stop
 	require_status pending_triage
 	require_stop_branch
 	[[ -n "$start_oid" ]] || fail "refusing --commit-triage: triage was not begun"
+	require_no_git_operation
 	head="$(repo_git rev-parse --verify HEAD)" || fail "cannot read HEAD of $repo_root"
 	if [[ "$head" != "$start_oid" ]] && jq -e 'has("triage_commit_intent")' <<<"$open" >/dev/null; then
 		printf 'root-cause-stop: HEAD moved after a recorded commit attempt. Use --resume-triage to verify and close the stop.\n' >&2
@@ -667,17 +716,20 @@ commit_triage() {
 	repo_git diff --cached --quiet --ignore-submodules=none "$start_oid" -- ||
 		fail "expected an unchanged index before staging"
 	require_visible_triage_paths "${paths[@]}"
-	require_triage_report
+	report_hash="$(require_triage_report)" || exit 1
+	jq -e --arg hash "$report_hash" '(.triage_commit_intent.report_sha256 // $hash) == $hash' <<<"$open" >/dev/null ||
+		fail "triage report differs from the commit intent"
 	if ! repo_git diff --name-only --no-renames --ignore-submodules=none -z "$start_oid" -- |
-		require_approved_worktree_paths tracked "${paths[@]}" ||
+		triage_path_check tracked 3< <(printf '%s\0' "${paths[@]}") ||
 		! repo_git ls-files --others --exclude-standard -z -- |
-		require_approved_worktree_paths untracked "${paths[@]}"; then
+		triage_path_check untracked 3< <(printf '%s\0' "${paths[@]}"); then
 		fail "the working tree must contain only approved triage paths"
 	fi
-	repo_git --literal-pathspecs add -- "${paths[@]}" || fail "cannot stage verified triage paths"
+	printf '%s\0' "${paths[@]}" | repo_git --literal-pathspecs add --pathspec-from-file=- --pathspec-file-nul ||
+		fail "cannot stage verified triage paths"
 	tree="$(repo_git write-tree)" || fail "cannot read the staged triage tree"
 	if ! repo_git diff-tree --no-commit-id --no-renames --name-only -r -z "$start_oid" "$tree" |
-		match_triage_paths "${paths[@]}"; then
+		triage_path_check staged 3< <(printf '%s\0' "${paths[@]}"); then
 		fail "staged tree paths do not match --paths-file. Inspect the index before retrying"
 	fi
 	[[ "$tree" == "$expected_tree" ]] ||
@@ -693,7 +745,8 @@ commit_triage() {
 	require_triage_start_head
 	# Persist the approval before Git can move the ref, including on a crash
 	# before the helper gets to inspect the new commit.
-	update_open_stop '.triage_commit_intent = {tree: $tree, ref: $ref}' --arg tree "$tree" --arg ref "$stop_ref"
+	update_open_stop '.triage_commit_intent = {tree: $tree, ref: $ref, report_sha256: $hash}' \
+		--arg tree "$tree" --arg ref "$stop_ref" --arg hash "$report_hash"
 	load_open_stop
 	[[ "$(repo_git symbolic-ref --quiet HEAD)" == "$stop_ref" ]] ||
 		fail "HEAD does not match stop_branch in $stop_file"
@@ -727,7 +780,7 @@ triage_report_key_prefix() {
 }
 
 require_triage_report() {
-	local key_prefix report
+	local key_prefix report digest
 	key_prefix="$(triage_report_key_prefix)" || exit 1
 	report="$run_dir/round-$round/triage-report-$key_prefix.json"
 	gauntlet_state_path_writable "$report" root-cause-stop file || fail "unsafe triage report at $report"
@@ -735,6 +788,12 @@ require_triage_report() {
 	iconv -f UTF-8 -t UTF-8 <"$report" |
 		jq -eRs -L "$SCRIPT_DIR" 'include "strict-report"; strict_report' >/dev/null ||
 		fail "invalid triage report at $report"
+	if command -v shasum >/dev/null 2>&1; then
+		digest="$(shasum -a 256 <"$report")" || fail "cannot hash triage report at $report"
+	else
+		digest="$(sha256sum <"$report")" || fail "cannot hash triage report at $report"
+	fi
+	printf '%s\n' "${digest%% *}"
 }
 
 write_triage_report() {
@@ -743,6 +802,9 @@ write_triage_report() {
 	require_status pending_triage
 	require_stop_branch
 	[[ -n "$start_oid" ]] || fail "refusing --write-triage-report: triage was not begun"
+	if jq -e 'has("triage_commit_intent")' <<<"$open" >/dev/null; then
+		fail "refusing --write-triage-report after the commit intent was recorded"
+	fi
 	[[ "$requested_round" == "$round" ]] || fail "--round does not match the open stop's round $round"
 	stop_key="$(triage_report_key_prefix)" || exit 1
 	report="$(iconv -f UTF-8 -t UTF-8 |
