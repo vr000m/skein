@@ -2139,6 +2139,45 @@ for r6_phase in begin commit; do
 		probe_triage_hidden "$r6_phase" unrelated
 done
 
+# Git reports a name in the form it was stored (precomposeUnicode is off here,
+# so macOS behaves like Linux). The lookup must match either Unicode form.
+probe_triage_unicode() (
+	local lib="$1" cell="$2" stored="$3" cluster="$4" before nfc nfd
+	nfc=$'caf\xc3\xa9.txt'
+	nfd=$'cafe\xcc\x81.txt'
+	if [[ "$stored" == nfc ]]; then stored="$nfc"; else stored="$nfd"; fi
+	if [[ "$cluster" == nfc ]]; then cluster="$nfc"; else cluster="$nfd"; fi
+	new_run ledger-unicode
+	cd "$REPO" || return 1
+	git config core.precomposeUnicode false
+	case "$cell" in
+	ignored)
+		printf '%s\n' "$stored" >>.git/info/exclude
+		printf 'x\n' >"$stored"
+		;;
+	skip-worktree)
+		commit_file "$stored"
+		git update-index --skip-worktree -- "$stored"
+		;;
+	esac
+	add_round "$(row "$K1" "$cluster")"
+	add_round "$(row "$K1" "$cluster")"
+	ok --record --head-oid "$(head_oid)"
+	before="$(stop_hash)"
+	run_stop "$lib/root-cause-stop.sh" --begin-triage --start-oid "$(head_oid)"
+	[[ "$RC" == 1 && "$(stop_hash)" == "$before" ]] || return 1
+	case "$cell" in
+	ignored) [[ "$ERR" == *"ignored untracked triage path"* ]] ;;
+	skip-worktree) [[ "$ERR" == *"flagged index entry on triage path"* ]] ;;
+	esac
+)
+for r7_cell in ignored skip-worktree; do
+	r6_mutation_probe "begin matches a decomposed cluster path to a composed $r7_cell entry" root-cause-stop.sh \
+		's/{posixpath.normpath(nfc(path)) for/{posixpath.normpath(path) for/' probe_triage_unicode "$r7_cell" nfc nfd
+	r6_mutation_probe "begin matches a composed cluster path to a decomposed $r7_cell entry" root-cause-stop.sh \
+		'/^    path = nfc(path)$/d' probe_triage_unicode "$r7_cell" nfd nfc
+done
+
 probe_dirty_commit_hook() (
 	local lib="$1" cell="$2" tip
 	prepare_triage_commit unlisted-tracked
@@ -2562,7 +2601,7 @@ probe_round7_stop() (
 		"$(git -C "$REPO" rev-parse 'HEAD^{tree}')" == "$expected_tree" ]] || return 1
 		jq -e '.epoch_floor == 3' "$LEDGER" >/dev/null
 		;;
-	phase | phase-empty | phase-nbsp-empty | phase-nbsp-label)
+	phase | phase-empty | phase-nbsp-empty | phase-nbsp-label | phase-blank | phase-nbsp-blank)
 		new_run
 		if [[ "$cell" == phase ]]; then
 			add_round "$(row "$K1" one)" "$(row "$K1" two)" "$(row "$K1" three)" "$(row "$K1" four)" "$(row "$K1" five)"
@@ -2585,6 +2624,8 @@ probe_round7_stop() (
 			phase-empty) printf '### Phase 9:\n**Impl files:** `forbidden`\n' ;;
 			phase-nbsp-empty) printf '### Phase\302\2409:\n**Impl files:** `forbidden`\n' ;;
 			phase-nbsp-label) printf '### Phase a\302\240b: Invalid label\n**Impl files:** `forbidden`\n' ;;
+			phase-blank) printf '### Phase 9:   \n**Impl files:** `forbidden`\n' ;;
+			phase-nbsp-blank) printf '### Phase 9:\302\240\302\240\n**Impl files:** `forbidden`\n' ;;
 			esac
 		} >"$RUN/plan"
 		python3 -IB - "$ROOT_DIR/plugins/skein-codex/skills" "$RUN/plan" "$cell" <<'PY' || return 1
@@ -2787,9 +2828,13 @@ r6_mutation_probe 'large cluster streams the ignored-file lookup' root-cause-sto
 r6_mutation_probe 'large cluster streams staging through commit and epoch closure' root-cause-stop.sh \
 	's/^\([[:space:]]*\)printf .* | repo_git --literal-pathspecs add .*/\1repo_git --literal-pathspecs add -- "${paths[@]}" ||/' probe_round7_stop large
 r6_mutation_probe 'a phase heading requires a title after the colon' root-cause-stop.sh \
-	'/^phase_heading = /s/(\.+?)/(.*?)/' probe_round7_stop phase-empty
+	'/^phase_heading = /s/(\\S\.\*?)/(.*?)/' probe_round7_stop phase-empty
 r6_mutation_probe 'a phase heading with NBSP still requires a title' root-cause-stop.sh \
-	'/^phase_heading = /s/(\.+?)/(.*?)/' probe_round7_stop phase-nbsp-empty
+	'/^phase_heading = /s/(\\S\.\*?)/(.*?)/' probe_round7_stop phase-nbsp-empty
+r6_mutation_probe 'a phase title of only spaces is not a title' root-cause-stop.sh \
+	'/^phase_heading = /s/(\\S\.\*?)/(.+?)/' probe_round7_stop phase-blank
+r6_mutation_probe 'a phase title of only NBSP is not a title' root-cause-stop.sh \
+	'/^phase_heading = /s/(\\S\.\*?)/(.+?)/' probe_round7_stop phase-nbsp-blank
 r6_mutation_probe 'NBSP can separate valid phase heading fields' root-cause-stop.sh \
 	'/^phase_heading = /s/\\s/[ \\t]/g' probe_round7_stop phase
 r6_mutation_probe 'NBSP cannot be part of a phase label' root-cause-stop.sh \

@@ -2813,12 +2813,18 @@ probe_codex_approval_parent() (
 		input="$repo/nonsticky"
 		rmdir -- "$expected" && ln -s "$physical" "$expected" || return 1
 		;;
+	writable-fallback)
+		input="$repo/nonsticky"
+		chmod 0777 "$expected" || return 1
+		;;
 	esac
 	if [[ "$kind" != unset ]]; then export TMPDIR="$input"; fi
 	got="$(SKILL_DIR="${CODEX_SKILL_MD%/*}" checkout_root="$repo" run_dir="$repo/.gauntlet/ledger" round_n=2 \
 		bash -euc "$recipe"$'\nprintf \'%s\\n\' "$approval_dir"')" || rc=$?
 	if [[ "$kind" == unsafe-fallback ]]; then
 		[[ "$rc" == 1 && ! -d "$physical/skein-triage" && -z "$(ls -A "$physical")" ]]
+	elif [[ "$kind" == writable-fallback ]]; then
+		[[ "$rc" == 1 && -z "$(ls -A "$expected")" ]]
 	else
 		[[ "$rc" == 0 && "${got%/*}" == "$expected" && "${got##*/}" == skein-triage.* && -d "$got" &&
 			"$(stat -c '%a' "$got" 2>/dev/null || stat -f '%Lp' "$got")" == 700 ]]
@@ -2827,7 +2833,7 @@ probe_codex_approval_parent() (
 
 rs_approval_recipe="$(sed -n '/^     approval_parent=""$/,/^     commit_message_file=/{s/^     //;p;}' "$CODEX_SKILL_MD")"
 rs_raw_tmpdir='approval_dir="$(mktemp -d "${TMPDIR:-/tmp}/skein-triage.XXXXXX")" || exit 1'
-for rs_parent_case in unset absent regular relative alias nonsticky sticky unsafe-fallback; do
+for rs_parent_case in unset absent regular relative alias nonsticky sticky unsafe-fallback writable-fallback; do
 	if probe_codex_approval_parent "$rs_approval_recipe" "$rs_parent_case"; then
 		pass "Round 7 Codex approval parent handles $rs_parent_case"
 	else
@@ -2837,6 +2843,7 @@ for rs_parent_case in unset absent regular relative alias nonsticky sticky unsaf
 	unset) rs_parent_mutant='approval_dir="$(mktemp -d "$checkout_root/temp/skein-triage.XXXXXX")"' ;;
 	sticky) rs_parent_mutant="${rs_approval_recipe/' || [[ -k "$approval_parent" ]]'/}" ;;
 	unsafe-fallback) rs_parent_mutant="$(sed '/gauntlet_state_path_writable/d' <<<"$rs_approval_recipe")" ;;
+	writable-fallback) rs_parent_mutant="$(sed '/^  approval_parent_safe || exit 1$/d' <<<"$rs_approval_recipe")" ;;
 	*) rs_parent_mutant="$rs_raw_tmpdir" ;;
 	esac
 	if probe_codex_approval_parent "$rs_parent_mutant" "$rs_parent_case" 2>/dev/null; then
@@ -2878,7 +2885,7 @@ if [[ "$rs_claude_approval_recipe" == *CLAUDE_PLUGIN_ROOT* && "$rs_claude_approv
 else
 	fail "Round 7 Claude approval recipe uses the wrong anchor"
 fi
-for rs_parent_case in unset absent regular relative alias nonsticky sticky unsafe-fallback; do
+for rs_parent_case in unset absent regular relative alias nonsticky sticky unsafe-fallback writable-fallback; do
 	if CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/skein" probe_codex_approval_parent "$rs_claude_approval_recipe" "$rs_parent_case"; then
 		pass "Round 7 Claude approval parent handles $rs_parent_case"
 	else
@@ -2888,6 +2895,7 @@ for rs_parent_case in unset absent regular relative alias nonsticky sticky unsaf
 	unset) rs_parent_mutant='approval_dir="$(mktemp -d "$checkout_root/temp/skein-triage.XXXXXX")"' ;;
 	sticky) rs_parent_mutant="${rs_claude_approval_recipe/' || [[ -k "$approval_parent" ]]'/}" ;;
 	unsafe-fallback) rs_parent_mutant="$(sed '/gauntlet_state_path_writable/d' <<<"$rs_claude_approval_recipe")" ;;
+	writable-fallback) rs_parent_mutant="$(sed '/^  approval_parent_safe || exit 1$/d' <<<"$rs_claude_approval_recipe")" ;;
 	*) rs_parent_mutant="$rs_raw_tmpdir" ;;
 	esac
 	if CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/skein" probe_codex_approval_parent "$rs_parent_mutant" "$rs_parent_case" 2>/dev/null; then

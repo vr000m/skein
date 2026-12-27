@@ -278,7 +278,7 @@ from pathlib import Path
 import re
 import sys
 
-phase_heading = re.compile(r"^###\s+Phase\s+(\S+?)\s*[:—–]\s*(.+?)\s*(\([^)]*\))?\s*$")
+phase_heading = re.compile(r"^###\s+Phase\s+(\S+?)\s*[:—–]\s*(\S.*?)\s*(\([^)]*\))?\s*$")
 heading = re.compile(r"^(#{1,6})\s")
 fence_marker = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 file_bullet = re.compile(r"^[-*+][ \t]+`([^`]+)`")
@@ -536,11 +536,14 @@ repair_triage() {
 # Read Git's NUL-delimited output on stdin and the paths to check on fd 3.
 # ls-files has no pathspec-from-file option. Match literal names and their
 # descendants for ls-files lookups, and exact bytes for approval checks.
+# Lookups compare NFC forms: with core.precomposeUnicode Git reports composed
+# names, so a decomposed cluster path would otherwise miss its own entry.
 triage_path_check() {
 	python3 -I -S -c '
 import os
 import posixpath
 import sys
+import unicodedata
 
 mode = sys.argv[1]
 with os.fdopen(3, "rb") as stream:
@@ -559,9 +562,14 @@ if mode in ("tracked", "untracked"):
             sys.exit(f"root-cause-stop: unapproved {mode} change: {path!r}")
     sys.exit(0)
 
-normalized = {posixpath.normpath(path) for path in paths}
+def nfc(path):
+    text = path.decode("utf-8", "surrogateescape")
+    return unicodedata.normalize("NFC", text).encode("utf-8", "surrogateescape")
+
+normalized = {posixpath.normpath(nfc(path)) for path in paths}
 
 def selected(path):
+    path = nfc(path)
     while path:
         if path in normalized:
             return True

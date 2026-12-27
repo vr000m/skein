@@ -14,11 +14,16 @@ from marker import last_marker_index
 
 # A phase title with its optional trailing parenthetical split off. Heading and
 # Progress titles both go through this one pattern, so they agree on where the
-# parenthetical starts (a title that is only a parenthetical keeps it).
-_TITLE_TAIL = r"(.+?)\s*(\([^)]*\))?\s*$"
+# parenthetical starts (a title that is only a parenthetical keeps it). A
+# title must start with a non-space character: Python's \s includes NBSP, so a
+# heading whose title is only spaces or NBSP is not a phase.
+_TITLE_TAIL = r"(\S.*?)\s*(\([^)]*\))?\s*$"
 
 PHASE_HEADING_RE = re.compile(r"^###\s+Phase\s+(\S+?)\s*[:—–]\s*" + _TITLE_TAIL)
 _TITLE_RE = re.compile(_TITLE_TAIL)
+# A phase heading with no title: not a phase, but it still ends the phase
+# above it, so its body cannot pass for that phase's contract.
+_UNTITLED_PHASE_HEADING_RE = re.compile(r"^###\s+Phase\s+\S+?\s*[:—–]\s*$")
 
 TEST_COMMAND_RE = re.compile(r"^\*\*Test command:\*\*\s+`([^`]+)`\s*$")
 
@@ -30,7 +35,7 @@ TEST_FILES_RE = re.compile(r"^\*\*Test files:\*\*\s+(.+?)\s*$")
 CHECKBOX_RE = re.compile(r"^\s*-\s+\[(?P<mark>[ xX])\]")
 
 PROGRESS_ITEM_RE = re.compile(
-    r"^\s*-\s+\[(?P<mark>[ xX])\]\s+Phase\s+(?P<label>\S+?)\s*[:—–]\s*(?P<title>.+?)\s*$"
+    r"^\s*-\s+\[(?P<mark>[ xX])\]\s+Phase\s+(?P<label>\S+?)\s*[:—–]\s*(?P<title>\S.*?)\s*$"
 )
 
 
@@ -156,6 +161,9 @@ def parse_phases(plan_text: str) -> list[Phase]:
             )
             phases.append(current)
             heading_titles.append(_title_forms(heading.group(2), heading.group(3)))
+            continue
+        if _UNTITLED_PHASE_HEADING_RE.match(line):
+            current = None
             continue
         if current is None:
             continue
