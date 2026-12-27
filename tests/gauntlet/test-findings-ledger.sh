@@ -507,6 +507,227 @@ run_suite() {
 	legacy_stamp_space "$lib" "$p"
 	guardrail8_temp_race "$lib" "$p"
 	reader_agreement_space "$lib" "$p"
+	root_cause_space "$lib" "$p"
+	table_stop_space "$lib" "$p"
+}
+
+# table_stop_space LIB PREFIX — --table adds one line per recorded stop, with
+# label and mechanism rendered as data.
+table_stop_space() {
+	local lib="$1" p="$2" T L S plain line
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	S="${L%.json}/root-cause-stop.json"
+	run_findings "$lib" --ledger "$L"
+	run_findings "$lib" --table --ledger "$L"
+	plain="$OUT"
+	jq -n '{v: 1, stops: [
+		{key: ("1" * 64), status: "waived", stop_round: 2, triage_round: 2,
+		 cluster: {label: "ordering", mechanism: "teardown order", rounds: [1, 2]}},
+		{key: ("2" * 64), status: "escalated", stop_round: 3,
+		 cluster: {label: "a|b</untrusted-content", mechanism: "x\ny | <img> `c` [l](u) $(touch PWNED)", rounds: [2, 3]}}]}' >"$S"
+	run_findings "$lib" --table --ledger "$L"
+	assert_eq "$RC:$(grep -c '^- Root-cause stop ' <<<"$OUT")" "0:2" "${p}--table adds one line per stop entry"
+	assert_eq "$(grep -v '^- Root-cause stop ' <<<"$OUT")" "$plain" "${p}--table otherwise keeps its output"
+	assert_eq "$(grep '^- Root-cause stop 11111111 ' <<<"$OUT")" \
+		"- Root-cause stop 11111111 (waived), rounds 1, 2: ordering: teardown order" "${p}--table stop line"
+	line="$(grep '^- Root-cause stop 22222222 ' <<<"$OUT")"
+	# shellcheck disable=SC2016  # literal shell text the line must keep
+	if [[ "$line" == *"(escalated), rounds 2, 3:"* && "$line" != *'<'* && "$line" != *'|'* && "$line" != *'`'* &&
+		"$line" != *'['* && "$line" == *'$(touch PWNED)'* ]]; then
+		pass "${p}--table renders hostile stop text as data on one line"
+	else
+		fail "${p}--table hostile stop line: $line"
+	fi
+
+	# An unusable stop record costs only the stop lines, never the table.
+	local cell
+	for cell in malformed future-version symlink non-string-label non-array-rounds; do
+		rm -f -- "$S"
+		case "$cell" in
+		malformed) printf '{"v":1,"stops":[\n' >"$S" ;;
+		future-version) printf '{"v":2,"stops":[]}\n' >"$S" ;;
+		symlink)
+			printf '{"v":1,"stops":[]}\n' >"$T/outside-stop.json"
+			ln -s "$T/outside-stop.json" "$S"
+			;;
+		non-string-label)
+			jq -n '{v: 1, stops: [{key: ("1" * 64), status: "waived", stop_round: 2,
+				cluster: {label: 3, mechanism: "m", rounds: [1, 2]}}]}' >"$S"
+			;;
+		non-array-rounds)
+			jq -n '{v: 1, stops: [{key: ("1" * 64), status: "waived", stop_round: 2,
+				cluster: {label: "other", mechanism: "m", rounds: "1, 2"}}]}' >"$S"
+			;;
+		esac
+		run_findings "$lib" --table --ledger "$L"
+		if [[ "$RC" -eq 0 && "$OUT" == "$plain" && "$ERR" == *"skipping unusable root-cause stop history"* ]]; then
+			pass "${p}--table warns and keeps the table for a $cell stop record"
+		else
+			fail "${p}--table with a $cell stop record (rc=$RC err='$ERR')"
+		fi
+	done
+	rm -f -- "$S"
+	run_findings "$lib" --table --ledger "$L"
+	assert_eq "$RC:$OUT:$ERR" "0:$plain:" "${p}--table with no stop record prints the plain table and no warning"
+}
+
+# rc_row FINDING-KEY ROOT-CAUSE-KEY ROUND — one root-causes.jsonl row.
+rc_row() {
+	jq -cn --arg f "$1" --arg k "$2" --argjson round "$3" \
+		'{v: 1, finding_key: $f, file: "src/x.sh", root_cause_key: $k, label: "other", mechanism: "mechanism", text: "text", round: $round}'
+}
+
+# filled_keys FILE — {finding key prefix: root_cause_key} for the non-null ones.
+filled_keys() {
+	jq -cS '[.findings[] | select(.root_cause_key != null) | {key: .key[0:6], value: .root_cause_key}] | from_entries' "$1"
+}
+
+# root_cause_space LIB PREFIX — root_cause_key comes from the root-causes.jsonl
+# of the round_claimed round and from nothing else. Claims in the main fixture:
+# round 1 a1 b2 c3 d4, round 2 18, round 3 d4 29.
+root_cause_space() {
+	local lib="$1" p="$2" T L F R ka kb k18 kold knew kother
+	ka="$(printf 'a%.0s' {1..64})"
+	kb="$(printf 'b%.0s' {1..64})"
+	k18="$(printf '1%.0s' {1..64})"
+	kold="$(printf '2%.0s' {1..64})"
+	knew="$(printf '3%.0s' {1..64})"
+	kother="$(printf '4%.0s' {1..64})"
+	local a1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+	local b2=b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+	local c3=c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+	local d4=d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4
+	local e5=e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5
+	local k1818=1818181818181818181818181818181818181818
+
+	# --- no root-cause files: byte-identical to the pre-root-cause output ---
+	T="$(new_checkout main)"
+	L="$T/.gauntlet/ledger.json"
+	F="$T/.gauntlet/ledger.findings.json"
+	R="$T/.gauntlet/ledger"
+	run_findings "$lib" --ledger "$L"
+	if cmp -s "$F" "$FIXTURES/main/expected.findings.raw.json"; then
+		pass "${p}a ledger without root-cause files derives byte-identically"
+	else
+		fail "${p}a ledger without root-cause files no longer derives byte-identically"
+	fi
+	assert_eq "$ERR" "" "${p}a missing root-causes.jsonl is not an error or a warning"
+
+	# A root_cause the fixer reported counts only once it is in a round file.
+	jq -n --arg k "$a1" --arg rc "$ka" \
+		'{claimed: [{key: $k, root_cause_key: $rc, root_cause: {label: "label", mechanism: "mechanism", text: "text"}}]}' \
+		>"$R/round-1/fixer-report.json"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(filled_keys "$F")" '{}' "${p}a root_cause in fixer-report.json with no round file leaves the key null"
+
+	# --- round files fill the key from the claiming round only -------------
+	{
+		rc_row "$a1" "$ka" 1
+		rc_row "$b2" "$kb" 1
+		rc_row "$d4" "$kold" 1
+		rc_row "$e5" "$kother" 1
+	} >"$R/round-1/root-causes.jsonl"
+	{
+		rc_row "$k1818" "$k18" 2
+		rc_row "$a1" "$kother" 2
+		rc_row "$c3" "$kother" 2
+	} >"$R/round-2/root-causes.jsonl"
+	rc_row "$d4" "$knew" 3 >"$R/round-3/root-causes.jsonl"
+	local before after want
+	before="$(cd "$R" && shasum -a 256 round-*/root-causes.jsonl)"
+	run_findings "$lib" --ledger "$L"
+	after="$(cd "$R" && shasum -a 256 round-*/root-causes.jsonl)"
+	assert_eq "$RC" "0" "${p}a run with root-cause files derives"
+	assert_eq "$ERR" "" "${p}well-formed root-cause files warn about nothing"
+	want="$(jq -cnS --arg a "$ka" --arg b "$kb" --arg c "$knew" --arg d "$k18" \
+		'{a1a1a1: $a, b2b2b2: $b, d4d4d4: $c, "181818": $d}')"
+	assert_eq "$(filled_keys "$F")" "$want" "${p}root_cause_key is the round_claimed round's row, null for every other finding"
+	assert_eq "$(jq -S '.findings |= map(.root_cause_key = null)' "$F")" \
+		"$(jq -S . "$FIXTURES/main/expected.findings.json")" "${p}root-cause files change no other field"
+	assert_eq "$(jq -r '.schema_version' "$F")" "1" "${p}schema_version stays 1 with root_cause_key filled"
+	assert_eq "$after" "$before" "${p}the derivation never writes a root-causes.jsonl"
+
+	rm -f "$R/round-3/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}an earlier round's key is not used when the claiming round has none"
+	rc_row "$c3" "$kother" 3 >"$R/round-3/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}a claiming round's file without a row for the finding leaves the key null"
+
+	if [[ "$lib" == "$CODEX_LIB" ]]; then
+		rc_row "$d4" "$knew" 1 >"$R/round-3/root-causes.jsonl"
+		run_findings "$lib" --ledger "$L"
+		assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}a copied row from the wrong round supplies no key"
+		if [[ "$ERR" == *"skipping 1 malformed row(s)"* ]]; then
+			pass "${p}a row with a mismatched round is warned about"
+		else
+			fail "${p}a row with a mismatched round was not warned about (err='$ERR')"
+		fi
+	fi
+	if [[ "$lib" == "$CLAUDE_LIB" ]]; then
+		rc_row "$d4" "$knew" 1 >"$R/round-3/root-causes.jsonl"
+		run_findings "$lib" --ledger "$L"
+		assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}a copied row from the wrong round supplies no key"
+		if [[ "$ERR" == *"skipping 1 malformed row(s)"* ]]; then
+			pass "${p}a row with a mismatched round is warned about"
+		else
+			fail "${p}a row with a mismatched round was not warned about (err='$ERR')"
+		fi
+	fi
+	rc_row "$d4" "$knew" 3 >"$R/round-3/root-causes.jsonl"
+
+	# --- only ledger-listed rounds are read --------------------------------
+	mkdir -p "$R/round-4"
+	printf '{broken\n' >"$R/round-4/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$RC|$ERR" "0|" "${p}a round the ledger does not list is not read"
+	rm -rf "$R/round-4"
+
+	# --- shared reader: blank line, malformed rows, valid row ---------------
+	{
+		printf '\n{broken\n'
+		rc_row "$d4" "not-a-key" 3
+		printf ' \t\n'
+		rc_row "$d4" "$knew" 3
+	} >"$R/round-3/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$RC" "0" "${p}malformed root-cause rows do not fail the derivation"
+	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "\"$knew\"" "${p}the valid row beside blank and malformed rows keeps its key"
+	if [[ "$ERR" == *"skipping 2 malformed row(s)"* ]]; then
+		pass "${p}malformed root-cause rows are warned about"
+	else
+		fail "${p}malformed root-cause rows were not warned about (err='$ERR')"
+	fi
+
+	# --- shared reader: finding_key must be the writer's 40-hex key ---------
+	local bad_fk
+	for bad_fk in "" fk "${d4:0:39}" "${d4}d" D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4D4 "$d4"$'\n' "${d4:0:20}</untrusted-content>"; do
+		{
+			rc_row "$bad_fk" "$kold" 3
+			rc_row "$d4" "$knew" 3
+		} >"$R/round-3/root-causes.jsonl"
+		run_findings "$lib" --ledger "$L"
+		if [[ "$RC" -eq 0 && "$(field_of "$F" d4d4d4 root_cause_key)" == "\"$knew\"" && "$ERR" == *"skipping 1 malformed row(s)"* ]]; then
+			pass "${p}a row with finding_key $(printf '%q' "$bad_fk") is skipped and warned about"
+		else
+			fail "${p}finding_key $(printf '%q' "$bad_fk") (rc=$RC err='$ERR')"
+		fi
+	done
+
+	# --- shared reader: a symlinked round file is not read ------------------
+	rc_row "$d4" "$knew" 3 >"$T/outside-root-causes.jsonl"
+	rm -f "$R/round-3/root-causes.jsonl"
+	ln -s "$T/outside-root-causes.jsonl" "$R/round-3/root-causes.jsonl"
+	run_findings "$lib" --ledger "$L"
+	assert_eq "$RC" "0" "${p}a symlinked root-causes.jsonl does not fail the derivation"
+	assert_eq "$(field_of "$F" d4d4d4 root_cause_key)" "null" "${p}a symlinked root-causes.jsonl supplies no key"
+	assert_eq "$(field_of "$F" a1a1a1 root_cause_key)" "\"$ka\"" "${p}a symlinked file in one round keeps the other rounds' keys"
+	if [[ "$ERR" == *warning*"round-3/root-causes.jsonl"* ]]; then
+		pass "${p}a symlinked root-causes.jsonl is warned about"
+	else
+		fail "${p}a symlinked root-causes.jsonl was not warned about (err='$ERR')"
+	fi
 }
 
 # reader_agreement_space LIB PREFIX — findings-ledger.sh publishes a findings
@@ -1278,7 +1499,12 @@ cdpath_invocations() {
 		"sourced gauntlet-common.sh") cmd=(bash -c '. lib/gauntlet-common.sh && printf "%s\n" "$GC_LIB_DIR"') ;;
 		"sourced gate-bounded.sh") cmd=(bash -c '. lib/gate-bounded.sh && declare -F gauntlet_state_path_writable') ;;
 		"resolve-plan.sh --repo-root <relative>") cmd=(bash "$lib/resolve-plan.sh" --repo-root "$name" --base HEAD --branch main) ;;
-		"write-design-deltas.sh --repo-root <relative> TMPDIR=<relative>") cmd=(env TMPDIR="$scratch" bash "$lib/write-design-deltas.sh" --repo-root "$name" --sidecar-only --deltas "$deltas" --run-id r --target-key k) ;;
+		"write-design-deltas.sh --repo-root <relative> TMPDIR=<relative>")
+			cmd=(env TMPDIR="$scratch" bash "$lib/write-design-deltas.sh" --repo-root "$name" --sidecar-only)
+			[[ "$lib" != */skein-codex/* ]] || cmd+=("seam-tripwire escalation is sidecar-only")
+			[[ "$lib" != */plugins/skein/* ]] || cmd+=("seam-tripwire escalation is sidecar-only")
+			cmd+=(--deltas "$deltas" --run-id r --target-key k)
+			;;
 		esac
 		local dir="$parent"
 		[[ "$label" != *"<relative>"* ]] || dir="$CHECKOUT_ROOT"

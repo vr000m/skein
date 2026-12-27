@@ -81,7 +81,102 @@ claimed_keys
 
 `present_supplied` is a conditionally stored round key, kept out of the list above under the list rule (the list is what `--init` plus one keyed append emits, and that append supplied `--present-keys`). It is written, only as `false`, on a round recorded with key-tracking active as a full pass with no unresolved gates but without `--present-keys`; it is never stored as `true`. It means the round could have evaluated claims but supplied no present-keys evidence, so promotion did not run. It is absent from every other round. 0.16.1 never wrote it, so in an unstamped ledger an empty `present_keys` does not say whether evidence was supplied (see `round_fixed` below).
 
+`epoch_floor` is an optional root key, kept out of the root list above because only `convergence-ledger.sh --mark-epoch` writes it, after a root-cause triage. It is the first round index the non-convergence epoch may count: the epoch starts at the later of the last structural round + 1 and `epoch_floor`. It follows the integer rule below and must be from 1 to the round count + 1; any other value makes the ledger invalid. An absent key leaves the epoch rule unchanged.
+
 Forward-compat rule: a missing `schema_version` reads as 1. A non-integer value is an error. Here and for every numeric ledger field the readers check (`loop_counter`, `cap`, `k` and the last round's counts), an integer is canonical decimal of at most 15 digits as jq prints it, the text bash then compares: `Infinity`, `NaN`, `1e400`, `1E+2`, `1.0` and a 16-digit value are not integers. The writer's integer arguments follow the same rule. A value above 2 prints one warning on stderr per call (each script call is a new process) and reads the known fields. Unknown root and round keys are accepted. `findings-ledger.sh` applies the same rule, and first asks `convergence-ledger.sh --last-decision` for its verdict: a ledger that reader refuses (for example one without an integer `loop_counter`, or whose last round lacks its decision fields) fails the derivation and leaves an existing findings file unchanged.
+
+## Per-round root causes
+
+`lib/write-root-causes.sh` writes `.gauntlet/<ledger-stem>/round-N/root-causes.jsonl` once per round, after the fixer's claims are verified. One row per verified substantive claim with a well-formed `root_cause`; quarantined, open Guardrail 8 and applier-applied claims get no row. The file is empty when no claim qualifies. A missing file means the round recorded no root cause. Readers go through `lib/root-causes-common.sh`, which skips blank lines, warns on and skips malformed rows, and does not read a symlinked or non-regular file.
+
+Row keys:
+
+```list gauntlet-root-cause-row-fields
+v
+finding_key
+file
+root_cause_key
+label
+mechanism
+text
+round
+```
+
+| Field | Meaning |
+| --- | --- |
+| `v` | Row version, 1. `lib/root-causes-common.sh` refuses a row with any other value, and a row whose `round` differs from the round of the directory it sits in. |
+| `finding_key` | The claim's `scripts/finding-key.sh` hash. |
+| `file` | The claim's file. |
+| `root_cause_key` | SHA-256 of `label`, a NUL and the normalized `mechanism`, from `scripts/root-cause-key.sh`. A key the fixer supplies is ignored. |
+| `label` | One of `validation-gap`, `contract-mismatch`, `state-machine`, `encoding`, `ordering`, `path-safety`, `parity-drift`, `error-handling`, `spec-prose`, `test-gap`, `other`. |
+| `mechanism` | The fixer's phrase as written, at most 120 bytes. |
+| `text` | The fixer's free-form statement; never part of the key. |
+| `round` | Round number. |
+
+## Root-cause stop record
+
+`lib/root-cause-stop.sh` writes `.gauntlet/<ledger-stem>/root-cause-stop.json`. It holds the stops the root-cause rule fired: one key in two ledger-listed rounds, or a retired key in one round after its `triage_round`. A terminal ledger decision takes precedence, so such a recurrence is never recorded. Every write goes through `gauntlet_guarded_atomic_write` in `state-path-guard.sh`: the state-path guard on the record and a noclobber `.root-cause-stop.tmp`, the whole payload written by the helper, both paths rechecked, then a rename, so a failed write leaves the record unchanged. `convergence-ledger.sh --init` clears both files. Every reader, including resume routing and the design delta sink, applies the helper's record validator (`--clusters`) before using the record; a record that fails it is refused, never routed.
+
+Root keys:
+
+```list gauntlet-root-cause-stop-root-fields
+v
+stops
+```
+
+`v` is 1. `stops` holds one entry per recorded stop, oldest first. Entry keys:
+
+```list gauntlet-root-cause-stop-entry-fields
+key
+cluster
+status
+stop_round
+stop_head_oid
+stop_branch
+triage_start_oid
+reopened
+escalation_reason
+triage_round
+triage_commit
+triage_path
+```
+
+| Field | Meaning |
+| --- | --- |
+| `key` | The `root_cause_key` that fired. |
+| `cluster` | `{key, label, mechanism, rounds, findings: [{finding_key, file, round}], files}`, taken from the counted rounds' rows. |
+| `status` | One of the four below. |
+| `stop_round`, `stop_head_oid` | Ledger round count and HEAD when the stop was recorded. `stop_round` is a positive integer of at most 15 digits no greater than the ledger's round count. `--record` refuses a `--head-oid` other than `git rev-parse --verify HEAD` in the ledger's checkout. |
+| `stop_branch` | `git symbolic-ref --short HEAD` in the ledger's checkout at `--record`, which refuses a detached HEAD. `--begin-triage`, `--reopen`, `--write-triage-report`, `--commit-triage`, `--mark-triaged --path redesign`, stop recovery on resume and the conductor's pre-commit check require the current symbolic HEAD to equal it. Entries written before this field have none and skip the branch check. The stop-answer path never compares the ledger's `review_scope`. |
+| `triage_start_oid` | HEAD when triage began. Absent before `--begin-triage` and after `--reopen`. |
+| `reopened` | `true` once the user approved a fix for an escalated stop. A reopened stop closes only through `--commit-triage` or a later escalation and waiver; `--mark-triaged --path redesign` refuses it. |
+| `escalation_reason` | Set on escalation: `needs_input`, `stop_round_uncommitted`, `dirty_tree`, `retired_key`, `interrupted_triage`, `missing_evidence` or `redesign_ci_unverified`. Triage records `needs_input` when it cannot establish complete active-decision coverage for the cluster's concrete paths and the fix's paths (a selector exit other than 0, or an unreadable selection). |
+| `triage_round` | Set on `triaged` and `waived`: the stop round. Every `triaged` or `waived` entry must carry it as an integer equal to its `stop_round`; any other value fails the record validator. The key is retired up to that round; the latest value governs. |
+| `triage_commit_intent` | Transient, so it is not in the key list above. `--commit-triage` writes `{tree, ref, report_sha256}` under the stop lock before it runs `git commit`, and removes it when the stop closes. `tree` is the approved tree, `ref` is `refs/heads/<stop_branch>`, and `report_sha256` is 64 lowercase hex characters of the stop's triage report. While it is present, `--write-triage-report` refuses a replacement. `--commit-triage` and `--resume-triage` close only when the commit matches `tree` and `ref` and the report still hashes to `report_sha256`. An intent written before the digest field has none; resuming one after HEAD moved exits 4 and leaves the stop pending. |
+| `triage_commit`, `triage_path` | Set on `triaged`: the commit of the fix, and `fixer` or `redesign`. Last-round repair on resume refuses unless `triage_commit` still names a commit object reachable from HEAD. |
+
+Statuses:
+
+```list gauntlet-root-cause-stop-statuses
+pending_triage
+escalated
+triaged
+waived
+```
+
+`pending_triage` and `escalated` are open, and at most one stop is open. Every resume route, direct or ordinary, first binds the ledger to the current physical checkout with `gauntlet_checkout_ledger_path`, which refuses a ledger outside that checkout's `.gauntlet/` and returns the canonical path later helpers, `--prepare-round` included, use. `--begin-triage` and `--reopen` refuse a dirty tree: any tracked change, or an untracked file outside `.gauntlet/` and `.deep-review/`, whose untracked runtime state is exempt. Their Git checks run under `gauntlet_clean_git`, so no inherited `GIT_*` variable, config override or excludes file changes the answer. The allowed transitions are `--record` to `pending_triage` (`escalated` for a retired key), `--begin-triage` within `pending_triage`, `--escalate`, `--mark-triaged --path redesign` and `--commit-triage` from `pending_triage`, `--reopen` and `--resolve --as waived` from `escalated`. `--commit-triage` is the only way to close a stop with `triage_path: fixer`. It refuses to start unless the index equals HEAD and every changed path outside `.gauntlet/` and `.deep-review/` is on the path list. It also requires the stop round's triage report to pass `lib/strict-report.jq`, and refuses an ignored file or a skip-worktree or assume-unchanged index entry on the path list; `--begin-triage` runs the same check over the cluster's paths, and unrelated ignored files and sparse-checkout entries pass. Under the stop lock it rechecks `stop_branch` and `triage_start_oid` just before `git commit`, so hooks run, then reads the new commit's tree and parent from its raw headers and checks the branch ref names it. It then checks that the approved paths in the working tree equal the new commit and no other tracked file changed, so a hook that edits a file exits 4 with the stop open. Only when the staged and committed trees equal `--expected-tree` and the changed paths equal the path list does it reset `seam-tripwire.json`, mark the ledger epoch and mark the stop `triaged`. It exits 3 when HEAD moved and 4 when the commit does not match, leaving the stop open and the index as it found it; it never restores the index. When an earlier attempt recorded `triage_commit_intent` and HEAD has since moved, it exits 3 and names `--resume-triage`, which closes the stop on a HEAD whose tree, sole parent and branch match the recorded intent. Every stop mutator and every ledger write (`--init`, `--append`, `--mark-epoch`, `--bind-review-scope`) takes the ledger's own stop lock, the directory `<ledger dir>/.root-cause-stop.lock/<ledger file name>`, made with `mkdir`, which fails fast when another process holds it; a nested call that carries the holder's `GAUNTLET_STOP_LOCK_TOKEN` runs without taking it again. Separate ledgers in one directory never contend, and no ledger may be named `.root-cause-stop.lock` or `.root-cause-stop.lock.json`. Any other call leaves the file unchanged.
+
+## Triage report
+
+`root-cause-stop.sh --write-triage-report --round N` writes the post-stop fixer's report to `.gauntlet/<ledger-stem>/round-N/triage-report-<12hex>.json` through the noclobber temp `round-N/.triage-report-<12hex>.tmp`. It acts only on the one open `pending_triage` stop whose triage has begun, on that stop's branch. N must equal the stop's `stop_round`, and `<12hex>` is the first 12 hex characters of the stop's `root_cause_key`, so two stops at one round keep separate reports. Stdin must be exactly one strict JSON object, checked by `lib/strict-report.jq`: a second value, a duplicate key, `NaN`, `Infinity`, a non-finite number such as `1e400`, an integer token longer than 308 digits, an unpaired Unicode surrogate escape in any key or value, invalid UTF-8, or a present `design_deltas` that is not an array is refused and an existing report is kept. A valid surrogate pair is kept. Its claims are not added to the ledger.
+
+The design delta sink selects triage reports from the stop record, never from file presence. For each ledger round it reads one report per stop with `status: triaged`, `triage_path: fixer` and `stop_round` equal to that round, preferring the keyed name. The legacy `round-N/triage-report.json`, written before keyed names, stands in only when exactly one stop qualifies for that round and its keyed report is absent. The sink checks each selected report, and every ordinary fixer report before any merge, with the same `lib/strict-report.jq`, so a report the writer publishes is always collectable. A selected report that is missing, unsafe, not one strict JSON object under that parser, or whose `design_deltas` is present and not an array makes the collection incomplete, so the sink reports `Design deltas: unknown`; an absent `design_deltas` is an empty array. A missing ordinary `fixer-report.json` stays a known empty contribution, but a missing prepared quick-mode fixer report (Codex) is incomplete collection.
+
+A killed writer can leave `.root-cause-stop.tmp` or a `round-N/.triage-report-<12hex>.tmp`, and every later write to that file refuses. Nothing removes it automatically: the operator confirms no gauntlet or helper process is running and the exact file is untracked, removes it, and resumes.
+
+## Mixed skein versions
+
+Resuming a run with an older skein build after a root-cause stop or triage is unsupported: an older build ignores `epoch_floor` and the stop record. The ledger stays at schema 2.
 
 ## Derived findings file
 
@@ -124,7 +219,7 @@ root_cause_key
 | `round_found`, `round_claimed`, `round_fixed` | Round numbers. `round_claimed` is the latest claiming round; `round_fixed` is the round whose full pass promoted the key, replayed from the ledger promotion rule. Null when not applicable. Also null when the replay cannot name one round: a version 1 ledger (unstamped, or stamped 1) can hold 0.16.1 rounds that stored an omitted `--present-keys` as an empty `present_keys` without `present_supplied`, so such a round is replayed both ways and a key keeps a round only when every replay consistent with `fixed_keys` and `pending_claims` agrees. |
 | `found_at_oid` | HEAD at the start of the round that first found the finding, from `oids.json`. |
 | `fix_oid` | HEAD after the fixer and applier commits of the latest claiming round. Set only for `claimed`, `fixed` and `regressed`, and null when that round committed nothing. |
-| `root_cause_key` | Always null. Reserved so the record shape stays stable. |
+| `root_cause_key` | The key on this finding's row in the `round_claimed` round's [`root-causes.jsonl`](#per-round-root-causes). Nullable: null for a trivial or unreported claim, for an unclaimed finding, and whenever that round has no row for the key. The Pi writer always writes null. |
 
 Statuses, in precedence order (first match wins):
 
@@ -355,6 +450,8 @@ fix_oid
 root_cause_key
 ```
 
+The Pi gauntlet records no root causes, so its `root_cause_key` stays null. The root-cause stop rule and its triage are Claude and Codex only, pending a follow-up plan.
+
 Pi has no later-pass confirmation, no regression terminal and no persisted quarantine record, so it emits two statuses, in precedence order:
 
 ```list pi-findings-statuses
@@ -367,7 +464,7 @@ open
 ## What is not promised
 
 - `deferred` sees only quarantine that a `quarantine.jsonl` file or `open-guardrail8.jsonl` still records. A finding quarantined only in a round without `quarantine.jsonl` (a run older than that file, or a deleted round directory) prints `open`.
-- `root_cause_key` is always null in every file.
+- A Pi `root_cause_key` is always null.
 - A ledger without key-tracking cannot tell `claimed` or `fixed` from `open`; the findings file records `tracking: false`.
 - The gauntlet's `fix_oid` assumes the fixer commits its fixes. An uncommitted fix records null.
 - Conduct attribution of reviewer findings is approximate. The reviewer reads the staged diff before the boundary commit, and nothing in conduct pins the tree between the review and the commit, so a finding is "raised against" the phase and its `commit_sha`, not proven to be in it.

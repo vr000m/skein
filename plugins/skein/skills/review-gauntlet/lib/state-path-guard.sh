@@ -28,6 +28,22 @@
 #     check (a file must have one hard link) and the trackedness query above,
 #     composed once. Exit 0 writable,
 #     1 symlink refusal, 2 wrong type, 3 tracked, 4 indeterminate.
+#   gauntlet_clean_git <git args...>
+#   gauntlet_clean_git_environment <command> [args...]
+#     Run Git with the environment allowlist below plus author and committer identity.
+#   gauntlet_clean_command <command> [args...]
+#     Inherit only PATH, HOME, XDG_CONFIG_HOME and TMPDIR.
+#   gauntlet_checkout_root
+#     Print the physical root of the current Git checkout.
+#   gauntlet_checkout_ledger_path <ledger>
+#     Guard an existing ledger in that checkout and print its canonical path.
+#   gauntlet_with_stop_lock <ledger> <label> <command> [args...]
+#     Serialize writes to one ledger and its stop state. Use as the CLI's
+#     final operation so its EXIT trap releases the lock in the same process.
+#   gauntlet_guarded_atomic_write <target> <temp> <label> <replace|once> <payload>
+#     Atomically publish the payload via a guarded, exclusively created temp.
+#   gauntlet_guarded_atomic_generate <target> <temp> <label> <replace|once> <producer> [args...]
+#     Publish the producer's stdout. An empty temp argument selects a sibling name.
 #
 # Every function here gives the same verdict under bash 3.2, bash 5 and zsh.
 #
@@ -350,10 +366,12 @@ gauntlet_assert_no_symlink() {
 # work tree is "outside" unless it lies inside a Git directory or physically
 # under the root, both indeterminate.
 #
-# GIT RUNS IN AN EMPTY ENVIRONMENT. `env -i` passes only PATH, for
+# GIT RUNS WITH AN ENVIRONMENT ALLOWLIST. `env -i` passes PATH, for
 # a `git` that is a wrapper script, and HOME and XDG_CONFIG_HOME, which locate
-# `safe.directory`; none of them changes a pathspec. Removing named variables
-# instead misses one such as GIT_LITERAL_PATHSPECS, under which Git reads the
+# `safe.directory`. TMPDIR keeps helpers' scratch files in the session's
+# writable temp directory. Git also receives the six author and committer
+# fields used by commits with `user.useConfigOnly`. None changes a pathspec.
+# Removing named variables instead misses one such as GIT_LITERAL_PATHSPECS, under which Git reads the
 # `:(icase,literal)` prefix as filename text and calls every tracked path
 # untracked. Git honours many such variables (the pathspec modes, the
 # GIT_CONFIG_* overrides, GIT_CEILING_DIRECTORIES), so a list of names to
@@ -367,19 +385,79 @@ gauntlet_assert_no_symlink() {
 # Index entries ABOVE the path are not consulted. A tracked regular file there
 # is an ancestor that is not a directory (2); below a tracked gitlink no
 # outer-tracked path exists at or below the path, so it answers 0.
-gauntlet_path_is_untracked() {
-	local target="$1" root="${2:-}" dir leaf suffix="" top="" prefix="" rel root_top root_prefix phys root_phys
-	local git_bin env_bin tracked_output
-	local -a scrub=()
-	[[ -n "$target" && "$target" != *$'\n'* ]] || return 2
+gauntlet_clean_git() {
+	local git_bin
 	git_bin="$(command -v git || true)"
+	[[ -n "$git_bin" && -x "$git_bin" ]] || return 2
+	gauntlet_clean_git_environment "$git_bin" "$@"
+}
+
+gauntlet_clean_git_environment() {
+	gauntlet_clean_command \
+		${GIT_AUTHOR_NAME+"GIT_AUTHOR_NAME=$GIT_AUTHOR_NAME"} \
+		${GIT_AUTHOR_EMAIL+"GIT_AUTHOR_EMAIL=$GIT_AUTHOR_EMAIL"} \
+		${GIT_AUTHOR_DATE+"GIT_AUTHOR_DATE=$GIT_AUTHOR_DATE"} \
+		${GIT_COMMITTER_NAME+"GIT_COMMITTER_NAME=$GIT_COMMITTER_NAME"} \
+		${GIT_COMMITTER_EMAIL+"GIT_COMMITTER_EMAIL=$GIT_COMMITTER_EMAIL"} \
+		${GIT_COMMITTER_DATE+"GIT_COMMITTER_DATE=$GIT_COMMITTER_DATE"} \
+		${SSH_AUTH_SOCK+"SSH_AUTH_SOCK=$SSH_AUTH_SOCK"} \
+		${GNUPGHOME+"GNUPGHOME=$GNUPGHOME"} \
+		${GPG_TTY+"GPG_TTY=$GPG_TTY"} \
+		"$@"
+}
+
+gauntlet_clean_command() {
+	local env_bin
+	local -a scrub=()
 	env_bin="$(command -v env || true)"
-	[[ -n "$git_bin" && -x "$git_bin" && -n "$env_bin" && -x "$env_bin" ]] || return 2
+	[[ -n "$env_bin" && -x "$env_bin" ]] || return 2
 	scrub=("$env_bin" -i)
 	[[ -z "${PATH:-}" ]] || scrub+=("PATH=$PATH")
 	[[ -z "${HOME:-}" ]] || scrub+=("HOME=$HOME")
 	[[ -z "${XDG_CONFIG_HOME:-}" ]] || scrub+=("XDG_CONFIG_HOME=$XDG_CONFIG_HOME")
-	scrub+=("$git_bin")
+	[[ -z "${TMPDIR:-}" ]] || scrub+=("TMPDIR=$TMPDIR")
+	"${scrub[@]}" "$@"
+}
+
+gauntlet_checkout_root() {
+	local root candidate
+	candidate="$(pwd -P)" || return 1
+	root="$(gauntlet_clean_git -C "$candidate" rev-parse --show-toplevel)" || return 1
+	# Round preparation uses the nearest physical .git boundary for ownership.
+	while [[ "$candidate" != / && ! -e "$candidate/.git" && ! -L "$candidate/.git" ]]; do
+		candidate="${candidate%/*}"
+		[[ -n "$candidate" ]] || candidate=/
+	done
+	if [[ "$candidate" == / || ! "$candidate" -ef "$root" ]]; then
+		printf '%s\n' "gauntlet: Git root does not match the current physical checkout" >&2
+		return 1
+	fi
+	printf '%s\n' "$candidate"
+}
+
+gauntlet_checkout_ledger_path() {
+	local ledger="$1" root parent
+	[[ -n "$ledger" ]] || return 1
+	[[ "$ledger" == /* ]] || ledger="$PWD/$ledger"
+	while [[ "$ledger" == *//* ]]; do ledger="${ledger//\/\///}"; done
+	while [[ "$ledger" == */./* ]]; do ledger="${ledger//\/.\///}"; done
+	gauntlet_assert_no_symlink "$ledger" checkout-ledger || return 1
+	root="$(gauntlet_checkout_root)" || return 1
+	parent="$(CDPATH='' cd -- "${ledger%/*}" && pwd -P)" || return 1
+	if [[ "${ledger##*/}" != ledger-*.json || ! -f "$ledger" || ! -r "$ledger" ||
+		"${parent##*/}" != .gauntlet || ! "$parent/.." -ef "$root" ]]; then
+		printf '%s\n' "resume requires a readable ledger in the current checkout's .gauntlet directory" >&2
+		return 1
+	fi
+	ledger="$root/.gauntlet/${ledger##*/}"
+	gauntlet_assert_no_symlink "$ledger" checkout-ledger || return 1
+	printf '%s\n' "$ledger"
+}
+
+gauntlet_path_is_untracked() {
+	local target="$1" root="${2:-}" dir leaf suffix="" top="" prefix="" rel root_top root_prefix phys root_phys
+	local tracked_output
+	[[ -n "$target" && "$target" != *$'\n'* ]] || return 2
 
 	[[ "$target" == /* ]] || target="$PWD/$target"
 	while [[ "$target" == *//* ]]; do target="${target//\/\///}"; done
@@ -401,8 +479,8 @@ gauntlet_path_is_untracked() {
 		[[ -n "$dir" ]] || dir="/"
 	done
 
-	if top="$("${scrub[@]}" -C "$dir" rev-parse --show-toplevel 2>/dev/null)"; then
-		prefix="$("${scrub[@]}" -C "$dir" rev-parse --show-prefix 2>/dev/null)" || return 2
+	if top="$(gauntlet_clean_git -C "$dir" rev-parse --show-toplevel 2>/dev/null)"; then
+		prefix="$(gauntlet_clean_git -C "$dir" rev-parse --show-prefix 2>/dev/null)" || return 2
 	else
 		top=""
 	fi
@@ -411,11 +489,11 @@ gauntlet_path_is_untracked() {
 	rel="$rel$leaf"
 
 	if [[ -n "$root" ]]; then
-		root_top="$("${scrub[@]}" -C "$root" rev-parse --show-toplevel 2>/dev/null)" || return 2
-		root_prefix="$("${scrub[@]}" -C "$root" rev-parse --show-prefix 2>/dev/null)" || return 2
+		root_top="$(gauntlet_clean_git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || return 2
+		root_prefix="$(gauntlet_clean_git -C "$root" rev-parse --show-prefix 2>/dev/null)" || return 2
 		[[ -n "$root_top" && -z "$root_prefix" ]] || return 2
 		if [[ -z "$top" ]]; then
-			! "${scrub[@]}" -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 2
+			! gauntlet_clean_git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 2
 			phys="$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd -P)" || return 2
 			root_phys="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd -P)" || return 2
 			case "${phys%/}/" in "${root_phys%/}"/*) return 2 ;; esac
@@ -430,7 +508,7 @@ gauntlet_path_is_untracked() {
 		fi
 	fi
 	[[ -n "$top" ]] || return 2
-	tracked_output="$("${scrub[@]}" -C "$top" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" || return 2
+	tracked_output="$(gauntlet_clean_git -C "$top" ls-files -- ":(icase,literal)$rel" 2>/dev/null)" || return 2
 	[[ -z "$tracked_output" ]] || return 1
 	return 0
 }
@@ -478,3 +556,172 @@ gauntlet_state_path_writable() {
 	*) return 4 ;;
 	esac
 }
+
+GAUNTLET_STOP_LOCK_BASENAME=.root-cause-stop.lock
+
+gauntlet_is_stop_lock_ledger() {
+	local ledger_name="$1"
+	[[ "$ledger_name" == /* ]] || ledger_name="$(pwd -P)/$ledger_name"
+	while [[ "$ledger_name" == */ || "$ledger_name" == */. ]]; do
+		ledger_name="${ledger_name%/.}"
+		ledger_name="${ledger_name%/}"
+	done
+	# APFS folds long s, the Kelvin sign and both st ligatures to ASCII.
+	jq -en --arg name "$ledger_name" --arg reserved "$GAUNTLET_STOP_LOCK_BASENAME" '
+		($name | ascii_downcase | gsub("\u017f"; "s") | gsub("\u212a"; "k") | gsub("[\ufb05\ufb06]"; "st") | split("/")) as $folded
+		| ($folded | index($reserved)) != null or $folded[-1] == ($reserved + ".json")
+	' >/dev/null
+}
+
+# Standalone ledgers can live outside Git. Only use the filesystem guard
+# there when every ancestor is accessible and there is no checkout boundary.
+gauntlet_stop_lock_outside_checkout() {
+	local candidate
+	candidate="$(CDPATH='' cd -- "$1" && pwd -P)" || return 1
+	while :; do
+		[[ -x "$candidate" && ! -e "$candidate/.git" && ! -L "$candidate/.git" ]] || return 1
+		[[ "$candidate" != / ]] || break
+		candidate="${candidate%/*}"
+		[[ -n "$candidate" ]] || candidate=/
+	done
+	! gauntlet_clean_git -C "$1" rev-parse --git-dir >/dev/null 2>&1
+}
+
+gauntlet_release_stop_lock() {
+	trap '' HUP INT TERM
+	local retired
+	if [[ "$gauntlet_stop_lock_owned" == true ]]; then
+		retired="$(mktemp -d "${gauntlet_stop_lock%/*}/.released.XXXXXX")" || return 1
+		# Keep the token intact until the lock name is free for the next holder.
+		if ! mv -- "$gauntlet_stop_lock" "$retired/lock"; then
+			rmdir -- "$retired"
+			return 1
+		fi
+		gauntlet_stop_lock_owned=false
+		rm -f -- "$retired/lock/token"
+		rmdir -- "$retired/lock" "$retired"
+	fi
+}
+
+gauntlet_stop_lock_signal() {
+	if [[ "$gauntlet_stop_lock_acquiring" == true ]]; then
+		gauntlet_stop_lock_signal_status="$1"
+	else
+		trap '' HUP INT TERM
+		exit "$1"
+	fi
+}
+
+gauntlet_with_stop_lock() {
+	local ledger_parent lock_namespace lock_path token_file gauntlet_stop_lock_holder ledger_name="${1##*/}" guard_rc=0
+	[[ -n "$ledger_name" && "$ledger_name" != . && "$ledger_name" != .. ]] || return 1
+	ledger_parent="$(dirname -- "$1")"
+	lock_namespace="$ledger_parent/$GAUNTLET_STOP_LOCK_BASENAME"
+	# Reuse the basename under the reserved directory so the filesystem
+	# applies the same length and filename-equivalence rules to both paths.
+	lock_path="$lock_namespace/$ledger_name"
+	gauntlet_state_path_writable "$lock_path" "$2" directory || guard_rc=$?
+	if [[ "$guard_rc" -ne 0 ]] &&
+		! { [[ "$guard_rc" -eq 4 ]] && gauntlet_stop_lock_outside_checkout "$ledger_parent"; }; then
+		printf '%s: unsafe lock path %s\n' "$2" "$lock_path" >&2
+		return 1
+	fi
+	token_file="$lock_path/token"
+	if [[ -n "${GAUNTLET_STOP_LOCK_TOKEN:-}" && ! -L "$token_file" && -f "$token_file" ]] &&
+		IFS= read -r gauntlet_stop_lock_holder <"$token_file" &&
+		[[ "$GAUNTLET_STOP_LOCK_TOKEN" == "$gauntlet_stop_lock_holder" ]]; then
+		shift 2
+		"$@"
+		return
+	fi
+	# Bash 3.2 unwinds function locals before EXIT on an explicit exit.
+	gauntlet_stop_lock="$lock_path"
+	gauntlet_stop_lock_token_file="$token_file"
+	gauntlet_stop_lock_owned=false
+	gauntlet_stop_lock_acquiring=true
+	gauntlet_stop_lock_signal_status=0
+	trap gauntlet_release_stop_lock EXIT
+	trap 'gauntlet_stop_lock_signal 129' HUP
+	trap 'gauntlet_stop_lock_signal 130' INT
+	trap 'gauntlet_stop_lock_signal 143' TERM
+	# Defer the parent's exit until the foreground mkdir has reported ownership.
+	if (
+		trap '' HUP INT TERM
+		umask 077 && [[ -d "$ledger_parent" ]] && mkdir -p -- "$lock_namespace" && mkdir -- "$gauntlet_stop_lock"
+	); then
+		gauntlet_stop_lock_owned=true
+	fi
+	gauntlet_stop_lock_acquiring=false
+	[[ "$gauntlet_stop_lock_signal_status" == 0 ]] || gauntlet_stop_lock_signal "$gauntlet_stop_lock_signal_status"
+	if [[ "$gauntlet_stop_lock_owned" != true ]]; then
+		printf '%s: cannot acquire %s\n' "$2" "$gauntlet_stop_lock" >&2
+		return 1
+	fi
+	if ! GAUNTLET_STOP_LOCK_TOKEN="$(od -An -N 32 -tx1 /dev/urandom | tr -d '[:space:]')" ||
+		[[ ! "$GAUNTLET_STOP_LOCK_TOKEN" =~ ^[0-9a-f]{64}$ ]] ||
+		! (
+			umask 077
+			set -C
+			printf '%s\n' "$GAUNTLET_STOP_LOCK_TOKEN" >"$gauntlet_stop_lock_token_file"
+		); then
+		printf '%s: cannot create a holder token for %s\n' "$2" "$gauntlet_stop_lock" >&2
+		return 1
+	fi
+	export GAUNTLET_STOP_LOCK_TOKEN
+	shift 2
+	"$@"
+}
+
+gauntlet_guarded_atomic_write() {
+	[[ "$#" -eq 5 ]] || return 1
+	gauntlet_guarded_atomic_generate "$1" "$2" "$3" "$4" printf '%s' "$5"
+}
+
+gauntlet_guarded_atomic_generate() (
+	[[ "$#" -ge 5 ]] || return 1
+	local target="$1" tmp="$2" label="$3" write_mode="$4"
+	local candidate created=false
+	shift 4
+	[[ "$write_mode" == replace || "$write_mode" == once ]] || return 1
+	[[ -n "$target" ]] || return 1
+	[[ "$target" == */* ]] || target="./$target"
+	[[ -n "$tmp" ]] || tmp="${target%/*}/.gauntlet-write.$$.$RANDOM.$RANDOM"
+	[[ "$tmp" == */* ]] || tmp="./$tmp"
+	[[ "${target%/*}" == "${tmp%/*}" && "$target" != "$tmp" ]] || return 1
+	for candidate in "$target" "$tmp"; do
+		gauntlet_state_path_writable "$candidate" "$label" file || {
+			printf '%s: refusing to write unsafe, tracked or indeterminate path %s\n' "$label" "$candidate" >&2
+			return 1
+		}
+	done
+	if [[ "$write_mode" == once && -e "$target" ]]; then
+		printf '%s: already written: %s\n' "$label" "$target" >&2
+		return 1
+	fi
+	[[ ! -e "$tmp" && ! -L "$tmp" ]] || {
+		printf '%s: cannot create %s exclusively\n' "$label" "$tmp" >&2
+		return 1
+	}
+	trap 'if [[ "$created" == true ]]; then rm -f -- "$tmp"; fi' EXIT
+	umask 077
+	set -C
+	# The producer inherits the exclusive descriptor. Reopening the pathname
+	# could write into a link swapped in after creation.
+	{
+		created=true
+		set +C
+		"$@"
+	} >"$tmp" || return 1
+	for candidate in "$tmp" "$target"; do
+		gauntlet_state_path_writable "$candidate" "$label" file || {
+			printf '%s: refusing to write unsafe, tracked or indeterminate path %s\n' "$label" "$candidate" >&2
+			return 1
+		}
+	done
+	if [[ "$write_mode" == once && -e "$target" ]]; then
+		printf '%s: already written: %s\n' "$label" "$target" >&2
+		return 1
+	fi
+	mv -f -- "$tmp" "$target" || return 1
+	trap - EXIT
+)

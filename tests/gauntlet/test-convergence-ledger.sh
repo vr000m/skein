@@ -841,6 +841,16 @@ assert_eq "$rd_init_outside_rc" "0" "--init --force retains its existing success
 assert_eq "$(cat "$RD_INIT_VICTIM/.gauntlet/ledger-init-attack/round-1/precious.txt")" "precious" "--init cleanup preserves outside-checkout round content"
 assert_eq "$(cat "$RD_INIT_VICTIM/.gauntlet/ledger-init-attack.report.html")" "report" "--init cleanup preserves outside-checkout report"
 
+rd_codex_external_ledger="$RD_INIT_VICTIM/.gauntlet/ledger-codex.json"
+printf '%s\n' '{"target":"before","loop_counter":1,"rounds":[{}]}' >"$rd_codex_external_ledger"
+rd_codex_rc=0
+(cd "$RD_INIT_VICTIM/.gauntlet" && "$CODEX_LEDGER_SCRIPT" --init --force --ledger ./ledger-codex.json --target fresh) >"$TMP_SINK" 2>&1 || rd_codex_rc=$?
+if [[ "$rd_codex_rc" == 0 ]] && jq -e '.target == "fresh" and .loop_counter == 0 and .rounds == []' "$rd_codex_external_ledger" >/dev/null; then
+	pass "Codex --init --force replaces an existing ledger from an external .gauntlet directory"
+else
+	fail "Codex --init --force did not replace the external ledger (exit $rd_codex_rc): $(cat "$TMP_SINK")"
+fi
+
 for bad in "--force" "--count 1" "--structural 0" "--local 0" "--pass-type full" "--quarantine 0"; do
 	set +e
 	# shellcheck disable=SC2086  # intentional word-split of the flag/value pair
@@ -2450,8 +2460,7 @@ promote_direct() {
 		--argjson unresolved "$unresolved" \
 		--argjson cap 10 \
 		--argjson k 2 \
-		--argjson present_keys "$present" \
-		--argjson claimed_keys "$claimed" \
+		--slurpfile key_lists <(printf '%s\n' "$present" "$claimed") \
 		--argjson keys_active true \
 		--argjson present_supplied "$present_supplied" \
 		-f "$PROMOTE_JQ"
@@ -2503,7 +2512,7 @@ r12g="$(printf '%s' '{"cap":10,"k":2,"loop_counter":1,"rounds":[]}' | jq \
 	--argjson count 1 --argjson structural 0 --argjson local 0 \
 	--arg pass_type full --argjson quarantine 0 --argjson unresolved 0 \
 	--argjson cap 10 --argjson k 2 \
-	--argjson present_keys '[]' --argjson claimed_keys '[]' \
+	--slurpfile key_lists <(printf '[]\n[]\n') \
 	--argjson keys_active false --argjson present_supplied false \
 	-f "$PROMOTE_JQ")"
 assert_eq "$(printf '%s' "$r12g" | jq -c 'has("fixed_keys") or has("pending_claims")')" "false" \
@@ -2804,11 +2813,11 @@ ut_skill_unit() {
 # shellcheck disable=SC2016  # literal SKILL.md text
 UT_WRITE_ANCHORS=(
 	'**Round OIDs.**'
-	"fixer's JSON report verbatim"
+	'gauntlet_state_path_writable "$gate_out_dir/fixer-report.json" fixer-report'
 	'quarantine.tmp.tool-out.json'
 	'Persist each such open finding'
 	'present-findings.tmp.tool-out.json'
-	'seam_tripwire_tmp="$run_dir/.seam-tripwire.tmp"'
+	'gauntlet_guarded_atomic_generate "$seam_tripwire_file" "$run_dir/.seam-tripwire.tmp" seam-tripwire replace'
 	'> "$present_keys_file"'
 	'> "$claimed_findings_file"'
 	'> "$claimed_keys_file"'
@@ -2949,6 +2958,331 @@ for ut_script in "$LEDGER_SCRIPT" "$CODEX_LEDGER_SCRIPT"; do
 			fail "R2-UT-$ut_label: findings-ledger replaced a tracked output through a $ut_spelling ledger path"
 		fi
 		git -C "$ut_repo" rm -q --cached -- .gauntlet/ledger.findings.json
+	done
+done
+
+# Root-cause round files are runtime-owned, so a round dir holding them is
+# cleared by --init and reused by --prepare-round instead of being refused.
+run_root_cause_files_probe() {
+	local script="$1" mode="$2" repo ledger stem
+	repo="$(mktemp -d)"
+	TMP_DIRS+=("$repo")
+	git init -q "$repo"
+	repo="$(cd "$repo" && pwd -P)"
+	ledger="$repo/.gauntlet/ledger-root-causes.json"
+	stem="${ledger%.json}"
+	if [[ "$mode" == prepare ]]; then
+		(cd "$repo" && "$script" --init --ledger "$ledger" --target fresh) >"$TMP_SINK" 2>&1 || return 1
+	fi
+	mkdir -p "$stem/round-1"
+	printf '{}\n' >"$stem/round-1/root-causes.jsonl"
+	printf 'stale temp\n' >"$stem/round-1/.root-causes.tmp"
+	if [[ "$mode" == prepare ]]; then
+		(cd "$repo" && "$script" --prepare-round 1 --ledger "$ledger") >"$TMP_SINK" 2>&1 || return 1
+		[[ -d "$stem/round-1" && ! -e "$stem/round-1/root-causes.jsonl" && ! -e "$stem/round-1/.root-causes.tmp" ]]
+	else
+		(cd "$repo" && "$script" --init --ledger "$ledger" --target fresh) >"$TMP_SINK" 2>&1 || return 1
+		[[ -f "$ledger" && ! -e "$stem" ]]
+	fi
+}
+
+for rc_mirror in "Claude:$LEDGER_SCRIPT" "Codex:$CODEX_LEDGER_SCRIPT"; do
+	for rc_mode in init prepare; do
+		if run_root_cause_files_probe "${rc_mirror#*:}" "$rc_mode"; then
+			pass "${rc_mirror%%:*} --$rc_mode accepts a round dir holding root-causes.jsonl and .root-causes.tmp"
+		else
+			fail "${rc_mirror%%:*} --$rc_mode refused or kept root-cause round files: $(cat "$TMP_SINK")"
+		fi
+	done
+done
+
+probe_publisher_temp_cleanup() {
+	local script="$1" mode="$2" name="$3" expected="${4:-owned}" repo ledger round rc=0
+	repo="$(mktemp -d)"
+	TMP_DIRS+=("$repo")
+	repo="$(cd "$repo" && pwd -P)"
+	git init -q "$repo"
+	ledger="$repo/.gauntlet/ledger-publisher.json"
+	round="${ledger%.json}/round-1"
+	if [[ "$mode" == prepare ]]; then
+		(cd "$repo" && "$script" --init --ledger "$ledger" --target fresh) >"$TMP_SINK" 2>&1 || return 1
+	fi
+	mkdir -p "$round"
+	printf 'partial report\n' >"$round/$name"
+	if [[ "$mode" == prepare ]]; then
+		(cd "$repo" && "$script" --prepare-round 1 --ledger "$ledger") >"$TMP_SINK" 2>&1 || rc=$?
+	else
+		(cd "$repo" && "$script" --init --ledger "$ledger" --target fresh) >"$TMP_SINK" 2>&1 || rc=$?
+	fi
+	[[ "$name" != *.extra ]] || expected=unknown
+	case "$expected:$mode" in
+	unknown:prepare) [[ "$rc" == 1 && -f "$round/$name" && "$(cat "$round/$name")" == "partial report" ]] ;;
+	unknown:init) [[ "$rc" == 0 && -f "$round/$name" && "$(cat "$round/$name")" == "partial report" ]] ;;
+	*) [[ "$rc" == 0 && ! -e "$round/$name" ]] ;;
+	esac
+}
+
+r6_ledger_mutant="$(mktemp -d)"
+TMP_DIRS+=("$r6_ledger_mutant")
+cp "$CODEX_LEDGER_LIB/"{gauntlet-common,state-path-guard}.sh "$r6_ledger_mutant/"
+r6_mutant_script="$r6_ledger_mutant/convergence-ledger.sh"
+for r6_mode in init prepare; do
+	for r6_cell in owned unknown; do
+		case "$r6_cell" in
+		owned)
+			r6_name=.gauntlet-write.241.331.145
+			r6_mutation='s/|\\.gauntlet-write\\.\[0-9\]+\\.\[0-9\]+\\.\[0-9\]+//; /^[[:space:]]*\.gauntlet-write\.\*)$/a\
+				return 1
+			'
+			;;
+		unknown)
+			r6_name=.gauntlet-write.241.331.145.extra
+			r6_mutation='/triage-report-\[0-9a-f\]/s/|\\.gauntlet-write.*/|\\.gauntlet-write.*)$ ]] || return 1 ;; /; /^[[:space:]]*\.gauntlet-write\.\*)$/a\
+				continue
+			'
+			;;
+		esac
+		if probe_publisher_temp_cleanup "$CODEX_LEDGER_SCRIPT" "$r6_mode" "$r6_name"; then
+			pass "Codex $r6_mode handles $r6_cell publisher temp names"
+		else
+			fail "Codex $r6_mode mishandles $r6_cell publisher temp names: $(cat "$TMP_SINK")"
+		fi
+		sed "$r6_mutation" "$CODEX_LEDGER_SCRIPT" >"$r6_mutant_script"
+		chmod +x "$r6_mutant_script"
+		if cmp -s "$CODEX_LEDGER_SCRIPT" "$r6_mutant_script" || ! bash -n "$r6_mutant_script" ||
+			probe_publisher_temp_cleanup "$r6_mutant_script" "$r6_mode" "$r6_name"; then
+			fail "Codex $r6_mode $r6_cell publisher temp mutation survived"
+		else
+			pass "Codex $r6_mode catches the $r6_cell publisher temp mutation"
+		fi
+	done
+done
+
+claude_r6_ledger_mutant="$(mktemp -d)"
+TMP_DIRS+=("$claude_r6_ledger_mutant")
+cp "${LEDGER_SCRIPT%/*}/"{gauntlet-common,state-path-guard}.sh "$claude_r6_ledger_mutant/"
+claude_r6_mutant_script="$claude_r6_ledger_mutant/convergence-ledger.sh"
+for r6_mode in init prepare; do
+	for r6_cell in owned unknown; do
+		case "$r6_cell" in
+		owned)
+			r6_name=.gauntlet-write.241.331.145
+			r6_mutation='s/|\\.gauntlet-write\\.\[0-9\]+\\.\[0-9\]+\\.\[0-9\]+//; /^[[:space:]]*\.gauntlet-write\.\*)$/a\
+				return 1
+			'
+			;;
+		unknown)
+			r6_name=.gauntlet-write.241.331.145.extra
+			r6_mutation='/triage-report-\[0-9a-f\]/s/|\\.gauntlet-write.*/|\\.gauntlet-write.*)$ ]] || return 1 ;; /; /^[[:space:]]*\.gauntlet-write\.\*)$/a\
+				continue
+			'
+			;;
+		esac
+		if probe_publisher_temp_cleanup "$LEDGER_SCRIPT" "$r6_mode" "$r6_name"; then
+			pass "Claude $r6_mode handles $r6_cell publisher temp names"
+		else
+			fail "Claude $r6_mode mishandles $r6_cell publisher temp names: $(cat "$TMP_SINK")"
+		fi
+		sed "$r6_mutation" "$LEDGER_SCRIPT" >"$claude_r6_mutant_script"
+		chmod +x "$claude_r6_mutant_script"
+		if cmp -s "$LEDGER_SCRIPT" "$claude_r6_mutant_script" || ! bash -n "$claude_r6_mutant_script" ||
+			probe_publisher_temp_cleanup "$claude_r6_mutant_script" "$r6_mode" "$r6_name"; then
+			fail "Claude $r6_mode $r6_cell publisher temp mutation survived"
+		else
+			pass "Claude $r6_mode catches the $r6_cell publisher temp mutation"
+		fi
+	done
+done
+
+r7_pid_mutant="$(mktemp -d)"
+TMP_DIRS+=("$r7_pid_mutant")
+cp "$CODEX_LEDGER_LIB/"{gauntlet-common,state-path-guard}.sh "$r7_pid_mutant/"
+sed 's/BASH_REMATCH\[1\] <= 4194304/BASH_REMATCH[1] <= 2147483647/' \
+	"$CODEX_LEDGER_SCRIPT" >"$r7_pid_mutant/convergence-ledger.sh"
+chmod +x "$r7_pid_mutant/convergence-ledger.sh"
+for r7_mode in init prepare; do
+	for r7_name in .gauntlet-write.000.999999.999999 .gauntlet-write.0241.0.1 \
+		.gauntlet-write.4194305.0.1 .gauntlet-write.2147483647.0.1 .gauntlet-write.2147483648.0.1 \
+		.gauntlet-write.241.00.1 .gauntlet-write.241.0.32768; do
+		if probe_publisher_temp_cleanup "$CODEX_LEDGER_SCRIPT" "$r7_mode" "$r7_name" unknown; then
+			pass "Round 7 Codex $r7_mode preserves $r7_name"
+		else
+			fail "Round 7 Codex $r7_mode removed or mishandled $r7_name"
+		fi
+		case "$r7_name" in
+		.gauntlet-write.4194305.* | .gauntlet-write.2147483647.*)
+			if probe_publisher_temp_cleanup "$r7_pid_mutant/convergence-ledger.sh" "$r7_mode" "$r7_name" unknown; then
+				fail "Round 7 Codex $r7_mode accepted the old PID limit for $r7_name"
+			else
+				pass "Round 7 Codex $r7_mode catches the old PID limit for $r7_name"
+			fi
+			;;
+		esac
+	done
+	if probe_publisher_temp_cleanup "$CODEX_LEDGER_SCRIPT" "$r7_mode" .gauntlet-write.4194304.0.32767; then
+		pass "Round 7 Codex $r7_mode clears publisher names at the PID and RANDOM limits"
+	else
+		fail "Round 7 Codex $r7_mode left a valid publisher temp"
+	fi
+done
+
+probe_large_key_append() (
+	local script="$1" repo ledger limit count
+	repo="$(mktemp -d)"
+	trap 'rm -rf -- "$repo"' EXIT
+	cd "$repo" || return 1
+	repo="$(pwd -P)"
+	git init -q
+	ledger="$repo/.gauntlet/ledger-large-keys.json"
+	limit="$(getconf ARG_MAX)"
+	count=$((limit / 40 + 1))
+	jq -nr --argjson count "$count" 'range($count) | tostring | ("0000000000000000000000000000000000000000" + .)[-40:]' >keys ||
+		return 1
+	"$script" --ledger "$ledger" --target fresh --count 1 --structural 0 --local 1 --pass-type full --quarantine 0 \
+		--present-keys keys --claimed-keys keys >/dev/null 2>"$TMP_SINK" || return 1
+	jq -e --argjson count "$count" '.rounds[0] | (.present_keys | length) == $count and .claimed_keys == .present_keys' "$ledger" >/dev/null
+)
+
+if probe_large_key_append "$CODEX_LEDGER_SCRIPT"; then
+	pass "Round 7 Codex append carries both large key lists"
+else
+	fail "Round 7 Codex append loses large key lists: $(cat "$TMP_SINK")"
+fi
+
+r7_claude_pid_mutant="$(mktemp -d)"
+TMP_DIRS+=("$r7_claude_pid_mutant")
+cp "${LEDGER_SCRIPT%/*}/"{gauntlet-common,state-path-guard}.sh "$r7_claude_pid_mutant/"
+sed 's/BASH_REMATCH\[1\] <= 4194304/BASH_REMATCH[1] <= 2147483647/' \
+	"$LEDGER_SCRIPT" >"$r7_claude_pid_mutant/convergence-ledger.sh"
+chmod +x "$r7_claude_pid_mutant/convergence-ledger.sh"
+if cmp -s "$LEDGER_SCRIPT" "$r7_claude_pid_mutant/convergence-ledger.sh"; then
+	fail "Round 7 Claude PID-limit mutation did not apply"
+fi
+for r7_mode in init prepare; do
+	for r7_name in .gauntlet-write.000.999999.999999 .gauntlet-write.0241.0.1 \
+		.gauntlet-write.4194305.0.1 .gauntlet-write.2147483647.0.1 .gauntlet-write.2147483648.0.1 \
+		.gauntlet-write.241.00.1 .gauntlet-write.241.0.32768; do
+		if probe_publisher_temp_cleanup "$LEDGER_SCRIPT" "$r7_mode" "$r7_name" unknown; then
+			pass "Round 7 Claude $r7_mode preserves $r7_name"
+		else
+			fail "Round 7 Claude $r7_mode removed or mishandled $r7_name"
+		fi
+		case "$r7_name" in
+		.gauntlet-write.4194305.* | .gauntlet-write.2147483647.*)
+			if probe_publisher_temp_cleanup "$r7_claude_pid_mutant/convergence-ledger.sh" "$r7_mode" "$r7_name" unknown; then
+				fail "Round 7 Claude $r7_mode accepted the old PID limit for $r7_name"
+			else
+				pass "Round 7 Claude $r7_mode catches the old PID limit for $r7_name"
+			fi
+			;;
+		esac
+	done
+	if probe_publisher_temp_cleanup "$LEDGER_SCRIPT" "$r7_mode" .gauntlet-write.4194304.0.32767; then
+		pass "Round 7 Claude $r7_mode clears publisher names at the PID and RANDOM limits"
+	else
+		fail "Round 7 Claude $r7_mode left a valid publisher temp"
+	fi
+done
+
+if probe_large_key_append "$LEDGER_SCRIPT"; then
+	pass "Round 7 Claude append carries both large key lists"
+else
+	fail "Round 7 Claude append loses large key lists: $(cat "$TMP_SINK")"
+fi
+
+# --- epoch_floor and --mark-epoch (root-cause stop rule, Phase 3) -----------
+# A post-triage fix lands outside any round, so only epoch_floor can keep the
+# rounds before it from counting toward a stall.
+EF_REPO="$(mktemp -d)"
+TMP_DIRS+=("$EF_REPO")
+git init -q "$EF_REPO"
+EF_REPO="$(cd "$EF_REPO" && pwd -P)"
+
+# ef_run SCRIPT ARGS... — sets EF_OUT and EF_RC, run inside the checkout.
+ef_run() {
+	local script="$1"
+	shift
+	EF_RC=0
+	EF_OUT="$(cd "$EF_REPO" && "$script" "$@" 2>"$TMP_SINK")" || EF_RC=$?
+}
+ef_round() {
+	ef_run "$1" --ledger "$2" --target t --count "$3" --structural "$4" --local 1 --pass-type full --quarantine 0
+}
+# ef_stalled SCRIPT LEDGER — two rounds at count 3: one more would be non-converge.
+ef_stalled() {
+	ef_run "$1" --init --force --ledger "$2" --target t
+	ef_round "$1" "$2" 3 0
+	ef_round "$1" "$2" 3 0
+}
+
+for ef_mirror in "Claude:$LEDGER_SCRIPT" "Codex:$CODEX_LEDGER_SCRIPT"; do
+	ef_name="${ef_mirror%%:*}"
+	ef_script="${ef_mirror#*:}"
+	ef_ledger="$EF_REPO/.gauntlet/ledger-epoch-$ef_name.json"
+
+	ef_stalled "$ef_script" "$ef_ledger"
+	ef_round "$ef_script" "$ef_ledger" 3 0
+	assert_eq "$EF_OUT" "non-converge" "$ef_name: a ledger without epoch_floor decides as before"
+	assert_eq "$(jq 'has("epoch_floor")' "$ef_ledger")" "false" "$ef_name: an append never writes epoch_floor"
+
+	ef_stalled "$ef_script" "$ef_ledger"
+	ef_run "$ef_script" --mark-epoch --ledger "$ef_ledger"
+	assert_eq "$EF_RC:$(jq -c '[.epoch_floor, .schema_version, (.rounds | length)]' "$ef_ledger")" "0:[3,2,2]" \
+		"$ef_name: --mark-epoch sets epoch_floor to the next round and nothing else"
+	ef_before="$(shasum <"$ef_ledger")"
+	ef_run "$ef_script" --mark-epoch --ledger "$ef_ledger"
+	assert_eq "$EF_RC:$(shasum <"$ef_ledger")" "0:$ef_before" "$ef_name: a repeated --mark-epoch is byte-identical"
+	ef_run "$ef_script" --last-decision --ledger "$ef_ledger"
+	assert_eq "$EF_RC:$EF_OUT" "0:confirm" "$ef_name: marking the epoch forces no restart"
+	ef_round "$ef_script" "$ef_ledger" 3 0
+	assert_eq "$EF_OUT" "confirm" "$ef_name: the new epoch resets the stall streak"
+	ef_round "$ef_script" "$ef_ledger" 3 0
+	ef_round "$ef_script" "$ef_ledger" 3 0
+	assert_eq "$EF_OUT" "non-converge" "$ef_name: the new epoch can still stall on its own rounds"
+
+	# the later of epoch_floor and the last structural round + 1 wins
+	ef_stalled "$ef_script" "$ef_ledger"
+	ef_run "$ef_script" --mark-epoch --ledger "$ef_ledger"
+	ef_round "$ef_script" "$ef_ledger" 1 0
+	ef_round "$ef_script" "$ef_ledger" 5 1
+	ef_round "$ef_script" "$ef_ledger" 4 0
+	ef_round "$ef_script" "$ef_ledger" 4 0
+	assert_eq "$EF_OUT" "confirm" "$ef_name: a structural round after epoch_floor starts the epoch after itself"
+
+	ef_stalled "$ef_script" "$ef_ledger"
+	cp "$ef_ledger" "$ef_ledger.good"
+	for ef_bad in '"2"' '1.0' '1e1' '-1' '0' '1234567890123456' '4'; do
+		ef_json="$(jq -c . "$ef_ledger.good")"
+		printf '{"epoch_floor":%s,%s\n' "$ef_bad" "${ef_json#\{}" >"$ef_ledger"
+		ef_before="$(shasum <"$ef_ledger")"
+		ef_run "$ef_script" --last-decision --ledger "$ef_ledger"
+		ef_last="$EF_RC:$EF_OUT"
+		ef_round "$ef_script" "$ef_ledger" 3 0
+		assert_eq "$ef_last|$EF_RC:$(shasum <"$ef_ledger")" "2:|2:$ef_before" \
+			"$ef_name: epoch_floor $ef_bad is rejected by --last-decision and --append"
+	done
+	jq '.epoch_floor = (.rounds | length) + 1' "$ef_ledger.good" >"$ef_ledger"
+	ef_run "$ef_script" --last-decision --ledger "$ef_ledger"
+	assert_eq "$EF_RC" "0" "$ef_name: epoch_floor equal to the round count + 1 is accepted"
+
+	# --- stop files and the triage report are runtime-owned ------------------
+	for ef_mode in init prepare; do
+		ef_stem="${ef_ledger%.json}"
+		ef_run "$ef_script" --init --force --ledger "$ef_ledger" --target t
+		mkdir -p "$ef_stem/round-1"
+		printf '{}\n' >"$ef_stem/root-cause-stop.json"
+		printf 'stale\n' >"$ef_stem/.root-cause-stop.tmp"
+		printf '{}\n' >"$ef_stem/round-1/triage-report.json"
+		printf 'stale\n' >"$ef_stem/round-1/.triage-report.tmp"
+		if [[ "$ef_mode" == init ]]; then
+			ef_run "$ef_script" --init --force --ledger "$ef_ledger" --target t
+			assert_eq "$EF_RC:$(find "$ef_stem" -type f 2>/dev/null | wc -l | tr -d ' ')" "0:0" \
+				"$ef_name: --init clears the stop record, its temp and a triage-report round"
+		else
+			ef_run "$ef_script" --prepare-round 1 --ledger "$ef_ledger"
+			assert_eq "$EF_RC:$(find "$ef_stem/round-1" -name '*triage*' | wc -l | tr -d ' '):$([[ -f "$ef_stem/root-cause-stop.json" ]] && echo kept)" "0:0:kept" \
+				"$ef_name: --prepare-round accepts a round dir holding triage-report files and keeps the stop record"
+		fi
 	done
 done
 

@@ -1,6 +1,6 @@
 # Task: Per-finding ledger and a versioned state schema for review-gauntlet and conduct
 
-**Status**: In Review
+**Status**: Shipped
 **Component**: review-skills
 **Plan format**: 2
 <!-- Informational header field. It sits above the review marker and is signed. Absence means format 1. -->
@@ -8,7 +8,7 @@
 **Priority**: Medium
 **Branch**: feature/ledger-state-schema
 **Created**: 2026-12-12
-**Completed**: YYYY-MM-DD (fill when done)
+**Completed**: 2026-12-18
 **Review Gates**: full
 
 ## Objective

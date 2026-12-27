@@ -14,7 +14,7 @@
 
 # Every leg, one per line: the regular groups in order, then the extra ones.
 ci_legs() {
-	printf '%s\n' core parity-release parity gauntlet-a gauntlet-b pytest py313
+	printf '%s\n' core parity-release parity gauntlet-a gauntlet-b gauntlet-c pytest py313
 }
 
 ci_group_exists() {
@@ -38,6 +38,7 @@ ci_group_recipes() {
 	parity) printf '%s\n' parity-tests-scripts parity-tests-pytest lens-tests reconciliation-tests ci-tests ;;
 	gauntlet-a) printf '%s\n' gauntlet-tests-a pi-tests ;;
 	gauntlet-b) printf '%s\n' gauntlet-tests-b plugin-tests site-tests ;;
+	gauntlet-c) printf '%s\n' gauntlet-tests-c ;;
 	pytest) printf '%s\n' pytest-tests parity-tests-release-preflight ;;
 	py313) printf '%s\n' pytest-py313-tests ;;
 	*) return 1 ;;

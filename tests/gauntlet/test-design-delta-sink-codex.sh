@@ -86,7 +86,7 @@ hash_file() {
 }
 
 run_seam_sidecar_probe() {
-	local sink_fn="$1" repo plan before base_oid reviewed_head sidecar
+	local sink_fn="$1" reason="${2:-seam-tripwire escalation is sidecar-only}" repo plan before base_oid reviewed_head sidecar
 	repo="$WORKDIR/seam-sidecar-$RANDOM"
 	init_fixture "$repo"
 	plan="$repo/docs/dev_plans/$PLAN_NAME"
@@ -108,13 +108,14 @@ run_seam_sidecar_probe() {
 		mv "$ledger_path.tmp" "$ledger_path"
 		write_round "$run_dir" 1 seam-delta
 		PLAN_PATH=""
-		design_delta_sidecar_only=true
+		design_delta_sidecar_reason="$reason"
 		run_design_delta_sink
 	) >"$repo/seam.out" 2>"$repo/seam.err"
 	sidecar="$(find "$repo/.gauntlet" -maxdepth 1 -name 'design-deltas-*.md' -print | head -1)"
 	[[ "$before" == "$(hash_file "$plan")" ]] &&
 		[[ -n "$sidecar" ]] && grep -Fq 'Summary: "seam-delta"' "$sidecar" &&
-		grep -Fq 'Design deltas: .gauntlet/design-deltas-' "$repo/seam.out"
+		grep -Fq 'Design deltas: .gauntlet/design-deltas-' "$repo/seam.out" &&
+		grep -Fq "$reason" "$repo/seam.out"
 }
 
 run_dropped_reporting_probe() {
@@ -359,7 +360,11 @@ run_quick_no_report_probe() {
 		design_delta_quick_round="$round_n"
 		run_design_delta_sink
 	) >"$repo/quick-none.out" 2>"$repo/quick-none.err"
-	grep -Fxq 'Design deltas: none' "$repo/quick-none.out"
+	# The prepared quick round names one mandatory report, so its absence is
+	# unknown collection, never a known-empty result.
+	! grep -Fq 'Design deltas: none' "$repo/quick-none.out" &&
+		grep -Fq 'warning: missing quick-mode fixer report:' "$repo/quick-none.err" &&
+		grep -Fq 'Design deltas: unknown' "$repo/quick-none.err"
 }
 
 run_quick_scope_generation_probe() {
@@ -1060,7 +1065,7 @@ else
 fi
 
 if run_quick_no_report_probe "$QUICK_FN" "$SINK_FN"; then
-	pass "quick mode without a fixer report prints Design deltas: none"
+	pass "quick mode without its prepared fixer report reports unknown, never none"
 else
 	fail "quick-mode no-report terminal output"
 fi
@@ -1128,11 +1133,21 @@ else
 fi
 
 seam_mutant="$WORKDIR/seam-mutant.sh"
-sed 's/if \[\[ "${design_delta_sidecar_only:-false}" == true \]\]; then/if false; then/' "$SINK_FN" >"$seam_mutant"
+sed 's/if \[\[ -n "${design_delta_sidecar_reason:-}" \]\]; then/if false; then/' "$SINK_FN" >"$seam_mutant"
 if run_seam_sidecar_probe "$seam_mutant"; then
 	fail "mutation seam-sidecar-only survived its regression probe"
 else
 	pass "mutation seam-sidecar-only is caught by the executed sink probe"
+fi
+
+check "root-cause escalation publishes its own sidecar reason" \
+	run_seam_sidecar_probe "$SINK_FN" "root-cause stop escalation is sidecar-only"
+reason_mutant="$WORKDIR/sidecar-reason-mutant.sh"
+sed 's/--sidecar-only "$design_delta_sidecar_reason"/--sidecar-only "seam-tripwire escalation is sidecar-only"/' "$SINK_FN" >"$reason_mutant"
+if run_seam_sidecar_probe "$reason_mutant" "root-cause stop escalation is sidecar-only"; then
+	fail "root-cause escalation reason mutant survived"
+else
+	pass "root-cause escalation detects a hardcoded seam-tripwire reason"
 fi
 
 dropped_reporting_mutant="$WORKDIR/dropped-reporting-mutant.sh"
@@ -1171,6 +1186,18 @@ if run_quick_round_probe "$QUICK_FN" "$quick_mutant"; then
 	fail "mutation quick-round collection survived its regression probe"
 else
 	pass "mutation quick-round collection is caught by the executed sink probe"
+fi
+
+# Reverting both halves of the absent-quick-report fix must bring back the
+# known-empty claim the no-report probe forbids.
+quick_absent_mutant="$WORKDIR/quick-absent-mutant.sh"
+sed -e 's/elif \[\[ -n "${design_delta_quick_round:-}" \]\]; then/elif false; then/' \
+	-e 's/report_unknown_design_deltas "cannot identify the quick-mode fixer report"/echo "Design deltas: none"/' \
+	"$SINK_FN" >"$quick_absent_mutant"
+if ! cmp -s "$SINK_FN" "$quick_absent_mutant" && ! run_quick_no_report_probe "$QUICK_FN" "$quick_absent_mutant"; then
+	pass "mutation reverting the absent quick-report rule is caught by the no-report probe"
+else
+	fail "mutation reverting the absent quick-report rule survived the no-report probe"
 fi
 
 quick_identity_mutant="$WORKDIR/quick-identity-mutant.sh"
@@ -1283,6 +1310,363 @@ elif run_private_temp_hardlink_probe "$nolink_mutant" .design-delta-items.; then
 else
 	pass "items-temp hardlink cell catches removal of the shared single-link check"
 fi
+
+# --- triage reports are selected by the stop record ---------------------------
+# Invariant: a round contributes one strict report per `triaged` stop with
+# `triage_path: fixer` at that stop_round, keyed by the first 12 hex of its
+# key; the legacy name stands in only for a lone qualifying stop. A selected
+# report that is missing or malformed makes the collection unknown; a missing
+# ordinary fixer-report.json stays a known empty contribution.
+TK1="$(printf '1%.0s' {1..64})"
+TK2="$(printf '2%.0s' {1..64})"
+
+# triage_report <path> <summary> — a one-delta report.
+triage_report() {
+	jq -cn --arg summary "$2" \
+		'{claimed:[],design_deltas:[{file:"lib/t.sh",summary:$summary,decision:"d",rationale:"r",cells:"c"}]}' >"$1"
+}
+
+# stops <run-dir> <spec>... — spec is "key status path stop_round [triage_round]";
+# path - is none. A closed stop's triage_round defaults to its stop_round, the
+# only value the helper's record validator accepts; pass a JSON value to break it.
+stops() {
+	local run="$1" spec key status path round triage
+	shift
+	for spec in "$@"; do
+		read -r key status path round triage <<<"$spec"
+		jq -cn --arg k "$key" --arg s "$status" --arg p "$path" --argjson r "$round" \
+			--argjson t "${triage:-$round}" \
+			'{key: $k, cluster: {}, status: $s, stop_round: $r}
+			 + (if $p == "-" then {} else {triage_path: $p} end)
+			 + (if $s == "triaged" then {triage_commit: ($k[:40])} else {} end)
+			 + (if $s == "triaged" or $s == "waived" then {triage_round: $t} else {} end)'
+	done | jq -cs '{v: 1, stops: .}' >"$run/root-cause-stop.json"
+}
+
+# provenance_setup <run-dir> <cell> — the stop record and reports of one cell.
+provenance_setup() {
+	local r1="$1/round-1" number
+	mkdir -p "$r1"
+	case "$2" in
+	keyed)
+		stops "$1" "$TK1 triaged fixer 1"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" keyed-delta
+		triage_report "$r1/triage-report.json" legacy-shadowed
+		;;
+	legacy)
+		stops "$1" "$TK1 triaged fixer 1"
+		triage_report "$r1/triage-report.json" legacy-delta
+		;;
+	multiple)
+		stops "$1" "$TK1 triaged fixer 1" "$TK2 triaged fixer 1"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" first-delta
+		triage_report "$r1/triage-report-${TK2:0:12}.json" second-delta
+		;;
+	multiple-legacy)
+		stops "$1" "$TK1 triaged fixer 1" "$TK2 triaged fixer 1"
+		triage_report "$r1/triage-report.json" legacy-delta
+		;;
+	missing) stops "$1" "$TK1 triaged fixer 1" ;;
+	two-objects)
+		stops "$1" "$TK1 triaged fixer 1"
+		printf '{"design_deltas":[]} {"design_deltas":[]}\n' >"$r1/triage-report-${TK1:0:12}.json"
+		;;
+	nan)
+		stops "$1" "$TK1 triaged fixer 1"
+		printf '{"design_deltas":[],"n":NaN}\n' >"$r1/triage-report-${TK1:0:12}.json"
+		;;
+	ordinary-finite | ordinary-nan | ordinary-infinity | ordinary-overflow)
+		case "$2" in
+		ordinary-finite) number='0,1e308' ;;
+		ordinary-nan) number=NaN ;;
+		ordinary-infinity) number=-Infinity ;;
+		ordinary-overflow) number=1e400 ;;
+		esac
+		printf '{"design_deltas":[{"file":"a.sh","summary":"numeric-report-delta","decision":"d","rationale":"r","cells":"c"}],"metadata":{"numbers":[%s]}}\n' \
+			"$number" >"$r1/fixer-report.json"
+		;;
+	ordinary-lone-low | ordinary-lone-key | ordinary-duplicate | ordinary-shadowed-nan | ordinary-valid-unicode)
+		case "$2" in
+		ordinary-lone-low) bad='"metadata":{"array":["\udc00"]}' ;;
+		ordinary-lone-key) bad='"metadata":{"\udfff":1}' ;;
+		ordinary-duplicate) bad='"metadata":{"😀":1,"\ud83d\ude00":2}' ;;
+		ordinary-shadowed-nan) bad='"metadata":{"n":NaN,"n":0}' ;;
+		ordinary-valid-unicode) bad='"metadata":{"n":"\ud83d\ude00","s":"\\udc00","a":[{"n":1},{"\u006e":2}]}' ;;
+		esac
+		printf '{%s,"design_deltas":[{"file":"a.sh","summary":"numeric-report-delta","decision":"d","rationale":"r","cells":"c"}]}\n' \
+			"$bad" >"$r1/fixer-report.json"
+		;;
+	bad-record) printf '{"v":1,"stops":[\n' >"$1/root-cause-stop.json" ;;
+	ordinary) ;;
+	no-python)
+		stops "$1" "$TK1 triaged fixer 1"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" no-python-delta
+		;;
+	scrubbed-env) write_round "$1" 1 "$2-delta" ;;
+	triage-duplicate)
+		stops "$1" "$TK1 triaged fixer 1"
+		printf '%s\n' '{"design_deltas":[],"m":{"n":1,"n":2}}' >"$r1/triage-report-${TK1:0:12}.json"
+		;;
+	not-selected)
+		stops "$1" "$TK1 escalated - 1" "$TK2 waived - 1"
+		triage_report "$r1/triage-report.json" leaked-delta
+		triage_report "$r1/triage-report-${TK1:0:12}.json" leaked-delta
+		triage_report "$r1/triage-report-${TK2:0:12}.json" leaked-delta
+		;;
+	redesign)
+		stops "$1" "$TK1 triaged redesign 1"
+		triage_report "$r1/triage-report.json" leaked-delta
+		;;
+	other-round)
+		stops "$1" "$TK1 triaged fixer 2"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" leaked-delta
+		mkdir -p "$1/round-2"
+		triage_report "$1/round-2/triage-report-${TK1:0:12}.json" round-two-delta
+		;;
+	lone-high | lone-low | lone-key | long-integer | overflow | null-deltas)
+		stops "$1" "$TK1 triaged fixer 1"
+		case "$2" in
+		lone-high) bad='"x":"\ud800"' ;;
+		lone-low) bad='"x":["\udc00"]' ;;
+		lone-key) bad='"\udfff":1' ;;
+		long-integer) bad="\"x\":$(printf '9%.0s' {1..309})" ;;
+		overflow) bad='"x":1e400' ;;
+		null-deltas) bad='"design_deltas":null,"y":1' ;;
+		esac
+		printf '{%s,"design_deltas":[{"file":"lib/t.sh","summary":"legacy-delta","decision":"d","rationale":"r","cells":"c"}]}\n' "$bad" \
+			>"$r1/triage-report-${TK1:0:12}.json"
+		[[ "$2" != null-deltas ]] || printf '{"design_deltas":null}\n' >"$r1/triage-report-${TK1:0:12}.json"
+		;;
+	valid-pair | integer-limit)
+		stops "$1" "$TK1 triaged fixer 1"
+		if [[ "$2" == valid-pair ]]; then bad='"x":"\ud83d\ude00"'; else bad="\"x\":-$(printf '9%.0s' {1..308})"; fi
+		printf '{%s,"design_deltas":[{"file":"lib/t.sh","summary":"%s-delta","decision":"d","rationale":"r","cells":"c"}]}\n' "$bad" "$2" \
+			>"$r1/triage-report-${TK1:0:12}.json"
+		;;
+	string-round)
+		stops "$1" "$TK1 triaged fixer 1 \"1\""
+		triage_report "$r1/triage-report-${TK1:0:12}.json" legacy-delta
+		;;
+	mismatched-round)
+		stops "$1" "$TK1 triaged fixer 1 2"
+		triage_report "$r1/triage-report-${TK1:0:12}.json" legacy-delta
+		;;
+	unlisted-round)
+		stops "$1" "$TK1 triaged fixer 3"
+		mkdir -p "$1/round-3"
+		triage_report "$1/round-3/triage-report-${TK1:0:12}.json" legacy-delta
+		;;
+	esac
+}
+
+# provenance_expected <cell> <sink-stdout> <sink-stderr-file> <plan> — 0 when the cell behaves.
+provenance_expected() {
+	grep -Fq 'rc=0' <<<"$2" || return 1
+	case "$1" in
+	keyed) grep -Fq 'Summary: "keyed-delta"' "$4" && ! grep -Fq legacy-shadowed "$4" ;;
+	legacy) grep -Fq 'Summary: "legacy-delta"' "$4" ;;
+	multiple) grep -Fq 'Summary: "first-delta"' "$4" && grep -Fq 'Summary: "second-delta"' "$4" ;;
+	other-round) grep -Fq 'Summary: "round-two-delta"' "$4" && ! grep -Fq leaked-delta "$4" ;;
+	valid-pair | integer-limit) grep -Fq "Summary: \"$1-delta\"" "$4" ;;
+	no-python)
+		# Without the plan marker validator, the writer publishes to its sidecar.
+		grep -Fqs 'Summary: "no-python-delta"' "${4%/docs/dev_plans/*}"/.gauntlet/design-deltas-*.md
+		;;
+	scrubbed-env) grep -Fq 'Summary: "scrubbed-env-delta"' "$4" ;;
+	multiple-legacy | missing | two-objects | nan | bad-record | string-round | mismatched-round | unlisted-round | \
+		lone-high | lone-low | lone-key | long-integer | overflow | null-deltas | triage-duplicate)
+		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq legacy-delta "$4"
+		;;
+	ordinary-nan | ordinary-infinity | ordinary-overflow | ordinary-lone-low | ordinary-lone-key | ordinary-duplicate | ordinary-shadowed-nan)
+		grep -Fq 'Design deltas: unknown' "$3" && ! grep -Fq 'Design deltas:' <<<"$2" && ! grep -Fq numeric-report-delta "$4"
+		;;
+	ordinary-finite | ordinary-valid-unicode) grep -Fq 'Summary: "numeric-report-delta"' "$4" ;;
+	ordinary | not-selected | redesign)
+		grep -Fq 'Design deltas: none' <<<"$2" && ! grep -Fq leaked-delta "$4"
+		;;
+	esac
+}
+
+PROVENANCE_CELLS="keyed legacy multiple multiple-legacy missing two-objects nan bad-record ordinary no-python scrubbed-env not-selected redesign other-round string-round mismatched-round unlisted-round lone-high lone-low lone-key long-integer overflow null-deltas valid-pair integer-limit"
+
+# probe_triage_provenance <cell> [sink-fn]
+probe_triage_provenance() {
+	local cell="$1" sink_fn="${2:-$SINK_FN}" repo base_oid reviewed_head
+	repo="$WORKDIR/provenance-$cell-$RANDOM"
+	init_fixture "$repo"
+	base_oid="$(git -C "$repo" rev-parse main)"
+	reviewed_head="$(git -C "$repo" rev-parse feature/widget)"
+	(
+		cd "$repo"
+		# shellcheck source=/dev/null
+		. "$LIB/gauntlet-common.sh"
+		# shellcheck source=/dev/null
+		. "$sink_fn"
+		canonical_target=branch:feature/widget
+		ledger_path="$(gc_ledger_path "$canonical_target" codex)"
+		"$LIB/convergence-ledger.sh" --init --ledger "$ledger_path" --target "$canonical_target" \
+			--review-base "$base_oid" --review-head "$reviewed_head" --review-branch feature/widget >/dev/null
+		run_dir="$("$LIB/convergence-ledger.sh" --run-dir --ledger "$ledger_path")"
+		jq '.rounds = [{}, {}]' "$ledger_path" >"$ledger_path.tmp"
+		mv "$ledger_path.tmp" "$ledger_path"
+		provenance_setup "$run_dir" "$cell"
+		PLAN_PATH=""
+		resolved_base_oid="$base_oid"
+		resolved_head_oid="$reviewed_head"
+		if [[ "$cell" == no-python ]]; then
+			mkdir "$repo/bin"
+			for tool in awk bash basename cat chmod cmp cp cut dirname env find git grep head iconv jq mkdir mktemp mv rm sed shasum sort stat tail tr wc; do
+				ln -s "$(command -v "$tool")" "$repo/bin/$tool"
+			done
+			PATH="$repo/bin"
+			! command -v python3 || exit 1
+		elif [[ "$cell" == scrubbed-env ]]; then
+			mkdir "$repo/nested"
+			cd "$repo/nested"
+			export GIT_CEILING_DIRECTORIES="$repo" GIT_WORK_TREE="$WORKDIR"
+		fi
+		run_design_delta_sink
+		echo "rc=$?"
+	) >"$repo/provenance.out" 2>"$repo/provenance.err" || return 1
+	provenance_expected "$cell" "$(cat "$repo/provenance.out")" "$repo/provenance.err" "$repo/docs/dev_plans/$PLAN_NAME"
+}
+
+for provenance_cell in $PROVENANCE_CELLS; do
+	check "triage provenance: $provenance_cell" probe_triage_provenance "$provenance_cell"
+done
+for ordinary_cell in ordinary-nan ordinary-infinity ordinary-overflow ordinary-lone-low ordinary-lone-key ordinary-duplicate ordinary-shadowed-nan; do
+	check "ordinary report rejects ${ordinary_cell#ordinary-}" probe_triage_provenance "$ordinary_cell"
+done
+check "triage report rejects duplicate keys" probe_triage_provenance triage-duplicate
+check "ordinary report with finite numbers publishes its delta" probe_triage_provenance ordinary-finite
+check "ordinary report accepts surrogate pairs and distinct object scopes" probe_triage_provenance ordinary-valid-unicode
+
+normalize_only="$WORKDIR/normalize-only-sink.sh"
+sed 's/strict_report | if has/fromjson | if has/' "$SINK_FN" >"$normalize_only"
+for ordinary_cell in ordinary-lone-low ordinary-duplicate ordinary-shadowed-nan triage-duplicate; do
+	if probe_triage_provenance "$ordinary_cell" "$normalize_only"; then
+		fail "report $ordinary_cell normalization mutant survived"
+	else
+		pass "report $ordinary_cell catches parse-before-validation"
+	fi
+done
+
+probe_checkout_wiring() (
+	local entry_md="$1" fixture_id="$RANDOM"
+	local repo="$WORKDIR/Bound-Checkout-$fixture_id" alias="$WORKDIR/bound-checkout-$fixture_id" foreign="$WORKDIR/foreign-checkout-$fixture_id"
+	local scope_entry report_fence own_base own_head ledger_path run_dir checkout_root=""
+	init_fixture "$repo"
+	init_fixture "$foreign"
+	git -C "$foreign" commit -q --allow-empty -m foreign-head || exit 1
+	[[ "$alias" -ef "$repo" ]] || alias="$repo"
+	own_base="$(git -C "$repo" rev-parse main)"
+	own_head="$(git -C "$repo" rev-parse HEAD)"
+	scope_entry="$(awk '
+		/^```bash$/ { block = ""; in_block = 1; next }
+		/^```$/ {
+			if (in_block && block ~ /\nresolve_review_scope\(\) \{\n/) { printf "%s", block; exit }
+			in_block = 0
+		}
+		in_block { block = block $0 "\n" }
+	' "$entry_md" | sed 's|<pr:N-or-branch:name>|branch:feature/widget|')"
+	[[ -n "$scope_entry" ]] || exit 1
+	report_fence="$(sed -n '/^### Terminal report step/,/^Resolve the OIDs/p' "$SKILL_MD" |
+		sed -n '/^```bash$/,/^```$/p' | sed '/^```/d; /^BASE_OID=/d; /^HEAD_OID=/d')"
+	mkdir -p "$alias/nested"
+	cd "$alias/nested" || exit 1
+	export GIT_WORK_TREE="$foreign" GIT_CEILING_DIRECTORIES="$alias" GIT_INDEX_FILE=/dev/null
+	eval "$scope_entry" || exit 1
+	# The fallback would discover the foreign checkout from this directory.
+	cd "$foreign" || exit 1
+	resolve_review_scope || exit 1
+	[[ "$resolved_base_oid:$resolved_head_oid:$review_branch" == "$own_base:$own_head:feature/widget" ]] || exit 1
+	[[ "$checkout_root" == "${ledger_path%/.gauntlet/*}" && "$checkout_root" -ef "$repo" ]] || exit 1
+	run_dir="${ledger_path%.json}"
+	"$LIB/convergence-ledger.sh" --init --ledger "$ledger_path" --target "$canonical_target" >/dev/null || exit 1
+	BASE_OID="$own_base"
+	HEAD_OID="$own_head"
+	eval "$report_fence"
+	[[ -s "${ledger_path%.json}.report.html" ]] &&
+		grep -Fq "$PLAN_NAME" "${ledger_path%.json}.report.html"
+)
+if probe_checkout_wiring "$SKILL_MD"; then
+	pass "scope resolution and terminal HTML use the ledger checkout under redirected Git"
+	wiring_mutant="$WORKDIR/checkout-wiring-mutant.md"
+	awk '/^ledger_path=.*gc_ledger_path.*codex/{entry=1; print; next} entry && /^checkout_root=/{entry=0; next} {entry=0; print}' \
+		"$SKILL_MD" >"$wiring_mutant"
+	if cmp -s "$SKILL_MD" "$wiring_mutant" || probe_checkout_wiring "$wiring_mutant"; then
+		fail "scope wiring test missed the deleted entry checkout_root assignment"
+	else
+		pass "scope wiring test catches the deleted entry checkout_root assignment"
+	fi
+else
+	fail "scope resolution and terminal HTML use the ledger checkout under redirected Git"
+fi
+
+probe_case_alias_publication() (
+	local repo="$WORKDIR/Plan-Checkout" alias="$WORKDIR/plan-checkout" base head ledger_path run_dir
+	init_fixture "$repo"
+	if [[ ! "$alias" -ef "$repo" ]]; then
+		exit 77
+	fi
+	cd "$alias" || exit 1
+	# shellcheck source=/dev/null
+	. "$LIB/gauntlet-common.sh"
+	# shellcheck source=/dev/null
+	. "$SINK_FN"
+	canonical_target=branch:feature/widget
+	ledger_path="$(gc_ledger_path "$canonical_target" codex)" || exit 1
+	checkout_root="$alias"
+	base="$(git -C "$repo" rev-parse main)"
+	head="$(git -C "$repo" rev-parse HEAD)"
+	"$LIB/convergence-ledger.sh" --init --ledger "$ledger_path" --target "$canonical_target" \
+		--review-base "$base" --review-head "$head" --review-branch feature/widget >/dev/null || exit 1
+	run_dir="$("$LIB/convergence-ledger.sh" --run-dir --ledger "$ledger_path")" || exit 1
+	jq '.rounds = [{}]' "$ledger_path" >"$ledger_path.tmp" && mv "$ledger_path.tmp" "$ledger_path" || exit 1
+	write_round "$run_dir" 1 aliased-checkout-delta
+	PLAN_PATH=""
+	run_design_delta_sink >"$WORKDIR/alias.out" 2>"$WORKDIR/alias.err" || exit 1
+	grep -Fq "Design deltas: docs/dev_plans/$PLAN_NAME" "$WORKDIR/alias.out" &&
+		grep -Fq 'Summary: "aliased-checkout-delta"' "$repo/docs/dev_plans/$PLAN_NAME"
+)
+alias_rc=0
+probe_case_alias_publication || alias_rc=$?
+case "$alias_rc" in
+0) pass "case-alias checkout publishes into its reviewed plan" ;;
+77) echo "SKIP: case-alias publication needs a case-insensitive filesystem" ;;
+*) fail "case-alias checkout publishes into its reviewed plan" ;;
+esac
+
+probe_scrubbed_commit_identity() (
+	local repo="$WORKDIR/identity-checkout" foreign="$WORKDIR/identity-foreign" foreign_head actual rc=0
+	init_fixture "$repo"
+	init_fixture "$foreign"
+	foreign_head="$(git -C "$foreign" rev-parse HEAD)" || exit 1
+	git -C "$repo" config --unset user.name && git -C "$repo" config --unset user.email || exit 1
+	git -C "$repo" config user.useConfigOnly true || exit 1
+	mkdir "$WORKDIR/identity-home" || exit 1
+	export HOME="$WORKDIR/identity-home" XDG_CONFIG_HOME="$WORKDIR/identity-home"
+	printf 'verified fix\n' >"$repo/fix.txt" || exit 1
+	# shellcheck source=/dev/null
+	. "$LIB/state-path-guard.sh"
+	export GIT_AUTHOR_NAME="Fix Author" GIT_AUTHOR_EMAIL=author@example.invalid GIT_AUTHOR_DATE="1700000000 +0000"
+	export GIT_COMMITTER_NAME="Fix Committer" GIT_COMMITTER_EMAIL=committer@example.invalid GIT_COMMITTER_DATE="1700000100 +0000"
+	export GIT_DIR="$foreign/.git" GIT_WORK_TREE="$foreign" GIT_INDEX_FILE="$foreign/.git/index"
+	export GIT_COMMON_DIR="$foreign/.git" GIT_OBJECT_DIRECTORY="$foreign/.git/objects"
+	export GIT_ALTERNATE_OBJECT_DIRECTORIES="$foreign/.git/objects" GIT_CEILING_DIRECTORIES="$WORKDIR"
+	export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0="$foreign"
+	gauntlet_clean_git -C "$repo" add -- fix.txt || exit 1
+	gauntlet_clean_git -C "$repo" commit -qm "verified fix" || rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		echo "scrubbed commit exited $rc" >&2
+		exit 1
+	fi
+	actual="$(gauntlet_clean_git -C "$repo" log -1 --format='%an|%ae|%at|%cn|%ce|%ct' --name-only)" || exit 1
+	[[ "$actual" == 'Fix Author|author@example.invalid|1700000000|Fix Committer|committer@example.invalid|1700000100'$'\n\nfix.txt' ]] &&
+		[[ "$(gauntlet_clean_git -C "$foreign" rev-parse HEAD)" == "$foreign_head" ]] &&
+		[[ -z "$(gauntlet_clean_git -C "$foreign" status --short)" ]]
+)
+check "scrubbed commits preserve all six identity fields under redirected Git" probe_scrubbed_commit_identity
 
 # A fixer report is an input read, so a symlink at that path must be refused
 # and its external target must never be consumed as review data.

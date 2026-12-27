@@ -10,7 +10,8 @@
 # Pass the convergence ledger as .gauntlet/<ledger-stem>.json (absolute or
 # relative to cwd). The round directory is derived by removing .json.
 # Default: atomically replace the sibling <ledger-stem>.findings.json.
-# --table: print Markdown from that persisted file, with ledger footnotes.
+# --table: print Markdown from that persisted file, with ledger footnotes and
+#   one line per recorded root-cause stop.
 # --schema: print JSON with schema_version, fields, finding_fields, statuses.
 # Exit 0 on success, 1 on state/I/O errors, 2 on invalid arguments.
 # Errors leave stdout empty and preserve any prior findings file.
@@ -24,6 +25,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/gauntlet-common.sh"
 # shellcheck source=plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh disable=SC1091
 . "$SCRIPT_DIR/state-path-guard.sh"
+# shellcheck source=plugins/skein/skills/review-gauntlet/lib/root-causes-common.sh disable=SC1091
+. "$SCRIPT_DIR/root-causes-common.sh"
 
 LEDGER_SCHEMA_VERSION=2
 FINDINGS_SCHEMA_VERSION=1
@@ -176,7 +179,7 @@ warn_unusable_report() {
 }
 
 collect_round_files() {
-	local round dir reconciled rows quarantine oids
+	local round dir reconciled rows quarantine oids causes
 	for ((round = 1; round <= round_count; round++)); do
 		dir="$run_dir/round-$round"
 		guard_directory "$dir"
@@ -194,10 +197,12 @@ collect_round_files() {
 		fi
 		quarantine="$(read_optional_rows "$dir/quarantine.jsonl")" || return 1
 		oids="$(read_optional_object "$dir/oids.json")" || return 1
+		causes="$(root_causes_read_round "$run_dir" "$round")" || fail "cannot read $dir/root-causes.jsonl"
+		causes="$(jq -cs . <<<"$causes")" || fail "cannot collect $dir/root-causes.jsonl"
 		if [[ "$reconciled" == null || "$rows" == null ]]; then
 			rows=null
 		fi
-		printf '{"rows":%s,"quarantine":%s,"oids":%s}\n' "$rows" "$quarantine" "$oids"
+		printf '{"rows":%s,"quarantine":%s,"oids":%s,"causes":%s}\n' "$rows" "$quarantine" "$oids" "$causes"
 	done
 }
 
@@ -339,14 +344,16 @@ derive_findings() {
 							and ($claim_oids.start_oid | oid // null) != null
 							and $claim_oids.end_oid != $claim_oids.start_oid
 						then ($claim_oids.end_oid | oid // null) else null end),
-					root_cause_key: null
+					root_cause_key: (if $claim == null then null
+						else (first($files[$claim - 1].causes[] | select(.finding_key == $key) | .root_cause_key) // null)
+						end)
 				}]
 		}
 	'
 }
 
 render_table() {
-	local report round quarantine_path legacy_quarantine=0
+	local report round quarantine_path legacy_quarantine=0 stops
 	report="$(read_object "$output_path")" || exit 1
 	for ((round = 1; round <= round_count; round++)); do
 		guard_directory "$run_dir/round-$round"
@@ -360,7 +367,16 @@ render_table() {
 			break
 		fi
 	done
-	jq -er --argjson legacy_quarantine "$legacy_quarantine" --argjson rounds "$round_count" '
+	if ! stops="$("$SCRIPT_DIR/root-cause-stop.sh" --clusters --ledger "$ledger_path")" ||
+		! stops="$(jq -ces '
+			select(all(.[]; (.key | type == "string") and (.status | type == "string")
+				and (.rounds | type == "array")
+				and (.label | type == "string") and (.mechanism | type == "string")))
+		' <<<"$stops")"; then
+		printf 'findings-ledger: warning: skipping unusable root-cause stop history for %s\n' "$ledger_path" >&2
+		stops='[]'
+	fi
+	jq -er --argjson legacy_quarantine "$legacy_quarantine" --argjson rounds "$round_count" --argjson stops "$stops" '
 		def cell:
 			# Bidi marks, embeddings, overrides and isolates in untrusted
 			# finding text would reorder how a reader sees the row.
@@ -375,7 +391,10 @@ render_table() {
 			(.findings[] | "| \(.id | cell) | \(.status | cell) | \((.file // "—") | cell) | \((.summary // "—") | short | cell) |"),
 			(if .tracking or $rounds == 0 or (.findings | length) == 0 then empty
 			 else "", "Key tracking was unavailable. Only open and deferred statuses are shown." end),
-			(if $legacy_quarantine > 0 then "", "The last round recorded \($legacy_quarantine) quarantined findings. Rounds without a per-finding quarantine file can list some of them as open." else empty end)
+			(if $legacy_quarantine > 0 then "", "The last round recorded \($legacy_quarantine) quarantined findings. Rounds without a per-finding quarantine file can list some of them as open." else empty end),
+			(if ($stops | length) > 0 then "", ($stops[]
+				| "- Root-cause stop \(.key[0:8] | cell) (\(.status | cell)), rounds \([.rounds[]? | tostring] | join(", ") | cell): \((.label // "—") | cell): \((.mechanism // "—") | cell)")
+			 else empty end)
 		] | join("\n") end
 	' <<<"$report"
 }
@@ -433,8 +452,5 @@ if [[ "$mode" == table ]]; then
 fi
 
 guard_writable "$output_path"
-tmp="$(mktemp "${ledger_path%/*}/.findings.XXXXXX")" || fail "cannot create findings temp file"
-trap 'rm -f -- "$tmp"' EXIT
-derive_findings >"$tmp" || fail "cannot derive findings for $ledger_path"
-guard_writable "$output_path"
-mv -f -- "$tmp" "$output_path" || fail "cannot replace $output_path"
+gauntlet_guarded_atomic_generate "$output_path" "" findings-ledger replace derive_findings ||
+	fail "cannot derive or publish findings for $ledger_path"

@@ -106,6 +106,8 @@ gh() {
 
 scope_cell() {
 	local fn="$1" target_kind="$2" movement="$3" object_state="$4"
+	local expected_kind="${5:-reviewed}"
+	local SKILL_DIR="$CODEX_SKILL_DIR" checkout_root=""
 	local repo="$WORKDIR/matrix-${target_kind}-${movement}-${object_state}-$RANDOM"
 	local fork main_tip head disconnected missing target expected actual
 	make_fixture "$repo" "$movement"
@@ -165,13 +167,19 @@ scope_cell() {
 		esac
 		;;
 	esac
+	[[ "$expected_kind" != base-tip ]] || expected="$main_tip"
 	actual="$({
-		cd "$repo"
+		cd "$repo" || exit 2
 		canonical_target="$target"
-		. "$fn"
-		resolve_review_scope
+		. "$fn" || exit 2
+		if [[ "$fn" == "$CLAUDE_SCOPE_FN" ]]; then
+			# The Claude branch arm can return the status of its final predicate.
+			resolve_review_scope || :
+		else
+			resolve_review_scope || exit 2
+		fi
 		printf '%s\n' "$resolved_base_oid"
-	})"
+	})" || return 2
 	[[ "$actual" == "$expected" ]]
 }
 
@@ -216,10 +224,14 @@ fi
 mutant="$WORKDIR/scope-mutant.sh"
 sed 's/merge-base --end-of-options "$pr_base_oid" "$resolved_head_oid"/rev-parse --verify --quiet --end-of-options "${pr_base_oid}^{commit}"/' \
 	"$CODEX_SCOPE_FN" >"$mutant"
-if scope_cell "$mutant" pr advanced-plan local; then
-	fail "mutation using PR base tip survived the advanced-base cell"
-else
+if ! scope_cell "$CODEX_SCOPE_FN" pr advanced-plan local; then
+	fail "unmutated Codex scope must pass the advanced-base cell before testing the mutation"
+elif cmp -s "$CODEX_SCOPE_FN" "$mutant"; then
+	fail "could not apply the PR base-tip mutation"
+elif scope_cell "$mutant" pr advanced-plan local base-tip; then
 	pass "advanced-base cell catches the PR base-tip mutation"
+else
+	fail "PR base-tip mutant did not complete with the predicted wrong base"
 fi
 
 write_round() {

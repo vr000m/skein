@@ -53,8 +53,8 @@ jobs:
     if: ${{ needs.plan.outputs.should_run == 'true' }}
     name: group (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    # Slowest leg is parity-release (test-scripts.sh, about 588 s of command time plus setup; the 497 to 671 s measured on earlier branch runs predate the release preflight test, which now runs in the pytest group); 20 minutes leaves wide margin.
-    timeout-minutes: 20
+    # Slowest leg is gauntlet-c: tests/gauntlet/test-root-cause-stop-rule.sh alone ran just over 20 minutes on ubuntu-24.04 (run 52059495308, cancelled 4 lines from its end). It is one script whose sections read each other, so it cannot be split across legs. The next slowest, parity-release (test-scripts.sh), takes about 10 minutes. 35 minutes leaves margin for gauntlet-c.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.legs) }}

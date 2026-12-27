@@ -20,7 +20,7 @@
 #   0 - success / non-terminal decision
 #   2 - usage error or malformed ledger
 #   3 - target mismatch
-#   4 - --last-decision ledger not found
+#   4 - required ledger not found
 #   5 - --last-decision reached a terminal decision
 #   6 - --init refused to overwrite an existing ledger
 #
@@ -39,8 +39,8 @@
 # A fresh ledger has zero rounds, so any pre-existing `<ledger-stem>/` is a
 # prior run's stale round dir and would collide with the new run's `round-1/`.
 # Both `--init` and `--init --force` therefore remove it, including the
-# writer-owned `open-guardrail8.jsonl`, `seam-tripwire.json`, and
-# `.seam-tripwire.tmp` files, and remove the stale siblings
+# writer-owned `open-guardrail8.jsonl`, `seam-tripwire.json`,
+# `.seam-tripwire.tmp`, `root-cause-stop.json` and `.root-cause-stop.tmp` files, and remove the stale siblings
 # `<ledger-stem>.report.html` and `<ledger-stem>.findings.json`, after the ledger-path guards pass and right
 # before they write the fresh ledger — but only when the ledger's parent dir is
 # named `.gauntlet`. Recognized owned entries are removed individually; unknown
@@ -54,17 +54,13 @@
 # The append mode records exactly one round into the persistent JSON ledger at
 # <path>, increments loop_counter by 1, then prints exactly one decision token:
 #
-# SINGLE-WRITER BY CONTRACT. The append path is an unlocked
-# read-modify-write (read the ledger, build a new one into an IN-DIRECTORY
-# mktemp — a sibling of the ledger, so the `mv` is a same-filesystem
-# rename(2) — then `mv` over the original). That is safe because there is exactly one conductor
-# per gauntlet run and exactly one `--append` per round — no documented
-# flow has a second concurrent writer. Concurrent `--append` against one
-# ledger is UNSUPPORTED and will lose a round: the later `mv` wins whole.
-# Adding a portable lock would mean a hand-rolled lock-file lifecycle
-# (`flock` is not available on macOS) for a hazard no current flow can
-# reach, so this is documented rather than defended. Revisit only if a
-# parallel-gauntlet mode is ever designed.
+# Ledger writes share the stop lock. In particular, append holds it across
+# the read, update and atomic replacement so stop closure cannot lose a round
+# or an epoch update.
+#
+# --mark-epoch sets the top-level `epoch_floor` to the next round's index, so
+# the non-convergence epoch starts no earlier than that round. It records no
+# round, and a rerun at the same round count leaves the ledger unchanged.
 #
 #   continue | restart | confirm | success | success_with_quarantine
 #       | regression | cap | non-converge
@@ -158,7 +154,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The conductor is the source of these run-directory filenames, including its
 # exact atomic-write temp name. Keep every writer-owned file in one list so
 # cleanup validation and guarding cannot drift onto different hardcoded sets.
-RUN_DIR_OWNED_FILES=("open-guardrail8.jsonl" "seam-tripwire.json" ".seam-tripwire.tmp")
+RUN_DIR_OWNED_FILES=("open-guardrail8.jsonl" "seam-tripwire.json" ".seam-tripwire.tmp" "root-cause-stop.json" ".root-cause-stop.tmp")
 # open-guardrail8.jsonl as it stood when round N began, kept in round-N/.
 # findings-ledger.sh reads the same name.
 GUARDRAIL8_BASE="open-guardrail8.base.jsonl"
@@ -173,6 +169,7 @@ usage: convergence-ledger.sh --init --ledger <path> --target <target> [--force] 
               --review-base <oid> --review-head <oid> --review-branch <name>
        convergence-ledger.sh --run-dir --ledger <path>
        convergence-ledger.sh --prepare-round <N> --ledger <path>
+       convergence-ledger.sh --mark-epoch --ledger <path>
        convergence-ledger.sh --last-decision --ledger <path> [--target <target>] [--cap 10] [--k 2]
        convergence-ledger.sh --ledger <path> [--target <target>] --count <N> --structural <N> \
               --local <N> --pass-type <full|confirm> --quarantine <N> \
@@ -247,6 +244,13 @@ while [[ $# -gt 0 ]]; do
 			exit 2
 		fi
 		MODE="run-dir"
+		;;
+	--mark-epoch)
+		if [[ "$MODE" != "append" && "$MODE" != "mark-epoch" ]]; then
+			echo "convergence-ledger: --mark-epoch cannot be combined with another mode" >&2
+			exit 2
+		fi
+		MODE="mark-epoch"
 		;;
 	--prepare-round)
 		if [[ "$MODE" != "append" && "$MODE" != "prepare-round" ]]; then
@@ -461,6 +465,10 @@ validate_common_args() {
 		echo "convergence-ledger: a ledger path cannot end in .findings.json in any letter case (the derived findings file of another ledger): $LEDGER_PATH" >&2
 		exit 2
 	fi
+	if gauntlet_is_stop_lock_ledger "$LEDGER_PATH"; then
+		echo "convergence-ledger: reserved stop-lock ledger name: $LEDGER_PATH" >&2
+		exit 2
+	fi
 	if ! is_nonneg_int "$CAP" || [[ "$CAP" -eq 0 ]]; then
 		echo "convergence-ledger: --cap must be a positive integer (got '${CAP}')" >&2
 		exit 2
@@ -628,11 +636,13 @@ validate_ledger_root_fields() {
 		      and (.base_oid | control_free and test("^[0-9a-f]{40}([0-9a-f]{24})?$"))
 		      and (.head_oid | control_free and test("^[0-9a-f]{40}([0-9a-f]{24})?$"))
 		      and (.branch | control_free)))
+		and (($root | has("epoch_floor") | not) or
+		     ($root.epoch_floor | is_int and . >= 1 and . <= (($root.rounds | length) + 1)))
 		and all(["cap", "k"][];
 			. as $f
 			| ($root[$f] == null) or ($root[$f] | is_int))
 	' "$ledger_path" >/dev/null 2>&1; then
-		echo "convergence-ledger: ledger at $ledger_path has malformed root fields (loop_counter must be a non-negative integer; cap and k, when present, must be non-negative integers)" >&2
+		echo "convergence-ledger: ledger at $ledger_path has malformed root fields (loop_counter must be a non-negative integer; cap and k, when present, must be non-negative integers; epoch_floor, when present, must be an integer from 1 to the round count + 1)" >&2
 		exit 2
 	fi
 }
@@ -744,8 +754,12 @@ round_dir_is_runtime_owned() {
 		[[ -f "$entry" && ! -L "$entry" ]] || return 1
 		name="${entry##*/}"
 		case "$name" in
-		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | "$GUARDRAIL8_BASE" | "$GUARDRAIL8_TMP_PREFIX".??????) ;;
-		*) return 1 ;;
+		*.envelope.json | *.tool-out.json | *.normalized.jsonl | autofix-cache.jsonl | findings.jsonl | reconciled.json | route_output.json | annotated-envelope.json | present-keys.txt | claimed-findings.jsonl | claimed-keys.txt | fixer-report.json | status-rows.json | oids.json | quarantine.jsonl | present-findings.jsonl | root-causes.jsonl | .root-causes.tmp | triage-report.json | .triage-report.tmp | "$GUARDRAIL8_BASE" | "$GUARDRAIL8_TMP_PREFIX".??????) ;;
+		.gauntlet-write.*)
+			[[ "$name" =~ ^\.gauntlet-write\.([1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]] &&
+				((BASH_REMATCH[1] <= 4194304 && BASH_REMATCH[2] <= 32767 && BASH_REMATCH[3] <= 32767)) || return 1
+			;;
+		*) [[ "$name" =~ ^(triage-report-[0-9a-f]{12}\.json|\.triage-report-[0-9a-f]{12}\.tmp)$ ]] || return 1 ;;
 		esac
 	done
 	# An empty directory holds nothing Git could track; it needs no Git call.
@@ -1097,7 +1111,9 @@ decision_from_ledger() {
 	# 5. Non-convergence: running-minimum stall scoped to the current epoch.
 	epoch_stats="$(jq -c '
 		(.rounds | to_entries | map(select(.value.structural_tally > 0)) | last | .key) as $restart_idx
-		| (if $restart_idx == null then .rounds else .rounds[($restart_idx + 1):] end) as $epoch
+		| ([(if $restart_idx == null then 0 else $restart_idx + 1 end),
+		    ((.epoch_floor // 1) - 1)] | max) as $epoch_start
+		| .rounds[$epoch_start:] as $epoch
 		| {
 			epoch_len: ($epoch | length),
 			streak: ($epoch
@@ -1146,13 +1162,17 @@ validate_review_scope_cli() {
 	fi
 }
 
+require_existing_ledger() {
+	if [[ ! -f "$LEDGER_PATH" || ! -r "$LEDGER_PATH" ]]; then
+		echo "convergence-ledger: ledger not found or unreadable at $LEDGER_PATH" >&2
+		exit 4
+	fi
+}
+
 bind_review_scope() {
 	local tmp
 	assert_fresh_ledger_path "$LEDGER_PATH"
-	if [[ ! -f "$LEDGER_PATH" || ! -r "$LEDGER_PATH" || -L "$LEDGER_PATH" ]]; then
-		echo "convergence-ledger: ledger not found or not a readable regular file at $LEDGER_PATH" >&2
-		exit 4
-	fi
+	require_existing_ledger
 	validate_ledger_shape "$LEDGER_PATH"
 	validate_ledger_root_fields "$LEDGER_PATH"
 	check_target_match "$LEDGER_PATH" "$TARGET"
@@ -1179,6 +1199,117 @@ bind_review_scope() {
 	mv -- "$tmp" "$LEDGER_PATH"
 }
 
+mark_epoch() {
+	assert_fresh_ledger_path "$LEDGER_PATH"
+	require_existing_ledger
+	validate_ledger_shape "$LEDGER_PATH"
+	validate_ledger_root_fields "$LEDGER_PATH"
+	check_target_match "$LEDGER_PATH" "$TARGET"
+	if jq -e '.epoch_floor == (.rounds | length) + 1' "$LEDGER_PATH" >/dev/null; then
+		return 0
+	fi
+	gauntlet_guarded_atomic_generate "$LEDGER_PATH" "" convergence-ledger replace \
+		jq '.epoch_floor = (.rounds | length) + 1' "$LEDGER_PATH" || {
+		echo "convergence-ledger: cannot set epoch_floor" >&2
+		exit 2
+	}
+}
+
+init_ledger() {
+	if [[ -e "$LEDGER_PATH" && "$FORCE" -eq 0 ]]; then
+		echo "convergence-ledger: ledger already exists at $LEDGER_PATH; pass --force to discard it" >&2
+		exit 6
+	fi
+	# Guards first, then clear, then write: a refused init deletes nothing.
+	assert_fresh_ledger_path "$LEDGER_PATH"
+	clear_stale_run_dir "$LEDGER_PATH"
+	write_fresh_ledger "$LEDGER_PATH" "$TARGET" "$CAP" "$K" "$REVIEW_BASE" "$REVIEW_HEAD" "$REVIEW_BRANCH"
+}
+
+# Keep the append and its cleanup in the CLI process. A Bash subshell can
+# survive a signal sent only to the CLI and publish a round after it exits.
+append_round() {
+	ensure_ledger_for_append
+
+	present_keys_json="$(read_present_keys_file "$PRESENT_KEYS_FILE")"
+	claimed_keys_json="$(read_claimed_keys_file "$CLAIMED_KEYS_FILE")"
+
+	# present_supplied is true iff --present-keys was passed on THIS
+	# invocation — NOT whether the file was non-empty. An empty file is
+	# legitimate evidence (a genuinely clean full pass); an absent flag is
+	# not, and must never be treated as vacuous "present_keys == []"
+	# evidence, or a full round that omits --present-keys entirely (ledger
+	# already keys_active via fixed_keys on disk) would promote every
+	# pending claim against nothing (see F1/F2 in the dev-plan fix spec).
+	present_supplied="false"
+	[[ -n "$PRESENT_KEYS_FILE" ]] && present_supplied="true"
+
+	# keys_active gates EVERY bit of the regression-key machinery below,
+	# including whether a round even GAINS a `present_keys`/`claimed_keys`
+	# field: a ledger that has never once seen --present-keys/--claimed-keys
+	# (this round OR any prior round already on disk) must come out of this
+	# append byte-for-byte identical to the pre-Phase-3 shape — no
+	# `fixed_keys`, no `pending_claims`, no `present_keys` anywhere. Once
+	# either flag is used for the first time, the ledger switches into
+	# key-tracking mode for good (fixed_keys/pending_claims persist across
+	# every later round, structural restarts included), which is why
+	# "already has fixed_keys on disk" also counts as active even on a round
+	# that itself supplies neither flag.
+	keys_active="false"
+	if [[ -n "$PRESENT_KEYS_FILE" || -n "$CLAIMED_KEYS_FILE" ]]; then
+		keys_active="true"
+	elif jq -e 'has("fixed_keys")' "$LEDGER_PATH" >/dev/null 2>&1; then
+		keys_active="true"
+	fi
+
+	# Same symlink guard as write_fresh_ledger: this path also creates a
+	# file (the in-directory temp) and then `mv`s over $LEDGER_PATH, so a
+	# symlinked ancestor redirects both.
+	if ! ledger_assert_no_symlink "$(dirname "$LEDGER_PATH")"; then
+		exit 1
+	fi
+	if ! ledger_assert_no_symlink "$LEDGER_PATH"; then
+		exit 1
+	fi
+	# In-directory template — see write_fresh_ledger above for why a bare
+	# `mktemp` would break the atomic-replace guarantee this path relies on.
+	tmp_ledger="$(mktemp "$(dirname "$LEDGER_PATH")/.ledger.XXXXXX")"
+	trap 'gauntlet_release_stop_lock; rm -f -- "$tmp_ledger"' EXIT
+	# The filter itself lives in lib/ledger-promote.jq -- see that file's
+	# header for why (r11/F9: it is the pending_claims/fixed_keys promotion
+	# state machine, the most safety-critical logic in the ledger, and as an
+	# inline single-quoted program every apostrophe in its comments had to be
+	# escaped through a four-character shell dance). It is a pure function of
+	# {this ledger, the inputs below}; jq errors on an undefined
+	# $variable, so dropping one is a hard failure, not a silent behaviour
+	# change. Resolved through SCRIPT_DIR so it works in both plugin mirrors.
+	printf '%s\n' "$present_keys_json" "$claimed_keys_json" | jq \
+		--argjson count "$COUNT" \
+		--argjson structural "$STRUCTURAL" \
+		--argjson local "$LOCAL" \
+		--arg pass_type "$PASS_TYPE" \
+		--argjson quarantine "$QUARANTINE" \
+		--argjson unresolved "$UNRESOLVED" \
+		--argjson cap "$CAP" \
+		--argjson k "$K" \
+		--slurpfile key_lists /dev/stdin \
+		--argjson keys_active "$keys_active" \
+		--argjson present_supplied "$present_supplied" \
+		-f "$SCRIPT_DIR/ledger-promote.jq" \
+		"$LEDGER_PATH" | {
+		# An omitted input and a supplied empty file both serialize as [].
+		# Preserve the distinction on rounds that could evaluate claims.
+		if [[ "$keys_active" == true && "$present_supplied" == false && "$PASS_TYPE" == full && "$UNRESOLVED" -eq 0 ]]; then
+			jq '.rounds[-1].present_supplied = false'
+		else
+			cat
+		fi
+	} >"$tmp_ledger"
+	mv "$tmp_ledger" "$LEDGER_PATH"
+
+	decision_from_ledger "$LEDGER_PATH" "$CAP" "$K"
+}
+
 REVIEW_SCOPE_ARG_COUNT=$((REVIEW_BASE_SEEN + REVIEW_HEAD_SEEN + REVIEW_BRANCH_SEEN))
 validate_common_args
 gc_have_jq
@@ -1203,14 +1334,10 @@ init)
 	elif [[ "$REVIEW_SCOPE_ARG_COUNT" -ne 0 ]]; then
 		validate_review_scope_cli
 	fi
-	if [[ -e "$LEDGER_PATH" && "$FORCE" -eq 0 ]]; then
-		echo "convergence-ledger: ledger already exists at $LEDGER_PATH; pass --force to discard it" >&2
-		exit 6
-	fi
-	# Guards first, then clear, then write: a refused init deletes nothing.
 	assert_fresh_ledger_path "$LEDGER_PATH"
-	clear_stale_run_dir "$LEDGER_PATH"
-	write_fresh_ledger "$LEDGER_PATH" "$TARGET" "$CAP" "$K" "$REVIEW_BASE" "$REVIEW_HEAD" "$REVIEW_BRANCH"
+	init_parent="$(dirname "$LEDGER_PATH")"
+	mkdir -p -- "$init_parent"
+	gauntlet_with_stop_lock "$LEDGER_PATH" convergence-ledger init_ledger
 	;;
 bind-review-scope)
 	if [[ -z "$TARGET" || "$FORCE" -eq 1 || "$ROUND_ARG_SEEN" -eq 1 ]]; then
@@ -1218,7 +1345,9 @@ bind-review-scope)
 		exit 2
 	fi
 	validate_review_scope_cli
-	bind_review_scope
+	assert_fresh_ledger_path "$LEDGER_PATH"
+	require_existing_ledger
+	gauntlet_with_stop_lock "$LEDGER_PATH" convergence-ledger bind_review_scope
 	;;
 run-dir)
 	if [[ "$FORCE" -eq 1 ]]; then
@@ -1241,6 +1370,15 @@ run-dir)
 	fi
 	mkdir -p "$run_dir"
 	printf '%s\n' "$run_dir"
+	;;
+mark-epoch)
+	if [[ "$FORCE" -eq 1 || "$ROUND_ARG_SEEN" -eq 1 ]]; then
+		echo "convergence-ledger: --mark-epoch cannot use --force or round-input flags" >&2
+		exit 2
+	fi
+	assert_fresh_ledger_path "$LEDGER_PATH"
+	require_existing_ledger
+	gauntlet_with_stop_lock "$LEDGER_PATH" convergence-ledger mark_epoch
 	;;
 prepare-round)
 	ledger_name="${LEDGER_PATH##*/}"
@@ -1325,86 +1463,9 @@ append)
 		exit 2
 	fi
 	validate_append_args
-	ensure_ledger_for_append
-
-	present_keys_json="$(read_present_keys_file "$PRESENT_KEYS_FILE")"
-	claimed_keys_json="$(read_claimed_keys_file "$CLAIMED_KEYS_FILE")"
-
-	# present_supplied is true iff --present-keys was passed on THIS
-	# invocation — NOT whether the file was non-empty. An empty file is
-	# legitimate evidence (a genuinely clean full pass); an absent flag is
-	# not, and must never be treated as vacuous "present_keys == []"
-	# evidence, or a full round that omits --present-keys entirely (ledger
-	# already keys_active via fixed_keys on disk) would promote every
-	# pending claim against nothing (see F1/F2 in the dev-plan fix spec).
-	present_supplied="false"
-	[[ -n "$PRESENT_KEYS_FILE" ]] && present_supplied="true"
-
-	# keys_active gates EVERY bit of the regression-key machinery below,
-	# including whether a round even GAINS a `present_keys`/`claimed_keys`
-	# field: a ledger that has never once seen --present-keys/--claimed-keys
-	# (this round OR any prior round already on disk) must come out of this
-	# append byte-for-byte identical to the pre-Phase-3 shape — no
-	# `fixed_keys`, no `pending_claims`, no `present_keys` anywhere. Once
-	# either flag is used for the first time, the ledger switches into
-	# key-tracking mode for good (fixed_keys/pending_claims persist across
-	# every later round, structural restarts included), which is why
-	# "already has fixed_keys on disk" also counts as active even on a round
-	# that itself supplies neither flag.
-	keys_active="false"
-	if [[ -n "$PRESENT_KEYS_FILE" || -n "$CLAIMED_KEYS_FILE" ]]; then
-		keys_active="true"
-	elif jq -e 'has("fixed_keys")' "$LEDGER_PATH" >/dev/null 2>&1; then
-		keys_active="true"
-	fi
-
-	# Same symlink guard as write_fresh_ledger: this path also creates a
-	# file (the in-directory temp) and then `mv`s over $LEDGER_PATH, so a
-	# symlinked ancestor redirects both.
-	if ! ledger_assert_no_symlink "$(dirname "$LEDGER_PATH")"; then
-		exit 1
-	fi
-	if ! ledger_assert_no_symlink "$LEDGER_PATH"; then
-		exit 1
-	fi
-	# In-directory template — see write_fresh_ledger above for why a bare
-	# `mktemp` would break the atomic-replace guarantee this path relies on.
-	tmp_ledger="$(mktemp "$(dirname "$LEDGER_PATH")/.ledger.XXXXXX")"
-	trap 'rm -f "$tmp_ledger"' EXIT
-	# The filter itself lives in lib/ledger-promote.jq -- see that file's
-	# header for why (r11/F9: it is the pending_claims/fixed_keys promotion
-	# state machine, the most safety-critical logic in the ledger, and as an
-	# inline single-quoted program every apostrophe in its comments had to be
-	# escaped through a four-character shell dance). It is a pure function of
-	# {this ledger, the twelve args below}; jq errors on an undefined
-	# $variable, so dropping one is a hard failure, not a silent behaviour
-	# change. Resolved through SCRIPT_DIR so it works in both plugin mirrors.
-	jq \
-		--argjson count "$COUNT" \
-		--argjson structural "$STRUCTURAL" \
-		--argjson local "$LOCAL" \
-		--arg pass_type "$PASS_TYPE" \
-		--argjson quarantine "$QUARANTINE" \
-		--argjson unresolved "$UNRESOLVED" \
-		--argjson cap "$CAP" \
-		--argjson k "$K" \
-		--argjson present_keys "$present_keys_json" \
-		--argjson claimed_keys "$claimed_keys_json" \
-		--argjson keys_active "$keys_active" \
-		--argjson present_supplied "$present_supplied" \
-		-f "$SCRIPT_DIR/ledger-promote.jq" \
-		"$LEDGER_PATH" | {
-		# An omitted input and a supplied empty file both serialize as [].
-		# Preserve the distinction on rounds that could evaluate claims.
-		if [[ "$keys_active" == true && "$present_supplied" == false && "$PASS_TYPE" == full && "$UNRESOLVED" -eq 0 ]]; then
-			jq '.rounds[-1].present_supplied = false'
-		else
-			cat
-		fi
-	} >"$tmp_ledger"
-	mv "$tmp_ledger" "$LEDGER_PATH"
-
-	decision_from_ledger "$LEDGER_PATH" "$CAP" "$K"
+	assert_fresh_ledger_path "$LEDGER_PATH"
+	mkdir -p -- "$(dirname -- "$LEDGER_PATH")"
+	gauntlet_with_stop_lock "$LEDGER_PATH" convergence-ledger append_round
 	;;
 *)
 	echo "convergence-ledger: internal mode error: $MODE" >&2

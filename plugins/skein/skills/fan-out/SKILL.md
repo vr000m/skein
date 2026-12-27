@@ -343,7 +343,7 @@ After post-merge integration-seam verification finishes (option 1's final step a
 
 **Dispatch:** `review-gauntlet` is a conductor in its own right — its multi-spawn gates run at its own top level, in its own context (same reasoning as conduct's hook). Fan-out invokes it directly as a top-level skill against the merged branch, not as an `Agent`-tool subagent spawn, and not as a further fan-out tier (it does not count against the Delegation Depth one-level rule above). Await its terminal report before continuing to Phase 7.
 
-If `review-gauntlet` applies fixes, it lands them as one or more commits on the merged branch over the course of its loop — never a follow-up PR, consistent with the same-PR invariant. If it hands back a non-clean terminal state (`success_with_quarantine`, loop cap, non-convergence/design-conflict halt), report that to the user instead of proceeding silently to cleanup.
+If `review-gauntlet` applies fixes, it lands them as one or more commits on the merged branch over the course of its loop — never a follow-up PR, consistent with the same-PR invariant. If it hands back a non-clean terminal state (`success_with_quarantine`, loop cap, non-convergence/design-conflict halt, or an `escalated` root-cause stop), report the outcome to the user and stop before cleanup. For an `escalated` root-cause stop, hand back as `awaiting_user`. Print the resolved ledger path, the full canonical target including any `auto-scope:<sha1>` suffix, and `review-gauntlet --resume --ledger <path> --target <target>` with those values filled in. That standalone entry answers the stop on the selected ledger.
 
 ### Phase 7: Cleanup (on `/fan-out cleanup`)
 

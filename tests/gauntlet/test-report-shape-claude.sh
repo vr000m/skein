@@ -134,12 +134,14 @@ has "$GAUNTLET" '`round_n = <length of .rounds> + 1`' "resume derives round_n fr
 lacks_re "$GAUNTLET" 'rm -rf[^`]*run_dir|rm -rf[^`]*ledger-stem' "no rm -rf of the run dir in skill prose"
 
 echo "== review-gauntlet: hook call =="
-assert_eq "$(count_re "$GAUNTLET" '^"\$\{CLAUDE_PLUGIN_ROOT\}"/skills/review-gauntlet/scripts/report-hook\.sh')" "1" "exactly one report-hook.sh invocation"
+report_hook_count="$(sed -n '/^```bash$/,/^```$/p' "$GAUNTLET" | grep -oF '/report-hook.sh' | grep -cF '/report-hook.sh' || true)"
+assert_eq "$report_hook_count" "1" "exactly one report hook call"
+assert_eq "$(count_re "$GAUNTLET" '^[[:space:]]*gauntlet_clean_command[[:space:]]+"\$\{CLAUDE_PLUGIN_ROOT\}"/skills/review-gauntlet/scripts/report-hook\.sh([[:space:]]|$)')" "1" "report hook uses gauntlet_clean_command and the Claude CLAUDE_PLUGIN_ROOT anchor"
 has "$GAUNTLET" '--out "$report_out" --ledger "$ledger_path"' "hook gets --out and --ledger"
 has "$GAUNTLET" 'report_out="${ledger_path%.json}.report.html"' "report path sits beside the ledger"
 # The exit-5 resume path never ran the gate block that defines $repo_root, and shell state does not span Bash
 # calls, so the report fence must define it itself or the hook is handed --root "" and skips the report.
-assert_eq "$(printf '%s\n' "$inside" | grep -cF 'repo_root="$(git rev-parse --show-toplevel)"' || true)" "1" "the report fence defines repo_root itself"
+assert_eq "$(printf '%s\n' "$inside" | grep -cF 'repo_root="${ledger_path%/.gauntlet/*}"' || true)" "1" "the report fence defines repo_root itself from the validated ledger path"
 has "$GAUNTLET" '--round 1="$run_dir/round-1/reconciled.json"' "rounds passed as --round N=<run_dir>/round-N/reconciled.json"
 has "$GAUNTLET" "jq -r '.rounds | length' \"\$ledger_path\"" "rounds enumerated from the ledger, not globbed"
 has "$GAUNTLET" 'The hook always exits 0' "hook exit-0 contract documented"
@@ -230,7 +232,7 @@ has "$GAUNTLET" 'gauntlet_state_path_writable "<path>" round-oids' 'oids.json an
 has "$GAUNTLET" 'gauntlet_state_path_writable "$gate_out_dir/fixer-report.json" fixer-report' 'fixer-report.json passes the one safe-to-write predicate'
 has "$GAUNTLET" 'gauntlet_state_path_writable "$key_out" round-keys' 'the key files pass the one safe-to-write predicate'
 has "$GAUNTLET" 'Use `end_oid: null` if the source tree is dirty' 'a dirty tree or uncommitted claim records a null end_oid'
-has "$GAUNTLET" '`quarantined` arrays' 'the fixer report merges a quarantined list'
+has "$GAUNTLET" 'concatenates the `claimed`, `quarantined` and `design_deltas` arrays' 'the fixer report merges a quarantined list'
 has "$GAUNTLET" '$gate_out_dir/quarantine.jsonl' 'quarantine.jsonl is written from the fixer quarantined list'
 has "$GAUNTLET" 'quarantine.tmp.tool-out.json' 'quarantine.jsonl is written through a same-directory temp'
 has "$GAUNTLET" '$gate_out_dir/present-findings.jsonl' 'present-findings.jsonl is persisted where present-keys.txt is built'
@@ -249,7 +251,7 @@ if [[ "$pm_line" -gt 0 && "$fr_line" -gt "$pm_line" ]]; then pass 'the OID write
 assert_eq "$(count_re "$GAUNTLET" '^if .*findings-ledger\.sh"? --ledger "\$ledger_path" &&$')" "1" 'exactly one terminal findings-ledger.sh write call'
 assert_eq "$(count_re "$GAUNTLET" 'findings_table="\$\(.*findings-ledger\.sh"? --table --ledger "\$ledger_path"\)"')" "1" 'the table is read from the persisted file in the same guarded call'
 has "$GAUNTLET" 'in place of the findings-fixed-per-round prose' 'the table replaces the findings-fixed-per-round prose'
-has "$GAUNTLET" 'So run the block below in one Bash call that first re-derives `ledger_path` exactly as in [Target and Resume Ledger](#target-and-resume-ledger)' 'the terminal findings block re-derives ledger_path in its own Bash call'
+has "$GAUNTLET" 'Run the block below in one Bash call with the same selected `ledger_path` and `canonical_target` from [Target and Resume Ledger](#target-and-resume-ledger)' 'the terminal findings block keeps the selected ledger_path in its own Bash call'
 guard_line="$(line_of "$GAUNTLET" '[[ -n "${ledger_path:-}" ]] ||')"
 call_line="$(line_of "$GAUNTLET" 'findings-ledger.sh --ledger "$ledger_path" &&')"
 if [[ "$guard_line" -gt 0 && "$call_line" -eq $((guard_line + 2)) ]]; then pass 'an unset ledger_path is named right before the findings-ledger call'; else fail "ordering: ledger_path guard ($guard_line) must sit right before the findings-ledger call ($call_line)"; fi

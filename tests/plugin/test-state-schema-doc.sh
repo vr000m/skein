@@ -118,6 +118,86 @@ else
 	fail "tracked full pass without --present-keys stores present_supplied false"
 fi
 
+# --- per-round root causes: one row from write-root-causes.sh ----------------
+RC_CHECKOUT="$WORK/root-causes"
+RC_ROUND="$RC_CHECKOUT/.gauntlet/ledger/round-1"
+mkdir -p "$RC_ROUND"
+git -C "$RC_CHECKOUT" init -q
+printf '%s\n' '{"claimed":[{"file":"a.sh","line":1,"category":"Logic","summary":"s","root_cause":{"label":"other","mechanism":"m","text":"t"}}]}' >"$RC_ROUND/fixer-report.json"
+jq -c '.claimed[]' "$RC_ROUND/fixer-report.json" >"$RC_ROUND/claimed-findings.jsonl"
+"$LIB/../scripts/finding-key.sh" "$RC_ROUND/claimed-findings.jsonl" >"$RC_ROUND/claimed-keys.txt"
+"$LIB/write-root-causes.sh" --run-dir "$RC_CHECKOUT/.gauntlet/ledger" --round 1 >/dev/null
+jq -r 'keys_unsorted[]' "$RC_ROUND/root-causes.jsonl" >"$WORK/rc-row.txt"
+assert_list "gauntlet-root-cause-row-fields" "$PAGE" gauntlet-root-cause-row-fields "$WORK/rc-row.txt" ordered
+
+# --- root-cause stop record: one stop driven through every entry field --------
+RS_LIB="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib"
+RS_CHECKOUT="$WORK/root-cause-stop"
+RS_LEDGER="$RS_CHECKOUT/.gauntlet/ledger.json"
+RS_RUN="$RS_CHECKOUT/.gauntlet/ledger"
+git init -q "$RS_CHECKOUT"
+git -C "$RS_CHECKOUT" config commit.gpgsign false
+git -C "$RS_CHECKOUT" config core.hooksPath .git/hooks
+rs_git() { git -C "$RS_CHECKOUT" -c user.name=t -c user.email=t@example.invalid "$@"; }
+rs_git commit -q --allow-empty -m base
+mkdir -p "$RS_CHECKOUT/.gauntlet"
+(cd "$RS_CHECKOUT" && "$RS_LIB/convergence-ledger.sh" --init --ledger "$RS_LEDGER" --target t >/dev/null)
+for rs_n in 1 2; do
+	mkdir -p "$RS_RUN/round-$rs_n"
+	printf '{"v":1,"finding_key":"%s","file":"a.sh","root_cause_key":"%s","label":"other","mechanism":"m","text":"t","round":%s}\n' \
+		"$(printf 'f%.0s' {1..40})" "$(printf '1%.0s' {1..64})" "$rs_n" >"$RS_RUN/round-$rs_n/root-causes.jsonl"
+	(cd "$RS_CHECKOUT" && "$RS_LIB/convergence-ledger.sh" --ledger "$RS_LEDGER" --target t \
+		--count "$((3 - rs_n))" --structural 0 --local 1 --pass-type full --quarantine 0 >/dev/null)
+done
+rs() { "$RS_LIB/root-cause-stop.sh" "$@" --ledger "$RS_LEDGER" >/dev/null; }
+rs_head() { rs_git rev-parse HEAD; }
+rs --record --head-oid "$(rs_head)"
+rs --escalate --reason needs_input
+rs --reopen
+rs --begin-triage --start-oid "$(rs_head)"
+printf '{"claimed":[],"design_deltas":[]}' | rs --write-triage-report --round 2
+if [[ -f "$RS_RUN/round-2/triage-report-111111111111.json" ]]; then
+	pass "--write-triage-report writes the page's keyed round-N/triage-report-<12hex>.json"
+else
+	fail "--write-triage-report did not write round-2/triage-report-111111111111.json"
+fi
+printf 'fix\n' >"$RS_CHECKOUT/fix.txt"
+printf 'fix.txt\0' >"$WORK/verified-paths"
+GIT_INDEX_FILE="$WORK/approval-index" rs_git read-tree HEAD
+GIT_INDEX_FILE="$WORK/approval-index" rs_git add -- fix.txt
+rs_tree="$(GIT_INDEX_FILE="$WORK/approval-index" rs_git write-tree)"
+GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+	rs --commit-triage --paths-file "$WORK/verified-paths" --expected-tree "$rs_tree" <<<'fix'
+jq -r 'keys_unsorted[]' "$RS_RUN/root-cause-stop.json" >"$WORK/rs-root.txt"
+jq -r '.stops[0] | keys_unsorted[]' "$RS_RUN/root-cause-stop.json" >"$WORK/rs-entry.txt"
+grep -A2 '\.status | \. == ' "$RS_LIB/root-cause-stop.sh" | grep -oE '\. == "[a-z_]+"' |
+	cut -d'"' -f2 >"$WORK/rs-status.txt"
+assert_list "gauntlet-root-cause-stop-root-fields" "$PAGE" gauntlet-root-cause-stop-root-fields "$WORK/rs-root.txt" ordered
+assert_list "gauntlet-root-cause-stop-entry-fields" "$PAGE" gauntlet-root-cause-stop-entry-fields "$WORK/rs-entry.txt" set
+assert_list "gauntlet-root-cause-stop-statuses" "$PAGE" gauntlet-root-cause-stop-statuses "$WORK/rs-status.txt" set
+
+# shellcheck disable=SC2016  # the backticks are Markdown, not expansions
+for rs_sentence in \
+	'`.gauntlet/<ledger-stem>/round-N/triage-report-<12hex>.json` through the noclobber temp `round-N/.triage-report-<12hex>.tmp`' \
+	'`<12hex>` is the first 12 hex characters of the stop'"'"'s `root_cause_key`' \
+	'Stdin must be exactly one strict JSON object' \
+	'reads one report per stop with `status: triaged`, `triage_path: fixer` and `stop_round` equal to that round, preferring the keyed name' \
+	'stands in only when exactly one stop qualifies for that round and its keyed report is absent' \
+	'makes the collection incomplete, so the sink reports `Design deltas: unknown`' \
+	'`git symbolic-ref --short HEAD` in the ledger'"'"'s checkout at `--record`, which refuses a detached HEAD' \
+	'Entries written before this field have none and skip the branch check' \
+	'Nothing removes it automatically' \
+	'`epoch_floor` is an optional root key' \
+	'must be from 1 to the round count + 1' \
+	'Resuming a run with an older skein build after a root-cause stop or triage is unsupported' \
+	'The Pi gauntlet records no root causes, so its `root_cause_key` stays null. The root-cause stop rule and its triage are Claude and Codex only'; do
+	if grep -qF -- "$rs_sentence" "$PAGE"; then
+		pass "the page states: $rs_sentence"
+	else
+		fail "the page lacks: $rs_sentence"
+	fi
+done
+
 # --- findings-ledger.sh --schema and a fixture findings.json ----------------
 SCHEMA="$WORK/schema.json"
 bash "$LIB/findings-ledger.sh" --schema >"$SCHEMA"

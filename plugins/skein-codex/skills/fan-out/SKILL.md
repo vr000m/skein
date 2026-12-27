@@ -350,7 +350,7 @@ After post-merge integration-seam verification finishes on option 1, read the pl
 
 **Dispatch:** `review-gauntlet` is a conductor in its own right. Fan-out invokes it directly as a top-level skill against the merged feature branch, not as a fan-out worker and not as another fan-out tier. This does not change the active single-context worker Test phase or activate the dormant/gated `test-writer-prompt.md` contract documented above. Await the gauntlet terminal report before continuing to Phase 7.
 
-If `review-gauntlet` applies fixes, it lands them as one or more commits on the merged branch over the course of its loop — never a follow-up PR. If it hands back a non-clean terminal state (`success_with_quarantine`, loop cap, non-convergence/design-conflict halt), report that to the user instead of proceeding silently to cleanup.
+If `review-gauntlet` applies fixes, it lands them as one or more commits on the merged branch over the course of its loop — never a follow-up PR. If it hands back a non-clean terminal state (`success_with_quarantine`, loop cap, non-convergence/design-conflict halt, or an `escalated` root-cause stop), report the outcome to the user and stop before cleanup. For an `escalated` root-cause stop, hand back as `awaiting_user`. Print the resolved ledger path, the full canonical target including any `auto-scope:<sha1>` suffix, and `review-gauntlet --resume --ledger <path> --target <target>` with those values filled in. That standalone entry answers the stop on the selected ledger.
 
 ### Phase 7: Cleanup (on `/fan-out cleanup`)
 

@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/state-path-guard.sh"
 
 usage() {
-	echo "usage: write-design-deltas.sh --repo-root <dir> [--resolution <file> | --sidecar-only] --deltas <file> --run-id <id> --target-key <ledger-stem>" >&2
+	echo "usage: write-design-deltas.sh --repo-root <dir> [--resolution <file> | --sidecar-only <reason>] --deltas <file> --run-id <id> --target-key <ledger-stem>" >&2
 }
 
 die_usage() {
@@ -42,11 +42,11 @@ RESOLUTION=""
 DELTAS=""
 RUN_ID=""
 TARGET_KEY=""
-SIDECAR_ONLY=0
+sidecar_reason=""
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-	--repo-root | --resolution | --deltas | --run-id | --target-key)
+	--repo-root | --resolution | --deltas | --run-id | --target-key | --sidecar-only)
 		flag="$1"
 		shift
 		[[ $# -gt 0 ]] || die_usage "$flag requires a value"
@@ -56,10 +56,11 @@ while [[ $# -gt 0 ]]; do
 		--deltas) DELTAS="$1" ;;
 		--run-id) RUN_ID="$1" ;;
 		--target-key) TARGET_KEY="$1" ;;
+		--sidecar-only)
+			[[ -n "$1" && "$1" != --* ]] || die_usage "$flag requires a reason"
+			sidecar_reason="$1"
+			;;
 		esac
-		;;
-	--sidecar-only)
-		SIDECAR_ONLY=1
 		;;
 	-h | --help)
 		usage
@@ -71,7 +72,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$REPO_ROOT" ]] || die_usage "--repo-root is required"
-if [[ "$SIDECAR_ONLY" -eq 0 ]]; then
+if [[ -z "$sidecar_reason" ]]; then
 	[[ -n "$RESOLUTION" ]] || die_usage "--resolution is required without --sidecar-only"
 elif [[ -n "$RESOLUTION" ]]; then
 	die_usage "--resolution and --sidecar-only are mutually exclusive"
@@ -151,7 +152,7 @@ if [[ "$("$JQ" 'length' "$DELTAS")" -eq 0 ]]; then
 	exit 0
 fi
 
-if [[ "$SIDECAR_ONLY" -eq 0 ]]; then
+if [[ -z "$sidecar_reason" ]]; then
 	gauntlet_assert_no_symlink "$RESOLUTION" write-design-deltas || drop_nonempty "refusing symlinked resolution input"
 	[[ -f "$RESOLUTION" && -r "$RESOLUTION" ]] || drop_nonempty "resolution file is not readable"
 	"$JQ" -e 'type == "object" and (.status | IN("explicit", "unique", "none", "ambiguous")) and (.plan | type == "string") and (.reason | type == "string")' "$RESOLUTION" >/dev/null 2>&1 || drop_nonempty "resolution JSON has an invalid shape"
@@ -216,11 +217,10 @@ if ! private_temp_is_owned "$payload" || ! "$JQ" -r --arg run_id "$RUN_ID" '
 	drop_nonempty "cannot render delta text"
 fi
 
-if [[ "$SIDECAR_ONLY" -eq 1 ]]; then
+if [[ -n "$sidecar_reason" ]]; then
 	status="none"
 	plan=""
 	plan_path_has_control=false
-	sidecar_reason="seam-tripwire escalation is sidecar-only"
 else
 	status="$("$JQ" -r '.status' "$RESOLUTION")"
 	plan_path_has_control="$("$JQ" -r '.plan | test("[\u0000-\u001f\u007f]")' "$RESOLUTION")"
@@ -229,7 +229,6 @@ else
 	else
 		plan="$("$JQ" -r '.plan' "$RESOLUTION")"
 	fi
-	sidecar_reason=""
 fi
 
 has_parent_component() {
@@ -263,7 +262,7 @@ if [[ "$status" == "explicit" || "$status" == "unique" ]]; then
 	if [[ "$plan_is_safe" -ne 1 && -z "$sidecar_reason" ]]; then
 		sidecar_reason="resolved plan is unavailable or unsafe"
 	fi
-elif [[ "$SIDECAR_ONLY" -eq 0 ]]; then
+elif [[ -z "$sidecar_reason" ]]; then
 	sidecar_reason="plan resolution is $status"
 fi
 

@@ -48,7 +48,8 @@ run_sink_bounded() {
 	local output="$1" error="$2" pid _attempt
 	run_design_delta_sink >"$output" 2>"$error" &
 	pid=$!
-	for _attempt in $(seq 1 30); do
+	# Full publication runs many guarded Git and filesystem checks.
+	for _attempt in $(seq 1 150); do
 		if ! kill -0 "$pid" 2>/dev/null; then
 			wait "$pid"
 			return $?
@@ -57,6 +58,7 @@ run_sink_bounded() {
 	done
 	kill "$pid" 2>/dev/null || true
 	wait "$pid" 2>/dev/null || true
+	printf 'design delta sink timed out after polling for 15 seconds\n' >&2
 	return 124
 }
 
@@ -90,9 +92,13 @@ probe() {
 		. "$sink"
 		canonical_target=branch:feature/widget
 		ledger_path="$(gc_ledger_path "$canonical_target" "$author")"
+		if [[ "$state" == long-ledger ]]; then
+			printf -v long_stem 'ledger-%0223d' 0
+			ledger_path="${ledger_path%/*}/$long_stem.json"
+		fi
 		"$lib/convergence-ledger.sh" --init --ledger "$ledger_path" --target "$canonical_target" \
-			--review-base "$base" --review-head "$head" --review-branch feature/widget >/dev/null
-		run_dir="$("$lib/convergence-ledger.sh" --run-dir --ledger "$ledger_path")"
+			--review-base "$base" --review-head "$head" --review-branch feature/widget >/dev/null || exit 1
+		run_dir="$("$lib/convergence-ledger.sh" --run-dir --ledger "$ledger_path")" || exit 1
 		jq '.rounds = [{}]' "$ledger_path" >"$ledger_path.tmp"
 		mv "$ledger_path.tmp" "$ledger_path"
 		mkdir -p "$run_dir/round-1"
@@ -100,11 +106,6 @@ probe() {
 			>"$run_dir/round-1/fixer-report.json"
 		PLAN_PATH=docs/dev_plans/20261016-feature-widget.md
 		case "$state" in
-		long-ledger)
-			long_stem="$(printf 'l%.0s' $(seq 1 230))"
-			mv "$ledger_path" "${ledger_path%/*}/$long_stem.json"
-			ledger_path="${ledger_path%/*}/$long_stem.json"
-			;;
 		ledger-directory)
 			rm "$ledger_path"
 			mkdir "$ledger_path"
@@ -120,12 +121,12 @@ probe() {
 		run-missing) rm -rf "$run_dir" ;;
 		esac
 		run_sink_bounded "$output" "$error"
-	)
+	) || return
 	case "$state" in
 	long-ledger)
 		grep -Fq 'Summary: "state-contract-delta"' "$repo/docs/dev_plans/20261016-feature-widget.md" || return 1
-		find "$repo/.gauntlet" -maxdepth 1 -name 'design-deltas-*' -exec basename {} \; |
-			awk 'length($0) > 255 { exit 1 } END { if (NR == 0) exit 1 }'
+		find "$repo/.gauntlet" -maxdepth 1 -type f -name 'design-deltas-*' -exec basename {} \; |
+			LC_ALL=C awk 'length($0) > 255 { exit 1 } END { if (NR == 0) exit 1 }'
 		;;
 	ledger-*) grep -Fq 'design delta ledger is not a readable regular file' "$error" ;;
 	run-*) grep -Fq 'design delta run state is not a readable searchable directory' "$error" ;;

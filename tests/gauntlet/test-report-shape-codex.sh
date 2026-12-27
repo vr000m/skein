@@ -57,7 +57,7 @@ has "$GAUNTLET" '### Terminal report step (`--report` only)' 'report step exists
 has "$GAUNTLET" 'after any terminal ledger decision' 'terminal ledger outcomes route through report step'
 # shellcheck disable=SC2016
 has "$GAUNTLET" 'a `--resume`/auto-chain peek that returns exit 5' 'terminal resume paths route through report step'
-has "$GAUNTLET" 'A non-terminal round does not' 'non-terminal rounds skip report step'
+has "$GAUNTLET" 'Other non-terminal rounds skip the report' 'non-terminal rounds skip report step'
 has "$GAUNTLET" 'The hook always exits 0' 'hook failure cannot change gauntlet outcome'
 has "$GAUNTLET" 'renderer failure cannot change the terminal token, ledger, normal output, or exit status' 'report failures preserve terminal token and exit status'
 has "$GAUNTLET" 'any other non-zero exit' 'non-terminal resume errors stop before gates'
@@ -81,8 +81,11 @@ has "$GAUNTLET" 'clears only that unfinished round' 'round preparation preserves
 lacks_re "$GAUNTLET" 'rm -rf[^`]*run_dir|rm -rf[^`]*ledger-stem' 'skill prose does not directly remove run_dir'
 
 echo '== review-gauntlet: Codex dispatch and deferred gate =='
+report_hook_count="$(sed -n '/^```bash$/,/^```$/p' "$GAUNTLET" | grep -oF '/report-hook.sh' | grep -cF '/report-hook.sh' || true)"
+assert_eq "$report_hook_count" 1 'exactly one report hook call'
 # shellcheck disable=SC2016
-assert_eq "$(count_re "$GAUNTLET" '^[[:space:]]*"\$SKILL_DIR"/scripts/report-hook\.sh')" 1 'one report hook call uses Codex SKILL_DIR anchor'
+assert_eq "$(count_re "$GAUNTLET" '^[[:space:]]*gauntlet_clean_command[[:space:]]+"\$SKILL_DIR"/scripts/report-hook\.sh([[:space:]]|$)')" 1 'report hook uses gauntlet_clean_command and the Codex SKILL_DIR anchor'
+has <(sed -n '/^### Terminal report step/,/^```$/p' "$GAUNTLET") 'REPO_ROOT="${ledger_path%/.gauntlet/*}"' 'the report fence derives REPO_ROOT from the validated ledger path'
 # shellcheck disable=SC2016
 has "$GAUNTLET" '--root "$REPO_ROOT" --out "$report_out"' 'hook receives report output'
 # shellcheck disable=SC2016
@@ -176,7 +179,7 @@ has "$GAUNTLET" 'gauntlet_state_path_writable "<path>" round-oids' 'oids.json an
 has "$GAUNTLET" 'gauntlet_state_path_writable "$gate_out_dir/fixer-report.json" fixer-report' 'fixer-report.json passes the one safe-to-write predicate'
 has "$GAUNTLET" 'gauntlet_state_path_writable "$key_out" round-keys' 'the key files pass the one safe-to-write predicate'
 has "$GAUNTLET" 'Use `end_oid: null` if the source tree is dirty' 'a dirty tree or uncommitted claim records a null end_oid'
-has "$GAUNTLET" '`quarantined` arrays' 'the fixer report merges a quarantined list'
+has "$GAUNTLET" 'concatenates the `claimed`, `quarantined` and `design_deltas` arrays in dispatch order' 'the fixer report merges a quarantined list'
 has "$GAUNTLET" '$gate_out_dir/quarantine.jsonl' 'quarantine.jsonl is written from the fixer quarantined list'
 has "$GAUNTLET" 'quarantine.tmp.tool-out.json' 'quarantine.jsonl is written through a same-directory temp'
 has "$GAUNTLET" '$gate_out_dir/present-findings.jsonl' 'present-findings.jsonl is persisted where present-keys.txt is built'
@@ -194,7 +197,7 @@ if [[ "$pm_line" -gt 0 && "$fr_line" -gt "$pm_line" ]]; then pass 'the OID write
 assert_eq "$(count_re "$GAUNTLET" '^if .*findings-ledger\.sh"? --ledger "\$ledger_path" &&$')" "1" 'exactly one terminal findings-ledger.sh write call'
 assert_eq "$(count_re "$GAUNTLET" 'findings_table="\$\(.*findings-ledger\.sh"? --table --ledger "\$ledger_path"\)"')" "1" 'the table is read from the persisted file in the same guarded call'
 has "$GAUNTLET" 'in place of the findings-fixed-per-round prose' 'the table replaces the findings-fixed-per-round prose'
-has "$GAUNTLET" 'So run the block below in one Bash call that first re-derives `ledger_path` exactly as in [Target and Resume Ledger](#target-and-resume-ledger)' 'the terminal findings block re-derives ledger_path in its own Bash call'
+has "$GAUNTLET" 'Run the block below in one Bash call with the same selected `ledger_path` and `canonical_target` from [Target and Resume Ledger](#target-and-resume-ledger)' 'the terminal findings block keeps the selected ledger_path in its own Bash call'
 guard_line="$(line_of "$GAUNTLET" '[[ -n "${ledger_path:-}" ]] ||')"
 call_line="$(line_of "$GAUNTLET" 'findings-ledger.sh --ledger "$ledger_path" &&')"
 if [[ "$guard_line" -gt 0 && "$call_line" -eq $((guard_line + 2)) ]]; then pass 'an unset ledger_path is named right before the findings-ledger call'; else fail "ordering: ledger_path guard ($guard_line) must sit right before the findings-ledger call ($call_line)"; fi

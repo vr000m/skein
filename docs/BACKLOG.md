@@ -46,3 +46,31 @@ Convention: group by originating feature. When an item lands, move it to the rel
 ## CI restructure (from `docs/dev_plans/20261201-feature-ci-restructure.md`)
 
 - **Pin workflow action refs to commit SHAs** — `.github/workflows/ci.yml` uses `actions/checkout@v4`, `astral-sh/setup-uv@v6`, `extractions/setup-just@v3` and `actions/setup-node@v4`, which float on major tags; a retagged release changes what CI runs with no repo change. The plan and the AGENTS.md **Pins** paragraph keep action refs outside the pin policy, so pinning them is a policy change, not a fix. SHAs resolved on 2026-12-03 for the current tags: `actions/checkout` v4 `11d5960a326750d5838078e36cf38b85af677262`, `astral-sh/setup-uv` v6 `d0cc045d04ccac9d8b7881df0226f9e82c39688e`, `extractions/setup-just` v3 `f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b`, `actions/setup-node` v4 `49933ea5288caeca8642d1e84afbd3f7d6820020`. Pinning also needs `tests/ci/test-tool-pins.sh`'s `FLOATING_ACTIONS` list and the AGENTS.md wording changed. (Round 3 of `review-gauntlet`, quarantined.)
+
+## Root-cause stop rule (from `docs/dev_plans/20261220-feature-root-cause-stop-rule.md`)
+
+Deferred from review-gauntlet round 1 as quarantined Guardrail 1 conflicts with the plan; each needs a plan decision first.
+
+- **Direct resume gaps** — `--resume --ledger --target` admits only an open stop, so a run interrupted after `--check` but before `--record`, or after a waived stop, has no documented recovery once HEAD has advanced into a new auto-scope generation.
+- **Duplicate plan parser** — `root-cause-stop.sh --scope-check` reimplements `scripts/plan-scope-detect.sh`'s fence and column-zero heading logic; share one scanner (it needs a fence-membership result) or pin equivalence with a fixture test.
+- **Two ledger-direct entries** — `--resume --repair-triage` sits beside the stop-answer entry and the user must know the stop state to pick one; fold both into one entry that reads the stop record and dispatches.
+- **Other firing keys at `--record`** — only the lowest firing key is recorded; a resumed run reruns `--check` before any gate and records the next key one round earlier than an uninterrupted run would. Pick one rule and test two keys firing across a triage.
+
+Deferred from review-gauntlet round 3 (grilled decisions D5 and D6, plus two quarantined findings):
+
+- **Two checkout-root lookups** — `root-cause-stop.sh` derives the checkout from the ledger path, while `state-path-guard.sh`'s `gauntlet_checkout_root` resolves it through Git (and `convergence-ledger.sh` has `ledger_in_current_checkout`). The stop-answer branch check is already in the script; unify the root lookups into one helper shared with the convergence ledger.
+- **Resume routing as a script mode** — after a stop, the SKILL.md resume table (seven rows) re-derives checks `root-cause-stop.sh` already makes. Add a `--resume-action` mode that prints the next step from the stop record, in both mirrors, and reduce the prose to calling it.
+- **`gh pr view` repository selection** — scope resolution and the design-delta sink call `gh pr view` with ambient repository selection, so `GH_REPO` can name another repository. Environment variables are trusted input; passing `--repo` derived from the bound checkout's remote would close it.
+- **Legacy `triage-report.json` fallback** — the sink still reads a round's single `triage-report.json` when exactly one stop qualifies, though no release wrote that name. Kept per grilled decision D2; drop it once no ledger written before per-stop reports remains.
+
+Deferred from review-gauntlet round 5 (grilled decision D11):
+
+- **Split `state-path-guard.sh`** — the containment-policy module now also holds the clean-Git helpers, the checkout-root lookup, the shared state lock and two atomic-write helpers. Move those into a separate byte-mirrored lib file so the module returns to path policy.
+- **`write-root-causes.sh` takes `--run-dir`** — its readers (`root-cause-stop.sh`, `findings-ledger.sh`) take `--ledger` and derive the run directory themselves; switch the writer to `--ledger` so both sides share one derivation.
+
+Deferred from review-gauntlet round 7 (quarantined; the final round under grilled decision D14):
+
+- **Rename the stop lock to a ledger lock** — `gauntlet_with_stop_lock`, `.root-cause-stop.lock` and `GAUNTLET_STOP_LOCK_TOKEN` now serialize every ledger write, not just stop mutations, so a plain append contends with triage under a stop-specific name. Rename them (for example `gauntlet_with_ledger_lock` and `.ledger.lock`) together with the `state-path-guard.sh` split above.
+- **Unicode-normalized triage path matching** — on macOS with `core.precomposeUnicode=true`, `root-cause-stop.sh`'s streamed path matcher compares bytes, so a decomposed cluster path such as `café.txt` misses its composed skip-worktree or ignored Git entry. The earlier literal pathspec lookup normalized it. Normalize to the form Git reports before comparing, and test both forms. (Residual from the round-7 second review.)
+- **Whitespace-only phase titles** — `### Phase 9:` followed only by spaces or NBSP counts as a phase in both `conduct/parser.py` and the scope check. A strict rule needs both parsers changed together. (Residual from the round-7 second review.)
+- **Triage-input fallback permission check** — when `TMPDIR` is unusable, the private triage-input directory falls back to the guarded round directory without the world-writable, non-sticky parent check that the `TMPDIR` path applies. Apply the same check, or refuse. (Residual from the round-7 second review.)
