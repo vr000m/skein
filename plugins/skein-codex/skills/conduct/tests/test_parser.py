@@ -69,6 +69,51 @@ def test_phase_heading_rejects_non_heading():
     assert PHASE_HEADING_RE.match("### phase 1: lowercase") is None
 
 
+@pytest.mark.parametrize(
+    "tail", [":", ":   ", ":\u00a0\u00a0", " — \t", "\u00a0:\u00a0"]
+)
+def test_phase_heading_rejects_blank_title(tail):
+    assert PHASE_HEADING_RE.match("### Phase 9" + tail) is None
+
+
+def test_parse_phases_skips_blank_title_heading():
+    plan = "## Implementation Checklist\n### Phase 9:\u00a0 \n### Phase 1: Real\n"
+    assert [(p.label, p.title) for p in parse_phases(plan)] == [("1", "Real")]
+
+
+@pytest.mark.parametrize(
+    "heading", ["### Phase 2:", "### Phase 2:\u00a0 ", "### Phase 2 —"]
+)
+def test_blank_title_heading_body_does_not_join_previous_phase(heading):
+    plan = textwrap.dedent(
+        f"""\
+        ## Implementation Checklist
+        ### Phase 1: Real
+        - [ ] open task
+        {heading}
+        **Test command:** `make other`
+        - [x] done
+        """
+    )
+    (phase,) = parse_phases(plan)
+    assert phase.label == "1"
+    assert phase.test_command is None
+    assert phase.is_complete is False
+
+
+def test_parse_progress_ignores_blank_title_entry():
+    plan = textwrap.dedent(
+        """\
+        ## Implementation Checklist
+        ### Phase 1: Real
+        <!-- reviewed: 2026-01-01 @ 0000000000000000000000000000000000000000 -->
+        ## Progress
+        - [x] Phase 1:\u00a0
+        """
+    )
+    assert parse_progress(plan) == {}
+
+
 def test_test_command_regex_matches_backticks():
     m = TEST_COMMAND_RE.match("**Test command:** `pytest -q`")
     assert m and m.group(1) == "pytest -q"

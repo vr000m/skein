@@ -1002,16 +1002,20 @@ The main session orchestrates triage. Apply the checkout guard from Target and R
    - For an automatic stop, use the stop round's redesign as the structural fix if that round's brief was a seam-tripwire redesign, `seam-tripwire.json` shows `redesign_dispatched` on a cluster file, and Guardrail 4 verified the redesign's Guardrail 8 evidence. If `end_oid` equals `start_oid`, call `--escalate --reason stop_round_uncommitted --ledger "$ledger_path"` and go to step 3. If the conductor did not verify that round's Guardrail 5 `just ci` pass, call `--escalate --reason redesign_ci_unverified --ledger "$ledger_path"` and go to step 3. Otherwise use that verified pass as the CI step and call `--mark-triaged --commit <end_oid> --path redesign --ledger "$ledger_path"`. Keep `seam-tripwire.json` as it is so a further move on the same seam still escalates. This path needs no new fixer.
    - For the fixer path, including a reopened stop, call `--begin-triage --start-oid <HEAD> --ledger "$ledger_path"`, which checks the known cluster paths for ignored untracked files and skip-worktree or assume-unchanged entries. On success, dispatch one clean-context fixer with `spawn_agent` under [the normal worker dispatch contract](worker-dispatch.md). Give it a structural-fix brief with the wrapped `--show` cluster, a Guardrail 8 contract statement and an explicit no-commit rule. Apply Guardrails 3, 4 and 8. The pre-commit sequence below governs triage's full CI requirement. Require the Guardrail 8 mutation check as fails-before evidence. The fixer reverts the fix, observes the new test fail, restores the fix and reports the result. The main session verifies the evidence under Guardrail 4. Missing evidence gets one follow-up fixer. If evidence is still missing, call `--escalate --reason missing_evidence --ledger "$ledger_path"` and go to step 3.
    - Persist the verified fixer's report on stdin to `"$SKILL_DIR"/lib/root-cause-stop.sh --write-triage-report --round N --ledger "$ledger_path"`, where N is the stop round. The helper checks N against the started `pending_triage` stop and requires exactly one strict JSON object on stdin with an array-valued `design_deltas` field when present. It derives the round and key prefix from the stop, then writes `round-N/triage-report-<12hex>.json` atomically using `.triage-report-<12hex>.tmp` in that round. Require a successful publication before proceeding. Rerun the new test and require it to pass. Run `just ci` and require it to pass before the main session commits.
-   - Create one private directory for the approval index and both input files using `mktemp -d` under a physical, absolute parent. Use `TMPDIR` only when it is an absolute directory and the resolved parent has the sticky bit if world-writable. Otherwise use the guarded directory for the recorded stop round. Set `round_n` to that round for this recipe. Carry the private directory's absolute path across the approval and commit calls.
+   - Create one private directory for the approval index and both input files using `mktemp -d` under a physical, absolute parent. Use `TMPDIR` only when it is an absolute directory and the resolved parent has the sticky bit if world-writable. Otherwise use the guarded directory for the recorded stop round, which must pass the same world-writable check; if it fails, stop. Set `round_n` to that round for this recipe. Carry the private directory's absolute path across the approval and commit calls.
 
      ```bash
      approval_parent=""
+     approval_parent_safe() {
+       local approval_mode
+       approval_mode="$(stat -c '%a' "$approval_parent" 2>/dev/null || stat -f '%Lp' "$approval_parent")" &&
+         [[ "$approval_mode" =~ ^[0-7]{1,4}$ ]] &&
+         { (( (8#$approval_mode & 0002) == 0 )) || [[ -k "$approval_parent" ]]; }
+     }
      if [[ "${TMPDIR:-}" == /* && -d "$TMPDIR" ]] &&
        approval_parent="$(CDPATH='' cd -- "$TMPDIR" && pwd -P)" &&
        [[ "$approval_parent" == /* && "$approval_parent" -ef "$TMPDIR" ]] &&
-       approval_mode="$(stat -c '%a' "$approval_parent" 2>/dev/null || stat -f '%Lp' "$approval_parent")" &&
-       [[ "$approval_mode" =~ ^[0-7]{1,4}$ ]] &&
-       { (( (8#$approval_mode & 0002) == 0 )) || [[ -k "$approval_parent" ]]; }; then
+       approval_parent_safe; then
        :
      else
        . "$SKILL_DIR"/lib/state-path-guard.sh
@@ -1019,6 +1023,7 @@ The main session orchestrates triage. Apply the checkout guard from Target and R
        [[ "$approval_round_dir" == /* && -d "$approval_round_dir" ]] || exit 1
        gauntlet_state_path_writable "$approval_round_dir" root-cause-stop directory "$checkout_root" || exit 1
        approval_parent="$(CDPATH='' cd -- "$approval_round_dir" && pwd -P)" || exit 1
+       approval_parent_safe || exit 1
      fi
      approval_dir="$(umask 077 && mktemp -d "$approval_parent/skein-triage.XXXXXX")" || exit 1
      verified_paths_file="$approval_dir/verified-paths"

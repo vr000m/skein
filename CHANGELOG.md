@@ -20,6 +20,11 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `review-gauntlet` (Claude and Codex): every raw `fixer-report.json` is now checked by `lib/strict-report.jq` and published through `lib/publish-fixer-report.sh`, in every run. A report with a duplicate key, an unpaired surrogate, invalid UTF-8 or a non-finite number is refused.
 - `review-gauntlet` (Claude and Codex): every convergence-ledger write takes that ledger's own stop lock and fails at once when another process holds it.
 
+### Fixed
+- `conduct` (Claude and Codex): a phase heading whose title is only spaces or NBSP, such as `### Phase 9:` followed by spaces, is no longer a phase; it still ends the phase above it, so its body never joins that phase. A `## Progress` entry with such a title ticks nothing. `root-cause-stop.sh --scope-check` applies the same rule.
+- `review-gauntlet` (Claude and Codex): the triage checks for ignored, skip-worktree and assume-unchanged files on cluster paths compare Unicode NFC forms, so a decomposed cluster path such as `café.txt` matches the composed name Git reports with `core.precomposeUnicode`.
+- `review-gauntlet` (Claude and Codex): when `TMPDIR` is unusable, the private triage-input directory falls back to the round directory only if that directory is not world-writable without the sticky bit; otherwise the recipe stops.
+
 ## [0.17.1] - 2026-12-19
 
 ### Changed

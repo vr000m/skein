@@ -118,10 +118,10 @@ Acquire an advisory lock on `.conduct/state-<plan-id>.json.lock` before any writ
 Parse phases from the `## Implementation Checklist` section with regex:
 
 ```
-^###\s+Phase\s+(\S+?)\s*[:—–]\s*(.+?)\s*(\([^)]*\))?\s*$
+^###\s+Phase\s+(\S+?)\s*[:—–]\s*(\S.*?)\s*(\([^)]*\))?\s*$
 ```
 
-Captures the phase label (e.g. `3` or `3a`) and title; strips trailing parenthesised annotations. The label/title separator may be a colon (`:`), em-dash (`—`), or en-dash (`–`) — LLM-authored plans often default to em-dash, so the parser tolerates all three rather than forcing a manual rewrite. Record each phase's 0-based document position (used as `phase_position` in reports) and verbatim label (used as `phase_label`).
+Captures the phase label (e.g. `3` or `3a`) and title; strips trailing parenthesised annotations. The title must start with a non-space character, so a heading whose title is only spaces or NBSP is not a phase (it still ends the phase above it, so its body never joins that phase), and a Progress entry with such a title ticks nothing. The label/title separator may be a colon (`:`), em-dash (`—`), or en-dash (`–`) — LLM-authored plans often default to em-dash, so the parser tolerates all three rather than forcing a manual rewrite. Record each phase's 0-based document position (used as `phase_position` in reports) and verbatim label (used as `phase_label`).
 
 Phase completion is sourced from the `## Progress` section below the marker. Each entry has the form `- [ ] Phase <label>: <title>` (or `- [x] ...` when done). The conductor reads this section to skip phases that have already finished. An entry ticks the phase with its label; when two phase headings share a label, the entry also needs the heading's title: the full title, trailing parenthetical included, or else the title without its parenthetical when exactly one heading with that label has it. A title that is only a parenthetical keeps it. One tick never completes a different phase. A phase is done when it is recorded in `completed_phases` or ticked here; the next phase is the first one in plan order that is neither. Old-format plans without a Progress section fall back to in-body checkbox state for backward compatibility.
 
