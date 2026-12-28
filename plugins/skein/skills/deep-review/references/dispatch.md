@@ -10,6 +10,7 @@ Each lens prompt must be self-contained. It must state what to look for, what to
 
 **Active decision records (Architecture Lens only).** Before dispatch, give the Architecture Lens every active `docs/decisions/` record. The selector derives no paths and takes no range: run it once with `--all-active`, and it selects every valid active record, superseded and malformed records excluded. The lens decides which records bind: a record binds only if at least one of its `Applies to` globs matches a file changed in the diff the lens reviews (its `{{DIFF}}`), and the lens ignores every other record. No path list is derived from the diff, written to a file or passed to the selector:
 ```bash
+: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
 selector_exit=0
 "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/decisions-active.sh --temp-output --all-active || selector_exit=$?
 printf 'selector-exit=%s\n' "$selector_exit"
@@ -27,6 +28,7 @@ The read alone decides coverage; this cleanup is best-effort, so a failed delete
 
 **Render the prompts with the script, never by hand.** Write `expected.json` first (see the disk-first rule below). Then render every lens in one call:
 ```bash
+: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 RUN_ID="<run_id>"
 <command that prints the reviewed diff> | "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/render-lens-prompts.py --root "$REPO_ROOT" --skill deep-review --run-id "$RUN_ID" --attempt 1 \
@@ -57,6 +59,7 @@ The script fills `references/lens-<name>.md` for each lens, escapes every insert
 
 **Collect, don't just wait for the mailbox.** This harness runs subagents in the background by default and delivers a completion notification per subagent as each one finishes — not all at once — but a silent lens never delivers one at all, so waiting on notifications alone is not a detection strategy. Budgets differ per lens, so there is no single expiry. Set a wake at **each distinct per-lens deadline** (and one immediately when all lenses have returned). At every wake, run `collect-lens-results.sh` over **all** expected lenses — collecting is always safe — but respawn **only** a lens whose *own* deadline has passed **and** whose collected status is non-terminal (`partial`/`missing`; `completed`/`skipped`/`errored`/`timed_out` are terminal). Never respawn a lens before its own deadline, however long another lens has overrun. At each wake, read disk first:
 ```
+: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 RUN_ID="<run_id>"   # the run id resolved before dispatch; a --continue reuses the prior one
 "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/collect-lens-results.sh --root "$REPO_ROOT" --skill deep-review --run-id "$RUN_ID" --expected-file "$REPO_ROOT/.deep-review/lenses/$RUN_ID/expected.json" [--attempts "<lens>:<n>" ...] [--running "<lens>:<n>" ...] [--from-attempt "architecture:<N>"]

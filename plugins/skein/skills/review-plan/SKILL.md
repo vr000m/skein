@@ -14,7 +14,7 @@ This file is the short core of the skill. The detail of each step lives in `refe
 
 - **Read before you act.** When a step says to Read a reference, Read the whole file before the step's first command. Do not work from memory or from the one-line summary here.
 - **After compaction, read again.** Auto-compaction keeps only the first 5,000 tokens of this file and drops the references. If the conversation was compacted, or you cannot see the text of the step you are on, Read `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/SKILL.md` and that step's reference again before you act. Finished lens work is in `.review-plan/lenses/<run-id>/`: collect it, do not dispatch those lenses again.
-- **Set the plugin root.** References name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that runs a reference's command with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. In any other tool, or in a brief for a subagent, write that path out instead.
+- **Set the plugin root.** References name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that runs a reference's command with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: add the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
 
 ## Why This Exists
 
@@ -78,7 +78,7 @@ Read the full plan file. Extract:
 
 The full plan text is the value substituted for `{{PLAN_CONTENT}}` in every lens prompt below.
 
-Also load repo-root checklist material if present, especially `AGENTS.md` review checklist entries. Pass that checklist material as review context to each lens, but keep it separate from parent conversation history. The checklist is how prior `won't-fix` / `analysis-error` dispositions get honoured; mirroring deep-review's suppression contract here means a finding the user already dismissed is not re-flagged on every run.
+Also load repo-root checklist material if present, especially the `AGENTS.md` review checklist entries as they stand at the merge base. Pass that checklist material as review context to each lens, but keep it separate from parent conversation history. The checklist is how prior `won't-fix` / `analysis-error` dispositions get honoured; mirroring deep-review's suppression contract here means a finding the user already dismissed is not re-flagged on every run.
 
 <!-- BEGIN REFERENCE: references/dispatch.md -->
 ### Step 2: Dispatch Five Parallel Lenses

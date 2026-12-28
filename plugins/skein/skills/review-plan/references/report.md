@@ -5,6 +5,7 @@
 **Persist the post-audit annotated envelope before rendering.** Immediately before presenting findings, invoke the bundled persistence script on Step 3's post-audit annotated envelope (the output of sub-step 3's `audit-auto-fix-eligibility.sh`, carrying `auto_fix_status` — not the raw pre-audit `reconcile-findings.sh` output):
 
 ```
+: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/persist-review-state.sh --harness claude --plan-path <reviewed-plan> --plan-hash <git hash-object of the plan file computed immediately before Step 3 sub-step 2, reconciliation pass A> --run-id <timestamp> <path to the Step 3 post-audit annotated envelope, or pipe it on stdin>
 ```
 

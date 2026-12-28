@@ -5,6 +5,7 @@
 **Persist the per-lens findings before rendering.** This is the FINAL incremental checkpoint (see [Step 2](dispatch.md#2-spawn-fresh-context-subagents), which invokes this same script after each lens resolves) — immediately before presenting findings, invoke the collector → persist pipe one last time, over the complete final per-lens data, to ensure the persisted state reflects any post-lens-dispatch changes (e.g. reconciliation or auto-fix outcomes feeding back into lens findings, if applicable) before rendering. This is not the Step 3.5 reconciled envelope — deep-review's Review State persists raw per-lens data; see [Review State](../SKILL.md#review-state):
 
 ```
+: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 RUN_ID="<run_id>"   # the run id resolved before dispatch; a --continue reuses the prior one
 BASE_COMMIT="<base-commit>"              # resolved in Step 0 (Resolve Identity and Check Scope)

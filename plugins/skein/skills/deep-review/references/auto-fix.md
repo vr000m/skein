@@ -14,6 +14,7 @@ Preconditions:
 Invocation:
 
 ```
+: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
 "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/apply-auto-fix-code.sh --test-cmd "<cmd>" <annotated-envelope.json>
 ```
 

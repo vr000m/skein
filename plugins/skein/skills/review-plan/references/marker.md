@@ -26,6 +26,7 @@ Procedure:
 The marker is written by the bundled deterministic entrypoint — **never** by hand-computing the hash in prose-following Python. Hand-rolling the split (`splitlines`/`b'\n'.join`) silently drops the newline immediately above the marker, producing a hash `/conduct` will reject as false drift. The entrypoint performs the byte-faithful slice and the write in one shot:
 
 ```
+: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/write-review-marker.py <reviewed-plan>
 ```
 

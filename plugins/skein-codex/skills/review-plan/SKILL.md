@@ -77,7 +77,7 @@ Read the full plan file. Extract:
 
 The full plan text is the value substituted for `{{PLAN_CONTENT}}` in every lens prompt below.
 
-Also load repo-root checklist material if present, especially `AGENTS.md` review checklist entries. Pass that checklist material as review context to each lens, but keep it separate from parent conversation history.
+Also load repo-root checklist material if present, especially the `AGENTS.md` review checklist entries as they stand at the merge base. Pass that checklist material as review context to each lens, but keep it separate from parent conversation history.
 
 <!-- BEGIN REFERENCE: references/dispatch.md -->
 ### Step 2: Dispatch Five Parallel Lenses

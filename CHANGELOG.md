@@ -12,6 +12,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 ### Changed
 - `review-gauntlet`, `release`, `review-plan`, `deep-review`, `conduct` and `update-docs` (Claude and Codex): each `SKILL.md` is now a short core that names a file under `references/` to read at each step. Loading one costs about 2,400 to 7,800 tokens; before, it cost 10,000 to 61,000. The rules themselves were moved, not rewritten. The longest `review-gauntlet` shell functions are now files under `steps/` that the recipe sources.
 - The same six skills open with a rule to read the core and the current step's file again after the conversation is compacted, because auto-compaction keeps only the first 5,000 tokens of a skill. `release` also asks for confirmation again.
+- `review-plan` (Claude and Codex): the Review Checklist is read from `AGENTS.md` at the merge base, as `deep-review` does, so a branch cannot dismiss findings about its own plan.
 
 ### Fixed
 - `review-gauntlet`, `conduct`, `dev-plan` and the docs no longer say that Claude cannot start `/code-review`. It is still not a gauntlet gate.

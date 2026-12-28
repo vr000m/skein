@@ -17,6 +17,7 @@ The main session orchestrates triage. Apply the checkout guard from Target and R
    For the decision check, collect the plan's repo-relative paths from its `**Impl files:**` lines and its `### Files to Modify` and `### New Files to Create` sections, and include every concrete file from the `--show` cluster, even if covered by a directory scope token. Include concrete paths the proposed structural fix would touch as well; if additional paths emerge during triage, repeat selection with the same checkout and coverage checks and escalate on a conflict or incomplete coverage before committing. Expand path braces before selection. If a path contains a newline, skip the selector, report degraded coverage with that reason and classify as `needs_input`. Otherwise run from the verified ledger checkout root with one verbatim `p <path>` line per path in the quoted here-document. Scrub the selector's environment using the same policy as the clean Git helper, since the selector resolves its root internally. The prefix prevents a path from ending the here-document.
 
    ```bash
+   : "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
    . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/state-path-guard.sh
    ledger_path="$(gauntlet_checkout_ledger_path "$ledger_path")" || exit 1
    checkout_root="${ledger_path%/.gauntlet/*}"
@@ -50,6 +51,7 @@ The main session orchestrates triage. Apply the checkout guard from Target and R
    - Create one private directory for the approval index and both input files using `mktemp -d` under a physical, absolute parent. Use `TMPDIR` only when it is an absolute directory and the resolved parent has the sticky bit if world-writable. Otherwise use the guarded directory for the recorded stop round, which must pass the same world-writable check; if it fails, stop. Set `round_n` to that round for this recipe. Carry the private directory's absolute path across the approval and commit calls.
 
      ```bash
+     : "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
      approval_parent=""
      approval_parent_safe() {
        local approval_mode
@@ -78,6 +80,7 @@ The main session orchestrates triage. Apply the checkout guard from Target and R
      Create both input files exclusively with `umask 077` and Bash noclobber (`set -C`). Write the complete checkout-relative list of candidate changed files to `verified_paths_file` with one NUL terminator per path, and put the literal commit message in `commit_message_file`. Pass fixer-derived paths and message as data without interpolating them into shell source. From the validated ledger checkout, build the candidate tree using a private index based on the recorded `triage_start_oid`. Use that tree's full diff and exact changed file paths to verify the approved fix. Keep the verified tree OID for the commit. Repeat the checks if the fix changes.
 
      ```bash
+     : "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
      (
        set -euo pipefail
        . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/state-path-guard.sh

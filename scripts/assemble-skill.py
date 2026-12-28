@@ -44,6 +44,7 @@ INLINE = re.compile(
 )
 HEADER = "<!-- reference:"
 MAX_AGE_SECONDS = 24 * 60 * 60
+ROOT_GUARD = ': "${CLAUDE_PLUGIN_ROOT:?'
 STEP_BODY = "# --- body ---"
 
 
@@ -52,11 +53,15 @@ class AssembleError(Exception):
 
 
 def reference_body(path: Path) -> list[str]:
-    """Return the reference lines without the one-line header and its blank."""
+    """Return the lines without the header, its blank and the plugin-root guards.
+
+    Only the Claude step files carry guards, so with them in place the mirrors
+    could not be compared.
+    """
     lines = path.read_text(encoding="utf-8").splitlines()
     if len(lines) < 2 or not lines[0].startswith(HEADER) or lines[1]:
         raise AssembleError(f"{path}: expected a '{HEADER}' line, then a blank line")
-    return lines[2:]
+    return [line for line in lines[2:] if not line.lstrip().startswith(ROOT_GUARD)]
 
 
 def step_body(path: Path) -> list[str]:

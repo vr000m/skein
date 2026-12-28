@@ -14,6 +14,7 @@ Preconditions:
 Invocation:
 
 ```
+: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/apply-auto-fix-plan.sh --plan <reviewed-plan> <annotated-envelope.json>
 ```
 

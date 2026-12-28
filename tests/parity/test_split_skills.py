@@ -96,6 +96,37 @@ def test_core_says_how_to_resolve_the_plugin_root(skill: Path) -> None:
         assert "`CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'`" in text
 
 
+def _fences_using_the_root(path: Path) -> list[str]:
+    fences = re.findall(r"^ *```\w*\n(.*?)^ *```$", path.read_text(), re.M | re.S)
+    return [body for body in fences if "${CLAUDE_PLUGIN_ROOT}" in body]
+
+
+def test_a_missing_plugin_root_stops_a_recipe_before_it_runs() -> None:
+    """Without the guard, a failed `source` lets the rest of a round carry on."""
+    recipes = 0
+    for skill in SPLIT_SKILLS:
+        for path in _step_files(skill):
+            for body in _fences_using_the_root(path):
+                recipes += 1
+                guard, _, rest = body.partition("\n")
+                assert guard.lstrip().startswith(': "${CLAUDE_PLUGIN_ROOT:?'), (
+                    f"{path.name}: {body[:80]}"
+                )
+                assert ":?" not in rest, path.name
+                # `eval` is how the Bash tool runs a call.
+                call = f"{guard}\necho reached"
+                done = subprocess.run(
+                    ["bash", "-c", 'eval "$1"', "bash", call],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env={"PATH": "/usr/bin:/bin"},
+                )
+                assert done.returncode != 0 and done.stdout == ""
+                assert "CLAUDE_PLUGIN_ROOT: not set" in done.stderr
+    assert recipes > 30
+
+
 @pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
 def test_every_step_file_is_reachable_from_the_core(skill: Path) -> None:
     seen: set[str] = set()
