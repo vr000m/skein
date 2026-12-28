@@ -97,7 +97,9 @@ def test_core_says_how_to_resolve_the_plugin_root(skill: Path) -> None:
 
 
 def _fences_using_the_root(path: Path) -> list[str]:
-    fences = re.findall(r"^ *```\w*\n(.*?)^ *```$", path.read_text(), re.M | re.S)
+    fences = re.findall(
+        r"^ *```\w*\n(.*?)^ *```$", path.read_text(), re.MULTILINE | re.DOTALL
+    )
     return [body for body in fences if "${CLAUDE_PLUGIN_ROOT}" in body]
 
 
