@@ -27,6 +27,8 @@ set -euo pipefail
 unset CDPATH
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 
 if [[ -f "$ROOT_DIR/.env" ]]; then
 	# Safelist parser: `source .env` is unsafe (executes arbitrary shell), and
@@ -472,6 +474,9 @@ normalize_release_workflow() {
 				emit(line)
 				next
 			}
+			# How a file is reloaded differs per harness; the wording of these
+			# bullets is pinned by tests/parity/test_split_skills.py.
+			if (line ~ /^- \*\*(Read before you act|After compaction, read again|Set the plugin root)\.\*\* /) next
 			if (harness == "codex" && skip_codex_comment_blank) {
 				skip_codex_comment_blank = 0
 				if (line == "") next
@@ -567,8 +572,8 @@ for skill in "${managed_skills[@]}"; do
 done
 
 if [[ "$release_is_managed" -eq 1 ]]; then
-	release_claude="$ROOT_DIR/plugins/skein/skills/release/SKILL.md"
-	release_codex="$ROOT_DIR/plugins/skein-codex/skills/release/SKILL.md"
+	release_claude="$SKILL_VIEW/plugins/skein/skills/release/SKILL.md"
+	release_codex="$SKILL_VIEW/plugins/skein-codex/skills/release/SKILL.md"
 	if [[ ! -f "$release_claude" || ! -f "$release_codex" ]]; then
 		echo "drift: release SKILL.md missing from Claude or Codex mirror"
 		PARITY_DIFF=1
@@ -736,10 +741,10 @@ fi
 # review-plan would require breaking this check intentionally and
 # replacing it with per-skill blocks.
 GENERIC_TARGETS=(
-	"$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
-	"$ROOT_DIR/plugins/skein/skills/review-plan/SKILL.md"
-	"$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
-	"$ROOT_DIR/plugins/skein-codex/skills/review-plan/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md"
 )
 
 extract_generic() {
@@ -851,7 +856,9 @@ fi
 # file carries a path anchor, so plain byte identity suffices and no normalizer
 # is needed. A file missing on either side (or any extra file) is drift too. Acknowledgeable via the
 # `release-references` plane of RELEASE_LAGGING_MIRROR_OK until the Codex copies
-# land (Phase 3.5).
+# land (Phase 3.5). A step file split out of SKILL.md (its first line starts with
+# `<!-- reference:`) is compared above, as part of the assembled and normalized
+# SKILL.md, because its wording may differ per harness.
 rr_claude="$ROOT_DIR/plugins/skein/skills/release/references"
 rr_codex="$ROOT_DIR/plugins/skein-codex/skills/release/references"
 if [[ -d "$rr_claude" || -d "$rr_codex" ]]; then

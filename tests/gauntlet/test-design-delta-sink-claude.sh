@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 PLUGIN_ROOT="$ROOT_DIR/plugins/skein"
 # SKILL_MD may be overridden to run the suite against a mutated copy.
-SKILL_MD="${SKILL_MD:-$PLUGIN_ROOT/skills/review-gauntlet/SKILL.md}"
+SKILL_MD="${SKILL_MD:-$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")/plugins/skein/skills/review-gauntlet/SKILL.md}"
 LIB="$PLUGIN_ROOT/skills/review-gauntlet/lib"
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/skein-sink-claude.XXXXXX")"
 trap 'rm -rf "$WORKDIR"' EXIT

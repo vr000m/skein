@@ -31,6 +31,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 SCRIPT="$REPO_ROOT/scripts/check-report-templates.sh"
 
 TMPDIR_ROOT="$(mktemp -d)"
@@ -71,15 +73,16 @@ mkdir -p "$SCRATCH/plugins/skein/skills/deep-review" \
 # Mirror all four SKILL.md and four rubric.md files unmodified first, so the
 # script's other checks (which iterate over all four targets) don't fail for
 # unrelated reasons.
-cp "$REPO_ROOT/plugins/skein/skills/deep-review/SKILL.md" "$SCRATCH/plugins/skein/skills/deep-review/SKILL.md"
-cp "$REPO_ROOT/plugins/skein-codex/skills/deep-review/SKILL.md" "$SCRATCH/plugins/skein-codex/skills/deep-review/SKILL.md"
-cp "$REPO_ROOT/plugins/skein/skills/review-plan/SKILL.md" "$SCRATCH/plugins/skein/skills/review-plan/SKILL.md"
-cp "$REPO_ROOT/plugins/skein-codex/skills/review-plan/SKILL.md" "$SCRATCH/plugins/skein-codex/skills/review-plan/SKILL.md"
+cp "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" "$SCRATCH/plugins/skein/skills/deep-review/SKILL.md"
+cp "$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md" "$SCRATCH/plugins/skein-codex/skills/deep-review/SKILL.md"
+cp "$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md" "$SCRATCH/plugins/skein/skills/review-plan/SKILL.md"
+cp "$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md" "$SCRATCH/plugins/skein-codex/skills/review-plan/SKILL.md"
 cp "$REPO_ROOT/plugins/skein/skills/deep-review/rubric.md" "$SCRATCH/plugins/skein/skills/deep-review/rubric.md"
 cp "$REPO_ROOT/plugins/skein-codex/skills/deep-review/rubric.md" "$SCRATCH/plugins/skein-codex/skills/deep-review/rubric.md"
 cp "$REPO_ROOT/plugins/skein/skills/review-plan/rubric.md" "$SCRATCH/plugins/skein/skills/review-plan/rubric.md"
 cp "$REPO_ROOT/plugins/skein-codex/skills/review-plan/rubric.md" "$SCRATCH/plugins/skein-codex/skills/review-plan/rubric.md"
 cp "$SCRIPT" "$SCRATCH/scripts/check-report-templates.sh"
+cp "$REPO_ROOT/scripts/assemble-skill.py" "$SCRATCH/scripts/"
 
 TARGET="$SCRATCH/plugins/skein/skills/deep-review/SKILL.md"
 
@@ -136,15 +139,16 @@ mkdir -p "$SCRATCH2/plugins/skein/skills/deep-review" \
 	"$SCRATCH2/plugins/skein-codex/skills/review-plan" \
 	"$SCRATCH2/scripts"
 
-cp "$REPO_ROOT/plugins/skein/skills/deep-review/SKILL.md" "$SCRATCH2/plugins/skein/skills/deep-review/SKILL.md"
-cp "$REPO_ROOT/plugins/skein-codex/skills/deep-review/SKILL.md" "$SCRATCH2/plugins/skein-codex/skills/deep-review/SKILL.md"
-cp "$REPO_ROOT/plugins/skein/skills/review-plan/SKILL.md" "$SCRATCH2/plugins/skein/skills/review-plan/SKILL.md"
-cp "$REPO_ROOT/plugins/skein-codex/skills/review-plan/SKILL.md" "$SCRATCH2/plugins/skein-codex/skills/review-plan/SKILL.md"
+cp "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" "$SCRATCH2/plugins/skein/skills/deep-review/SKILL.md"
+cp "$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md" "$SCRATCH2/plugins/skein-codex/skills/deep-review/SKILL.md"
+cp "$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md" "$SCRATCH2/plugins/skein/skills/review-plan/SKILL.md"
+cp "$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md" "$SCRATCH2/plugins/skein-codex/skills/review-plan/SKILL.md"
 cp "$REPO_ROOT/plugins/skein/skills/deep-review/rubric.md" "$SCRATCH2/plugins/skein/skills/deep-review/rubric.md"
 cp "$REPO_ROOT/plugins/skein-codex/skills/deep-review/rubric.md" "$SCRATCH2/plugins/skein-codex/skills/deep-review/rubric.md"
 cp "$REPO_ROOT/plugins/skein/skills/review-plan/rubric.md" "$SCRATCH2/plugins/skein/skills/review-plan/rubric.md"
 cp "$REPO_ROOT/plugins/skein-codex/skills/review-plan/rubric.md" "$SCRATCH2/plugins/skein-codex/skills/review-plan/rubric.md"
 cp "$SCRIPT" "$SCRATCH2/scripts/check-report-templates.sh"
+cp "$REPO_ROOT/scripts/assemble-skill.py" "$SCRATCH2/scripts/"
 
 TARGET2="$SCRATCH2/plugins/skein/skills/deep-review/SKILL.md"
 

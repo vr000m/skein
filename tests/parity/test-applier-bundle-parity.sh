@@ -388,7 +388,7 @@ while IFS= read -r skill_ref; do
 		fail "bundle reference: $skill_ref is named by a SKILL.md but is not bundled into:$ref_missing -- register it in scripts/lib/bundle-map.sh (BUNDLE_SHARED or bundle_extra_for) and re-run 'just bundle-appliers'"
 	fi
 done < <(grep -rhoE 'skills/[a-z0-9-]+/scripts/[A-Za-z0-9._-]+\.(sh|py)' \
-	"$BUNDLE_REF_ROOT"/plugins/*/skills/*/SKILL.md 2>/dev/null | sort -u)
+	"$BUNDLE_REF_ROOT"/plugins/*/skills/*/{SKILL.md,references/*.md} 2>/dev/null | sort -u)
 
 if [[ "$bundle_ref_seen" -eq 0 ]]; then
 	fail "bundle reference: no skills/<skill>/scripts/<X>.(sh|py) reference found in any SKILL.md -- the enumeration is vacuous"

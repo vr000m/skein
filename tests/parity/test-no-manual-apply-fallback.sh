@@ -18,6 +18,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 
 # entry: <mirror-dir>|<skill>|<applier-basename>|<anchor-form>
 # anchor-form is the literal prefix-up-to-/scripts/ that grep matches in SKILL.md.
@@ -41,7 +43,7 @@ pass() {
 	pass_count=$((pass_count + 1))
 }
 
-skill_md() { printf '%s/%s/skills/%s/SKILL.md' "$ROOT_DIR" "$1" "$2"; }
+skill_md() { printf '%s/%s/skills/%s/SKILL.md' "$SKILL_VIEW" "$1" "$2"; }
 
 # --- Rule 2: no manual/direct-apply fallback phrasing in ANY mirror ----------
 # Match "apply/applied/applying ... directly|by hand|manually|without" but

@@ -11,6 +11,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 MIRRORS=(plugins/skein plugins/skein-codex plugins/skein-pi)
 
 pass_count=0
@@ -26,9 +28,9 @@ fail() {
 
 # has <file> <fixed string> <label>
 has() {
-	if [[ ! -f "$ROOT_DIR/$1" ]]; then
+	if [[ ! -f "$SKILL_VIEW/$1" ]]; then
 		fail "$3: missing file $1"
-	elif grep -qF -- "$2" "$ROOT_DIR/$1"; then
+	elif grep -qF -- "$2" "$SKILL_VIEW/$1"; then
 		pass "$3: $1"
 	else
 		fail "$3: $1 does not contain: $2"
@@ -37,9 +39,9 @@ has() {
 
 # lacks <file> <fixed string> <label>
 lacks() {
-	if [[ ! -f "$ROOT_DIR/$1" ]]; then
+	if [[ ! -f "$SKILL_VIEW/$1" ]]; then
 		fail "$3: missing file $1"
-	elif grep -qF -- "$2" "$ROOT_DIR/$1"; then
+	elif grep -qF -- "$2" "$SKILL_VIEW/$1"; then
 		fail "$3: $1 still contains: $2"
 	else
 		pass "$3: $1"

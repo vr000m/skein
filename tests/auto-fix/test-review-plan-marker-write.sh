@@ -17,9 +17,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 
-SKILL_MD="$REPO_ROOT/plugins/skein/skills/review-plan/SKILL.md"
-CODEX_SKILL_MD="$REPO_ROOT/plugins/skein-codex/skills/review-plan/SKILL.md"
+SKILL_MD="$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md"
+CODEX_SKILL_MD="$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md"
 ENTRYPOINT="$REPO_ROOT/plugins/skein/skills/review-plan/scripts/write-review-marker.py"
 
 pass_count=0

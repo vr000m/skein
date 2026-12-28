@@ -6,6 +6,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 
 pass_count=0
 fail_count=0
@@ -59,22 +61,22 @@ check_file() {
 
 check_file \
 	"claude deep-review" \
-	"$REPO_ROOT/plugins/skein/skills/deep-review/SKILL.md" \
+	"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" \
 	"scripts/audit-auto-fix-eligibility.sh --skill deep-review <envelope>"
 
 check_file \
 	"codex deep-review" \
-	"$REPO_ROOT/plugins/skein-codex/skills/deep-review/SKILL.md" \
+	"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md" \
 	"scripts/audit-auto-fix-eligibility.sh --skill deep-review <envelope>"
 
 check_file \
 	"claude review-plan" \
-	"$REPO_ROOT/plugins/skein/skills/review-plan/SKILL.md" \
+	"$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md" \
 	"scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan <reviewed-plan> <envelope>"
 
 check_file \
 	"codex review-plan" \
-	"$REPO_ROOT/plugins/skein-codex/skills/review-plan/SKILL.md" \
+	"$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md" \
 	"scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan <reviewed-plan> <envelope>"
 
 echo ""

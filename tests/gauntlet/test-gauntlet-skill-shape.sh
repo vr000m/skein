@@ -20,7 +20,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
-SKILL_MD="$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+SKILL_MD="$SKILL_VIEW/plugins/skein/skills/review-gauntlet/SKILL.md"
 
 pass_count=0
 fail_count=0
@@ -72,6 +74,17 @@ assert_grep_fixed() {
 		pass "$label"
 	else
 		fail "$label (literal string not found: $needle in $file)"
+	fi
+}
+
+# assert_block_fixed FILE NEEDLE LABEL — a literal needle that spans lines
+# (grep -F reads a newline in its pattern as "or").
+assert_block_fixed() {
+	local file="$1" needle="$2" label="$3"
+	if [[ "$(<"$file")" == *"$needle"* ]]; then
+		pass "$label"
+	else
+		fail "$label (literal block not found: $needle in $file)"
 	fi
 }
 
@@ -288,7 +301,7 @@ fi
 # Claude-specific gate/label phrasing; this section is scoped to the
 # resume-specific contract, which both mirrors document identically).
 
-CODEX_SKILL_MD="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
+CODEX_SKILL_MD="$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
 
 assert_grep_i "$CODEX_SKILL_MD" 'conductor, not the fixer.s self-declaration, decides whether Guardrail 8 applies' \
 	"Codex mirror: Guardrail 4 makes the conductor decide contract scope"
@@ -1005,8 +1018,8 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'jq -c "select($advice_filter | not)" "$gate
 # ---------------------------------------------------------------------------
 
 ADV_WORK="$(mktemp -d)"
-DEEP_REVIEW_MD="$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
-CODEX_DEEP_REVIEW_MD="$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
+DEEP_REVIEW_MD="$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+CODEX_DEEP_REVIEW_MD="$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 adv_extract_filter() {
 	sed -n "s/^ *$2='\(.*\)'\$/\1/p" "$1" | head -1
 }
@@ -1057,8 +1070,8 @@ done
 # Near-miss reporting was removed: only an exact `Decision candidate:` summary
 # is advice, and every other summary is an ordinary finding in every mirror.
 if grep -q -i -E 'near[_ -]?miss' "$SKILL_MD" "$CODEX_SKILL_MD" "$DEEP_REVIEW_MD" "$CODEX_DEEP_REVIEW_MD" \
-	"$ROOT_DIR/plugins/skein-pi/lib/review_gauntlet.py" "$ROOT_DIR/plugins/skein-pi/skills/review-gauntlet/SKILL.md" \
-	"$ROOT_DIR/plugins/skein-pi/skills/deep-review/SKILL.md" "$ROOT_DIR/plugins/skein-pi/skills/deep-review/rubric.md" \
+	"$ROOT_DIR/plugins/skein-pi/lib/review_gauntlet.py" "$SKILL_VIEW/plugins/skein-pi/skills/review-gauntlet/SKILL.md" \
+	"$SKILL_VIEW/plugins/skein-pi/skills/deep-review/SKILL.md" "$ROOT_DIR/plugins/skein-pi/skills/deep-review/rubric.md" \
 	"$ROOT_DIR/scripts/collect-lens-results.sh"; then
 	fail "near-miss machinery is back in a gauntlet, deep-review or collector file"
 else
@@ -1486,9 +1499,9 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'HEAD_OID="${round_head:-${resolved_head_oid
 	"Codex mirror: terminal sink carries the reviewed head"
 assert_grep_fixed "$CODEX_SKILL_MD" 'branch_name="${canonical_target#branch:}"' \
 	"Codex mirror: terminal sink derives an explicit branch from the review target"
-assert_grep_fixed "$CODEX_SKILL_MD" 'range_base="${branch_name%%..*}"; range_head="${branch_name##*..}"' \
+assert_block_fixed "$CODEX_SKILL_MD" $'range_base="${branch_name%%..*}"\n\t\t\trange_head="${branch_name##*..}"' \
 	"Codex mirror: terminal sink splits two-dot branch ranges"
-assert_grep_fixed "$CODEX_SKILL_MD" 'range_base="${branch_name%%...*}"; range_head="${branch_name##*...}"' \
+assert_block_fixed "$CODEX_SKILL_MD" $'range_base="${branch_name%%...*}"\n\t\t\trange_head="${branch_name##*...}"' \
 	"Codex mirror: terminal sink splits three-dot branch ranges"
 assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_clean_git -C "$REPO_ROOT" rev-parse --verify --quiet --end-of-options "${range_head}^{commit}"' \
 	"Codex mirror: range head resolution guards revision options"
@@ -1532,7 +1545,7 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'ledger round count is not an integer; conti
 	"Codex mirror: malformed round counts fail closed"
 assert_grep_fixed "$CODEX_SKILL_MD" 'first_report_n="$design_delta_quick_round"' \
 	"Codex mirror: quick mode consumes only its prepared report"
-assert_grep_fixed "$CODEX_SKILL_MD" 'quick_report_digest="$(gc_sha1 < "$report")"' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'quick_report_digest="$(gc_sha1 <"$report")"' \
 	"Codex mirror: quick identity hashes the exact persisted fixer-report bytes"
 assert_grep_fixed "$CODEX_SKILL_MD" 'section_run_id="${run_id}-quick-${quick_report_digest:0:12}"' \
 	"Codex mirror: each distinct quick report owns a content-addressed section identity"
@@ -1600,7 +1613,7 @@ assert_grep_fixed "$CODEX_SKILL_MD" '[[ -f "$1" && ! -L "$1" ]] && design_delta_
 	"Codex mirror: the sink write predicate refuses non-regular targets"
 assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_state_path_writable "$target" design-delta-sink file "$REPO_ROOT"' \
 	"Codex mirror: trackedness checks scrub caller Git repository and index overrides"
-assert_grep_fixed "$CODEX_SKILL_MD" '! : > "$delta_items_file" || ! : > "$run_deltas_file" || ! : > "$resolution_file"; then' \
+assert_grep_fixed "$CODEX_SKILL_MD" '! : >"$delta_items_file" || ! : >"$run_deltas_file" || ! : >"$resolution_file"; then' \
 	"Codex mirror: sink resets every proven-untracked ledger-adjacent working file as one precondition"
 assert_grep_fixed "$CODEX_SKILL_MD" 'cannot initialize design delta collection; continuing terminal handoff' \
 	"Codex mirror: reset failure warns before returning"
@@ -1964,8 +1977,8 @@ run_review_scope_branch_probe() {
 	local skill_md="$1" filter_file valid escaped invalid oid
 	filter_file="$(mktemp "${TMPDIR:-/tmp}/gauntlet-review-scope.XXXXXX")"
 	awk '
-	  /^    if ! jq -e '\''$/ { capture = 1; next }
-	  capture && /^    '\'' "\$ledger_path"/ { exit }
+	  /^[ \t]+if ! jq -e '\''$/ { capture = 1; next }
+	  capture && /^[ \t]+'\'' "\$ledger_path"/ { exit }
 	  capture { print }
 	' "$skill_md" >"$filter_file"
 	if [[ ! -s "$filter_file" ]]; then
@@ -2100,7 +2113,7 @@ assert_grep_fixed "$SKILL_MD" 'Sidecar-only mode bypasses resolution and lets th
 	"Claude mirror: post-sink prose says sidecar-only bypasses resolution"
 assert_grep_fixed "$SKILL_MD" 'BASE_OID="$(gauntlet_clean_git -C "$REPO_ROOT" rev-parse --verify --quiet --end-of-options "${range_base}^{commit}"' \
 	"Claude mirror: two-dot ranges use the guarded, resolved left endpoint"
-assert_grep_fixed "$SKILL_MD" '*..*) range_base="${branch_name%%..*}"; range_head="${branch_name##*..}"; range_kind=two-dot ;;' \
+assert_block_fixed "$SKILL_MD" $'*..*)\n\t\t\trange_base="${branch_name%%..*}"\n\t\t\trange_head="${branch_name##*..}"\n\t\t\trange_kind=two-dot' \
 	"Claude mirror: terminal sink tags two-dot branch ranges"
 assert_grep_fixed "$SKILL_MD" 'An explicit two-dot range `a..b` uses its left endpoint `a` as the review base' \
 	"Claude mirror: prose states the two-dot left-endpoint rule"
@@ -2122,7 +2135,7 @@ assert_grep_fixed "$SKILL_MD" 'design_delta_write_path_is_untracked() {' \
 	"Claude mirror: sink defines one trackedness helper inside the executable fence"
 assert_grep_fixed "$SKILL_MD" 'gauntlet_state_path_writable "$target" design-delta-sink file "$REPO_ROOT" || rc=$?' \
 	"Claude mirror: the sink write helper delegates to state-path-guard.sh's one writable predicate"
-assert_grep_fixed "$SKILL_MD" '! : > "$delta_items_file" || ! : > "$run_deltas_file" || ! : > "$resolution_file"; then' \
+assert_grep_fixed "$SKILL_MD" '! : >"$delta_items_file" || ! : >"$run_deltas_file" || ! : >"$resolution_file"; then' \
 	"Claude mirror: sink resets every proven-untracked ledger-adjacent working file as one precondition"
 assert_grep_fixed "$SKILL_MD" '(.path | type == "string") and (.reason | type == "string")' \
 	"Claude mirror: sink consumer validates the stable result envelope"
@@ -2273,7 +2286,7 @@ g12_check_ledger_guard "$CODEX_SKILL_MD" "skein-codex/review-gauntlet"
 # $SKILL_DIR anchor — because these files are never invoked as entrypoints;
 # that also keeps the sentence identical in both mirrors for
 # `just check-prompt-parity`.
-r7g7_codex_md="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
+r7g7_codex_md="$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
 r7g7_missing=""
 # shellcheck disable=SC2013  # splitting one bash-array-literal line into words, not iterating lines
 for r7g7_f in $(sed -n 's/^GAUNTLET_LIB_PARITY_FILES=(\(.*\))$/\1/p' \
@@ -2309,8 +2322,8 @@ fi
 # are never collapsed.
 # ---------------------------------------------------------------------------
 r9g6_mirrors=(
-	"$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md"
-	"$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/review-gauntlet/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
 )
 r9g6_bad=""
 for r9g6_md in "${r9g6_mirrors[@]}"; do
@@ -2383,7 +2396,7 @@ for r10a1_md in "${r9g6_mirrors[@]}"; do
 	fi
 
 	r10a1_section="$(r10a1_logical "$r10a1_md" |
-		awk '/is the gate-output dispatcher/{f=1} f{print} f && /run-gate\.sh status-row/{exit}')"
+		awk '/is the gate-output dispatcher/{f=1} f && !done{print} f && /run-gate\.sh status-row/{done=1}')"
 	if [[ -z "$r10a1_section" ]]; then
 		r10a1_bad="$r10a1_bad [$r10a1_name: no run-gate recipe section found]"
 		continue

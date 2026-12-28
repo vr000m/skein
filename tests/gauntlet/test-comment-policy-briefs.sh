@@ -12,6 +12,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 cd "$REPO_ROOT"
 
 mirror="both"
@@ -136,9 +138,9 @@ check_mirror() {
 		fi
 	done
 
-	if grep -q 'Comment notices' "$dir/SKILL.md" &&
-		grep -q 'Excuse:' "$dir/SKILL.md" &&
-		grep -q 'Decision candidate:' "$dir/SKILL.md"; then
+	if grep -q 'Comment notices' "$SKILL_VIEW/${dir#"$REPO_ROOT"/}/SKILL.md" &&
+		grep -q 'Excuse:' "$SKILL_VIEW/${dir#"$REPO_ROOT"/}/SKILL.md" &&
+		grep -q 'Decision candidate:' "$SKILL_VIEW/${dir#"$REPO_ROOT"/}/SKILL.md"; then
 		pass "$m SKILL.md handback path surfaces comment notices"
 	else
 		fail "$m SKILL.md handback path missing comment notices guidance"

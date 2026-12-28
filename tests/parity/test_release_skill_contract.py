@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections import Counter
 from itertools import pairwise
@@ -27,10 +28,16 @@ requires_jq = pytest.mark.skipif(
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+# Split skills are read with their references expanded in place.
+SKILL_VIEW = Path(
+    subprocess.check_output(
+        [sys.executable, ROOT / "scripts/assemble-skill.py", "--view", ROOT], text=True
+    ).strip()
+)
 README = ROOT / "README.md"
 RELEASE_SKILLS = [
-    ROOT / "plugins/skein/skills/release/SKILL.md",
-    ROOT / "plugins/skein-codex/skills/release/SKILL.md",
+    SKILL_VIEW / "plugins/skein/skills/release/SKILL.md",
+    SKILL_VIEW / "plugins/skein-codex/skills/release/SKILL.md",
 ]
 RELEASE_PLAN = ROOT / "docs/dev_plans/20260712-feature-release-skill.md"
 
@@ -4806,7 +4813,7 @@ def _measured_region_length(file: str, region: str) -> int:
     """Byte length of `region` in `file`: its anchor up to the next anchor in
     that file (last one: up to `## Worked Example`, else EOF). A reference
     file's region is the spliced section the region's pointer names."""
-    path = ROOT / file
+    path = SKILL_VIEW / file
     text = path.read_text()
     name = region
     if "/references/" in file:
@@ -4881,7 +4888,7 @@ def test_release_reference_sections_have_exactly_one_pointer() -> None:
     `references/` match the declared splices exactly, and each pointer resolves
     inside its own region anchor's span.
     """
-    skill = ROOT / "plugins/skein/skills/release/SKILL.md"
+    skill = SKILL_VIEW / "plugins/skein/skills/release/SKILL.md"
     text = skill.read_text()
     references = skill.parent / "references"
     assert references.is_dir(), f"missing {references}"

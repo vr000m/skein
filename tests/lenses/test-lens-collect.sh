@@ -38,6 +38,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 SCRIPT="$REPO_ROOT/scripts/collect-lens-results.sh"
 
 TMPDIR_ROOT="$(mktemp -d)"
@@ -2135,7 +2137,7 @@ fi
 # The collector's class and review-gauntlet's documented advice_filter must
 # agree on every row: a row the filter matches survives beside a same-line
 # excuse, and any other row, a misspelled prefix included, dedups into it.
-adv_filter="$(sed -n "s/^  advice_filter='\(.*\)'\$/\1/p" "$REPO_ROOT/plugins/skein/skills/review-gauntlet/SKILL.md" | head -1)"
+adv_filter="$(sed -n "s/^  advice_filter='\(.*\)'\$/\1/p" "$SKILL_VIEW/plugins/skein/skills/review-gauntlet/SKILL.md" | head -1)"
 adv_i=0
 for adv_row in \
 	"$adv_candidate" \

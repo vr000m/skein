@@ -722,8 +722,10 @@ fi
 mk_lint_tree() {
 	local d="$1" envf="${2:-$ROOT/ci-tools.env}"
 	mkdir -p "$d/scripts/lib" "$d/tests/x" "$d/plugins/skein/skills/review-gauntlet/lib" \
+		"$d/plugins/skein/skills/review-gauntlet/steps" "$d/plugins/skein-codex/skills/review-gauntlet/steps" \
 		"$d/plugins/skein/skills/release/lib" "$d/plugins/skein/skills/fan-out" "$d/plugins/skein-codex/skills/fan-out"
-	for f in plugins/skein/skills/review-gauntlet/lib/ok.sh plugins/skein/skills/release/lib/ok.sh \
+	for f in plugins/skein/skills/review-gauntlet/steps/ok.sh plugins/skein-codex/skills/review-gauntlet/steps/ok.sh \
+		plugins/skein/skills/review-gauntlet/lib/ok.sh plugins/skein/skills/release/lib/ok.sh \
 		plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh; do
 		printf '#!/usr/bin/env bash\necho ok\n' >"$d/$f"
 	done

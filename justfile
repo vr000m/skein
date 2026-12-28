@@ -89,6 +89,7 @@ parity-tests-release-preflight:
 
 parity-tests-pytest:
     uv run --with pytest python -m pytest tests/parity/test_skill_md_presence.py -q
+    uv run --with pytest python -m pytest tests/parity/test_split_skills.py -q
     uv run --with pytest python -m pytest tests/parity/test_release_skill_contract.py -q
     uv run --with pytest python -m pytest plugins/skein-codex/skills/release/tests/test_executable_policy.py -q
     uv run --with pytest python -m pytest tests/parity/test_delete_skills.py -q
@@ -149,6 +150,7 @@ lens-tests:
     bash tests/lenses/test-lens-collect.sh
     bash tests/lenses/test-derived-lenses-state.sh
     bash tests/lenses/test-lens-skill-shape.sh
+    uv run --with pytest python -m pytest tests/lenses/test_render_lens_prompts.py -q
 
 reconciliation-tests:
     ./scripts/check-prompt-parity.sh
@@ -191,7 +193,7 @@ lint-scripts:
     #!/usr/bin/env bash
     set -euo pipefail
     . scripts/lib/ci-tools.sh
-    files=(scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh)
+    files=(scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/review-gauntlet/steps/*.sh plugins/skein-codex/skills/review-gauntlet/steps/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh)
     ci_shellcheck "${files[@]}"
     ci_shfmt -d "${files[@]}"
     ./scripts/lint-temp-paths.sh

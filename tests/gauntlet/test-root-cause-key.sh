@@ -11,6 +11,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 SCRIPT="$ROOT_DIR/scripts/root-cause-key.sh"
 CLAUDE_DIR="$ROOT_DIR/plugins/skein/skills/review-gauntlet"
 CODEX_DIR="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet"
@@ -175,7 +177,7 @@ script_labels="$(sed -n 's/^ROOT_CAUSE_LABELS="\(.*\)"$/\1/p' "$SCRIPT" | tr ' '
 assert_eq "$script_labels" "$want" "script vocabulary"
 for dir in "$CLAUDE_DIR" "$CODEX_DIR"; do
 	mirror="${dir#"$ROOT_DIR/plugins/"}"
-	doc_labels="$(grep -F 'vocabulary is `validation-gap`' "$dir/SKILL.md" |
+	doc_labels="$(grep -F 'vocabulary is `validation-gap`' "$SKILL_VIEW/${dir#"$ROOT_DIR"/}/SKILL.md" |
 		sed -e 's/.*vocabulary is //' -e 's/\. .*//' | grep -o '`[^`]*`' | tr -d '`' || true)"
 	assert_eq "$doc_labels" "$want" "$mirror SKILL.md vocabulary"
 	if cmp -s "$SCRIPT" "$dir/scripts/root-cause-key.sh" && [[ -x "$dir/scripts/root-cause-key.sh" ]]; then

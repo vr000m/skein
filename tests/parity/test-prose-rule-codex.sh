@@ -5,8 +5,10 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CODEX="$REPO_ROOT/plugins/skein-codex/skills"
-CLAUDE="$REPO_ROOT/plugins/skein/skills"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
+CODEX="$SKILL_VIEW/plugins/skein-codex/skills"
+CLAUDE="$SKILL_VIEW/plugins/skein/skills"
 FILES=("$CODEX/review-gauntlet/SKILL.md" "$CODEX/deep-review/SKILL.md" "$CODEX/review-plan/SKILL.md")
 CLAUDE_FILES=("$CLAUDE/review-gauntlet/SKILL.md" "$CLAUDE/deep-review/SKILL.md" "$CLAUDE/review-plan/SKILL.md")
 GATE="$CODEX/review-gauntlet/native_gates.py"

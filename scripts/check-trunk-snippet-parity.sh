@@ -17,11 +17,13 @@
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 TARGETS=(
-	"$REPO_ROOT/plugins/skein/skills/update-docs/SKILL.md"
-	"$REPO_ROOT/plugins/skein/skills/deep-review/SKILL.md"
-	"$REPO_ROOT/plugins/skein-codex/skills/update-docs/SKILL.md"
-	"$REPO_ROOT/plugins/skein-codex/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/update-docs/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/update-docs/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 )
 
 extract() {

@@ -11,6 +11,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -33,8 +34,21 @@ from conduct.parser import Phase, parse_phases
 from conduct.schema import parse_report
 
 
+def _assembled_skill() -> str:
+    """SKILL.md with its split-out references expanded in place."""
+    root = Path(__file__).resolve().parents[5]
+    return subprocess.check_output(
+        [
+            sys.executable,
+            root / "scripts/assemble-skill.py",
+            Path(__file__).resolve().parents[1] / "SKILL.md",
+        ],
+        text=True,
+    )
+
+
 def test_documented_state_schema_matches_conductor():
-    skill = Path(conductor.__file__).with_name("SKILL.md").read_text()
+    skill = _assembled_skill()
     state_section = skill.split("\n## State File\n", 1)[1].split("\n## ", 1)[0]
     state = json.loads(state_section.split("```json\n", 1)[1].split("\n```", 1)[0])
     additional_written_fields = {"completed_phases[].reviewer_findings"}

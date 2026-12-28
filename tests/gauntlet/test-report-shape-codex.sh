@@ -5,8 +5,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
-GAUNTLET="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
-DEEP="$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+GAUNTLET="$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
+DEEP="$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 
 pass_count=0
 fail_count=0

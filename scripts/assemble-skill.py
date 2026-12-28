@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Expand a split SKILL.md back into its full contract text.
+
+The largest skills keep a short SKILL.md and move step detail into files that
+Claude reads when it reaches the step. Contract tests pin prose that may live in
+either place, so they read the assembled text instead of one file.
+
+Three forms are expanded:
+
+  <!-- BEGIN REFERENCE: references/x.md -->  the block, pointer text included, is
+  ...                                        replaced by the reference body
+  <!-- END REFERENCE -->
+
+  {{> references/x.md}}                      the line is replaced by the body
+
+  . "<skill root>"/steps/x.sh # inlined: x.sh  the line is replaced by the step
+                                             source without its header comment
+
+Links between the parts are rewritten back to in-page anchors.
+
+Usage:
+  assemble-skill.py <SKILL.md>           print the assembled text
+  assemble-skill.py --view <repo root>   print the root of a cached plugins/ tree
+                                         with every SKILL.md assembled and links
+                                         to every other skill file
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+BEGIN = re.compile(r"^<!-- BEGIN REFERENCE: (references/[A-Za-z0-9._-]+\.md) -->$")
+END = "<!-- END REFERENCE -->"
+INCLUDE = re.compile(r"^\{\{> (references/[A-Za-z0-9._-]+\.md)\}\}$")
+INLINE = re.compile(
+    r"^(\s*)\. .*/(steps/[A-Za-z0-9._-]+\.sh) # inlined: [A-Za-z0-9._-]+$"
+)
+HEADER = "<!-- reference:"
+MAX_AGE_SECONDS = 24 * 60 * 60
+STEP_BODY = "# --- body ---"
+
+
+class AssembleError(Exception):
+    """A split skill that cannot be reassembled."""
+
+
+def reference_body(path: Path) -> list[str]:
+    """Return the reference lines without the one-line header and its blank."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if len(lines) < 2 or not lines[0].startswith(HEADER) or lines[1]:
+        raise AssembleError(f"{path}: expected a '{HEADER}' line, then a blank line")
+    return lines[2:]
+
+
+def step_body(path: Path) -> list[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if STEP_BODY not in lines:
+        raise AssembleError(f"{path}: missing '{STEP_BODY}'")
+    return lines[lines.index(STEP_BODY) + 1 :]
+
+
+def expand(lines: list[str], skill_dir: Path, used: list[str]) -> list[str]:
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if match := BEGIN.match(line):
+            try:
+                end = lines.index(END, index)
+            except ValueError as error:
+                raise AssembleError(f"unterminated block: {line}") from error
+            used.append(match[1])
+            out += expand(reference_body(skill_dir / match[1]), skill_dir, used)
+            index = end
+        elif match := INCLUDE.match(line):
+            used.append(match[1])
+            out += expand(reference_body(skill_dir / match[1]), skill_dir, used)
+        elif match := INLINE.match(line):
+            out += [
+                match[1] + body_line if body_line else body_line
+                for body_line in step_body(skill_dir / match[2])
+            ]
+        else:
+            out.append(line)
+        index += 1
+    return out
+
+
+def assemble(skill_md: Path) -> tuple[str, list[str]]:
+    """Return the full contract text and the reference files it came from."""
+    used: list[str] = []
+    lines = expand(
+        skill_md.read_text(encoding="utf-8").splitlines(), skill_md.parent, used
+    )
+    text = "\n".join(lines) + "\n"
+    if used:
+        names = "|".join(re.escape(Path(name).name) for name in used)
+        text = re.sub(
+            rf"\]\((?:(?:\.\./)?SKILL\.md|(?:references/)?(?:{names}))(#[^)]*)\)",
+            r"](\1)",
+            text,
+        )
+        text = re.sub(r"\]\(\.\./([a-z-]+\.md)\)", r"](\1)", text)
+    return text, used
+
+
+def view(repo: Path) -> Path:
+    """Build a tree with assembled SKILL.md files and links to everything else.
+
+    The tree is content-addressed, so concurrent tests share it and an edit never
+    reads a stale copy.
+    """
+    repo = repo.resolve()
+    skills = sorted(repo.glob("plugins/*/skills/*/SKILL.md"))
+    texts = {skill: assemble(skill)[0] for skill in skills}
+    shared = sorted({skill.parent.parent for skill in skills})
+    shared += sorted({directory.parent for directory in shared})
+    listed = [*(skill.parent for skill in skills), *shared]
+    entries = sorted(
+        str(entry) for directory in listed for entry in directory.iterdir()
+    )
+    digest = hashlib.sha256("\0".join([*entries, *texts.values()]).encode())
+    cache = Path(tempfile.gettempdir()) / f"skein-assembled-{os.getuid()}"
+    cache.mkdir(mode=0o700, exist_ok=True)
+    if cache.is_symlink() or cache.stat().st_uid != os.getuid():
+        raise AssembleError(f"refusing shared cache directory: {cache}")
+    target = cache / digest.hexdigest()[:16]
+    if target.exists():
+        os.utime(target)
+        return target
+    for old in cache.iterdir():
+        if time.time() - old.stat().st_mtime > MAX_AGE_SECONDS:
+            shutil.rmtree(old, ignore_errors=True)
+    staged = Path(tempfile.mkdtemp(dir=cache))
+    for skill, text in texts.items():
+        directory = staged / skill.parent.relative_to(repo)
+        directory.mkdir(parents=True)
+        for entry in skill.parent.iterdir():
+            if entry != skill:
+                (directory / entry.name).symlink_to(entry)
+        (directory / "SKILL.md").write_text(text, encoding="utf-8")
+    for directory in shared:
+        for entry in directory.iterdir():
+            linked = staged / entry.relative_to(repo)
+            if not linked.exists():
+                linked.symlink_to(entry)
+    try:
+        staged.rename(target)
+    except OSError:
+        shutil.rmtree(staged)
+        if not target.exists():
+            raise
+    return target
+
+
+def main(argv: list[str]) -> int:
+    want_view = argv[:1] == ["--view"]
+    args = argv[1:] if want_view else argv
+    if len(args) != 1 or args[0].startswith("-"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        if want_view:
+            print(view(Path(args[0])))
+        else:
+            sys.stdout.write(assemble(Path(args[0]))[0])
+    except (AssembleError, OSError) as error:
+        print(f"assemble-skill: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

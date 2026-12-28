@@ -25,8 +25,10 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-DR_SKILL="$REPO_ROOT/plugins/skein/skills/deep-review/SKILL.md"
-RP_SKILL="$REPO_ROOT/plugins/skein/skills/review-plan/SKILL.md"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
+DR_SKILL="$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+RP_SKILL="$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md"
 
 TMPDIR_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_ROOT"' EXIT
@@ -44,7 +46,7 @@ fail() {
 
 # --- (a) static: no unquoted operative anchor -------------------------------
 for skill in deep-review review-plan review-gauntlet; do
-	file="$REPO_ROOT/plugins/skein/skills/$skill/SKILL.md"
+	file="$SKILL_VIEW/plugins/skein/skills/$skill/SKILL.md"
 	# An operative invocation starts a line / follows a pipe or space and names a
 	# script file. Prose mentions wrapped in backticks are not invocations.
 	bad="$(grep -nE '(^|[ |])\$\{CLAUDE_PLUGIN_ROOT\}/skills/(deep-review|review-plan|review-gauntlet)/(scripts|lib)/[a-z-]+\.(sh|py)' "$file" || true)"
