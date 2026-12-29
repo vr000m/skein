@@ -12,7 +12,7 @@ After findings have been presented and discussed, ask the user one question:
 - **`waive`** — user has read the findings and chosen not to act on them.
 - **`no`** — exit without writing. User will re-run `/review-plan` later.
 
-On `yes` or `waive`, complete Step 6.5 first if enabled, then write the marker.
+On `yes` or `waive`, if Step 6.5 is enabled, Read `references/auto-fix.md` and complete it first. Then write the marker.
 
 The **review marker** is a single HTML-comment line written into the plan file. It acts as a **divider** between the immutable contract above and the editable workspace below (`## Progress`, `## Findings`, etc.):
 
@@ -34,7 +34,7 @@ The marker is written by the bundled deterministic entrypoint — **never** by h
 
 Capture its stdout — the 40-character SHA-1 it recorded. The entrypoint locates the marker divider (the last unfenced, column-zero real marker or template placeholder), applies the lifecycle mask to the bytes above it, and writes today's date and the resulting hash into the marker. It preserves the existing contract bytes and line endings. `/conduct` validates with the same slice and mask. The entrypoint warns on stderr (exit 0, marker still written) when the plan has no `**Completed**:` line above the marker, because adding one later would stale the marker.
 
-If `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/scripts/write-review-marker.py` is absent, **abort with a clear error** — NEVER fall back to hand-computing the hash or running an unbundled script. The byte-faithfulness guarantee holds only when the bundled entrypoint runs (this mirrors the auto-fix applier's abort-if-absent contract above).
+If `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/scripts/write-review-marker.py` is absent, **abort with a clear error** — NEVER fall back to hand-computing the hash or running an unbundled script. The byte-faithfulness guarantee holds only when the bundled entrypoint runs (this mirrors the auto-fix applier's abort-if-absent contract in `references/auto-fix.md`).
 
 After the write, validate that no placeholder string remains anywhere in the file. If one does, the divider was missed and the workspace is now inside the contract — abort and surface the error.
 

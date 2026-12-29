@@ -130,7 +130,7 @@ This skill carries its own bundled shared pipeline under `"$SKILL_DIR"/scripts/`
   [[ -s "${auto_fix_manifest:-}" ]] && root_cause_args+=(--manifest "$auto_fix_manifest")
   unreported_root_causes="$("$SKILL_DIR"/lib/write-root-causes.sh "${root_cause_args[@]}")" || exit 1
   ```
-- **Convergence decision** (after the status rows are printed for the round):
+- **Convergence decision** (after the status rows are printed for the round). Read [Root-cause stop](root-cause-stop.md#root-cause-stop) before running this block:
   ```
   . "$SKILL_DIR"/lib/gauntlet-common.sh
   . "$SKILL_DIR"/lib/state-path-guard.sh
@@ -156,6 +156,6 @@ This skill carries its own bundled shared pipeline under `"$SKILL_DIR"/scripts/`
   ```
   Set `--quarantine` on every round to the design-conflict queue size plus the number of lines still present in `$run_dir/open-guardrail8.jsonl`; `--resume` uses the same guarded file.
   `--present-keys <file>` is a newline-separated list of every reconciled finding's regression key this round (via `scripts/finding-key.sh`) and is passed on every round, including a clean full pass where the file is legitimately empty. `--claimed-keys <file>` is the keyed list formed from the applied trivial and substantive finding objects above; pass it only when `$claimed_keys_file` is non-empty. Using `--claimed-keys` without `--present-keys` is an error, so never do that. Claims are evaluated for deferred promotion only on the next complete full pass with `--unresolved 0` and supplied present-key evidence.
-  Route `stop_cluster` and `ledger_decision` using [Root-cause stop](root-cause-stop.md#root-cause-stop) before preparing another round.
+  Use those rules to route `stop_cluster` and `ledger_decision` before preparing another round.
 
 `run-gate.sh reconcile` invokes this skill's bundled `reconcile-findings.sh` without `--skill`. Gate findings passed into reconcile must not carry `auto_fix` blocks.

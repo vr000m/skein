@@ -12,7 +12,7 @@ After findings have been presented and discussed, ask the user one question:
 - `waive` — the user reviewed the findings and chose not to act on them.
 - `no` — exit without writing. The user can rerun `/review-plan` later.
 
-On `yes` or `waive`, complete Step 6.5 first if enabled, then write the marker.
+On `yes` or `waive`, if Step 6.5 is enabled, read `references/auto-fix.md` and complete it first. Then write the marker.
 
 The review marker is a single HTML-comment line written into the plan file. It acts as a **divider** between the immutable contract above and the editable workspace below (`## Progress`, `## Findings`, etc.):
 

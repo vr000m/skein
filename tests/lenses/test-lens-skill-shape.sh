@@ -1345,10 +1345,16 @@ cleanup_problems() {
 		echo "the cleanup command is not its own fence"
 	# The renderer reads the file for every attempt, so the split mirrors delete it
 	# later than Pi, which pastes the selection into its brief.
-	local rule='Once the architecture lens is terminal, delete the file `selector-output=` named, whether rendering succeeded or not'
+	local rule='Once every lens is terminal, delete the file `selector-output=` named, whether rendering succeeded or not'
 	[[ "$md" != */skein-pi/* ]] || rule='Once the selection is read, delete the file `selector-output=` named, whether the read succeeded or not'
 	grep -qF -- "$rule" "$md" ||
 		echo "no rule to delete the file whether or not it could be used"
+	if [[ "$md" != */skein-pi/* ]]; then
+		grep -qF -- 'Pass the same selector file when one was named.' "$md" ||
+			echo "no rule that a retry passes the same selection file"
+		grep -qF -- 'A later `--continue` run selects again.' "$md" ||
+			echo "no rule that a --continue run selects again"
+	fi
 	grep -qF -- 'The read alone decides coverage; this cleanup is best-effort, so a failed delete changes no result and no coverage line.' "$md" ||
 		echo "no rule that the read decides coverage and the delete is best-effort"
 }
@@ -1375,7 +1381,7 @@ for cleanup_mirror in skein skein-codex; do
 			snippet="$(dec_fence "$md" '^\*\*Active decision records \(architecture lens only\)\.')"
 			snippet="${snippet//p <path>/p src/cache/index.py}"
 		fi
-		cleanup="$(dec_fence "$md" '^Once the architecture lens is terminal, delete the file' "rm -f -- '<selector-output file>'")"
+		cleanup="$(dec_fence "$md" '^Once every lens is terminal, delete the file' "rm -f -- '<selector-output file>'")"
 		out="$(cd "$cleanup_tmp/repo" && TMPDIR="$cleanup_tmp/T" SKILL_DIR="$ROOT_DIR/plugins/$cleanup_mirror/skills/$cleanup_skill" \
 			CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/$cleanup_mirror" bash -e <<<"$snippet" 2>/dev/null)" || true
 		file="$(sed -n 's/^selector-output=//p' <<<"$out")"
@@ -1397,6 +1403,13 @@ if [[ -n "$(cleanup_problems "$cleanup_tmp/mutant.md")" ]]; then
 	pass "mutation: a mirror without the cleanup fence fails the shape check"
 else
 	fail "mutation: the shape check does not catch a missing cleanup fence"
+fi
+sed 's/Once every lens is terminal, delete the file/Once the architecture lens is terminal, delete the file/' \
+	"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" >"$cleanup_tmp/mutant.md"
+if [[ -n "$(cleanup_problems "$cleanup_tmp/mutant.md")" ]]; then
+	pass "mutation: deleting the selection before every lens is done fails the shape check"
+else
+	fail "mutation: the shape check does not catch a selection deleted before a retry can read it"
 fi
 rm -rf "$cleanup_tmp"
 

@@ -8,6 +8,8 @@ The merge logic — schema, signature, severity policy, canonical sort, and rela
 
 **Resolving the bundled pipeline.** The auto-fix pipeline ships *inside this skill* under `scripts/` (placed there by `bundle-appliers.sh`, byte-identical to the repo canonical) so it resolves wherever the skill is installed — never from the current working directory. Codex env-exports $SKILL_DIR to the plugin-bundled script subprocess pointing at the plugin install-cache root. If `"$SKILL_DIR"/scripts/` is absent, **abort with a clear error** — never fall back to applying fixes by hand or running an unbundled script.
 
+Before collecting, read `references/dispatch.md` if its collector flags or worker message are no longer visible. Before rendering, read [Step 5](report.md#step-5-present-findings) for the report template.
+
 Procedure:
 
 1. **Collect lens output as JSON-Lines.** Produce the stream from disk: `"$SKILL_DIR"/scripts/collect-lens-results.sh --root "<repo-root>" --skill review-plan --run-id "<run_id>" --expected-file "<repo-root>/.review-plan/lenses/<run_id>/expected.json" [--attempts "<lens>:<n>" ...] [--from-attempt "architecture:<N>"] --findings-jsonl > findings-lenses.jsonl` — The collector emits exactly the GENERIC block's `{lens, severity, category, file, line, summary,
@@ -36,7 +38,7 @@ Inherit the harness-selected model; request `reasoning_effort=high` when support
 
 2.5. **Detect Contradictions.** A single `spawn_agent` worker with clean context, dispatched **post-reconciliation, not parallel** — not a sixth roster lens, and never dispatched alongside the Step 2 five. Fan-out does not apply here: this is one agent, run after all five lenses have returned and pass A has validated their stream, and before sub-step 3's auto-fix audit. Same isolation contract as the Step 2 lenses: no parent conversation history, only the plan content and the raw pre-merge findings stream. If `spawn_agent` is unavailable, run the same prompt sequentially in-session and label it **best-effort isolation**, matching the existing five-lens fallback convention.
 
-   Render the prompt with the bundled script, as for the lenses, and send the worker only the instruction to read the printed file (see [dispatch.md](dispatch.md)):
+   Render the prompt with the bundled script, as for the lenses, and send the worker only the instruction to read the printed file (use the worker message in [dispatch.md](dispatch.md)):
 
    ```bash
    REPO_ROOT="$(git rev-parse --show-toplevel)"

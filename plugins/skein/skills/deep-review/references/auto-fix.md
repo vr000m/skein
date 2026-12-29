@@ -4,7 +4,7 @@
 
 Run this step **only when** the caller passed `--auto-fix=trivial`. Without the flag the workflow skips straight to Step 5 with `[AUTO-FIXABLE]` annotations from the pre-render audit (dry-run preview).
 
-`--auto-fix=trivial` is an opt-in tier that applies a hard-coded allowlist of mechanical, semantics-preserving fixes. The trigger is the structural `auto_fix` block emitted by a lens; LLM self-classification of "uncontroversial" is explicitly NOT a trigger. The allowlist is defined in `scripts/auto-fix-allowlist.json` and cited verbatim in the GENERIC FINDING SCHEMA AND MERGE block above.
+`--auto-fix=trivial` is an opt-in tier that applies a hard-coded allowlist of mechanical, semantics-preserving fixes. The trigger is the structural `auto_fix` block emitted by a lens; LLM self-classification of "uncontroversial" is explicitly NOT a trigger. The allowlist is defined in `scripts/auto-fix-allowlist.json` and cited verbatim in the GENERIC FINDING SCHEMA AND MERGE block in `reconcile.md`. Read that block again if it is no longer visible.
 
 Preconditions:
 

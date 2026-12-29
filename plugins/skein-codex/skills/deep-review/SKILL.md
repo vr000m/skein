@@ -85,7 +85,7 @@ Before doing anything else — and **before writing or updating `.deep-review/la
    ```
    The halt fires **before** any `.deep-review/latest-codex.json` write. A subsequent `--continue` from a feature branch must not be poisoned by a prior aborted trunk invocation.
 
-> **Note on trunk-resolution snippet duplication.** The `git symbolic-ref refs/remotes/origin/HEAD` + main/master fallback snippet above is duplicated verbatim from `update-docs/SKILL.md`. SKILL.md files are prose prompts with no include mechanism in this repo, so duplication is the available pattern. If a third skill needs trunk resolution, copy the snippet verbatim from `update-docs/SKILL.md` and add a grep-based parity check in `scripts/` to keep the copies in sync.
+> **Note on trunk-resolution snippet duplication.** The `git symbolic-ref refs/remotes/origin/HEAD` + main/master fallback snippet above is duplicated verbatim from `update-docs/SKILL.md`. SKILL.md files are prose prompts with no include mechanism in this repo, so duplication is the available pattern. `review-plan` deliberately uses a second form in `review-plan/references/dispatch.md`: it resolves a trunk commit and never puts a branch name in a shell word. `scripts/check-trunk-snippet-parity.sh` compares the branch-name form in `update-docs` and `deep-review` and the commit-based form between the two `review-plan` mirrors.
 
 ## Review Focus
 
@@ -115,7 +115,7 @@ reasoning-effort hints instead of version-pinned model names.
 <!-- BEGIN REFERENCE: references/dispatch.md -->
 ## Lens Prompts and Orchestration
 
-**Before you run a lens, read [references/dispatch.md](references/dispatch.md)** and keep it at hand until every lens is terminal. It renders the lens prompts from `references/lens-*.md` with a bundled script, orders the run, sets the budgets, and holds the collect, checkpoint and one-respawn rules. Do not read the `lens-*.md` templates and do not paste the diff into a prompt: the script fills them. Print the [pre-dispatch banner](#pre-dispatch-banner) before any lens starts.
+**Before you run a lens, read [references/dispatch.md](references/dispatch.md)** and keep it at hand until every lens is terminal. It renders the lens prompts from `references/lens-*.md` with a bundled script, orders the run, sets the budgets, and holds the collect, checkpoint and one-respawn rules. Before the first checkpoint, read the persistence recipe immediately before [Output](#output) in this core. Do not read the `lens-*.md` templates and do not paste the diff into a prompt: the script fills them. Print the [pre-dispatch banner](#pre-dispatch-banner) before any lens starts.
 <!-- END REFERENCE -->
 
 ## Pre-Dispatch Banner
@@ -166,7 +166,7 @@ don't clobber each other's resume target. The `.deep-review/` directory is gitig
 
 - The write is performed by the bundled script `"$SKILL_DIR"/scripts/persist-deep-review-state.sh`, not by hand-written prose — see the persistence paragraph immediately before `## Output` for the invocation and its exit-code contract. If `"$SKILL_DIR"/scripts/persist-deep-review-state.sh` is absent, **abort with a clear error** — never fall back to writing the file by hand, mirroring the auto-fix applier's and marker entrypoint's abort-if-absent contract elsewhere in this file.
 - The per-lens status/findings data this script persists is available after Step 2 (lens dispatch) completes. The script is invoked **incrementally**, at each checkpoint during Step 2 — do not wait for all lenses to return before the first checkpoint (see [Orchestration](references/dispatch.md#orchestration) for the exact invocation points) — with the accumulating per-lens object growing by one key each time. The persistence invocation immediately before `## Output` is simply the FINAL of these incremental checkpoints (the one covering the complete final lens set, after reconciliation/auto-fix have run), not a special first-and-only write.
-- **Disk-first lens results.** Each checkpoint is now `collect-lens-results.sh` (reads the per-lens attempt files under `.deep-review/lenses/<run-id>/`) piped into `persist-deep-review-state.sh --from-collector` (derives `.lenses` from the collector's shape) — a single derivation path. The disk attempt files, written by each lens via `persist-lens-result.sh` as it works (or by the orchestrator itself on a sequential-fallback lens's behalf — see [Orchestration](references/dispatch.md#orchestration)), are the source of truth; a spawned worker's return value is a fallback only.
+- **Disk-first lens results.** Each checkpoint is now `collect-lens-results.sh` (reads the per-lens attempt files under `.deep-review/lenses/<run-id>/`) piped into `persist-deep-review-state.sh` with `--from-collector` (derives `.lenses` from the collector's shape) — a single derivation path. The disk attempt files, written by each lens via `persist-lens-result.sh` as it works (or by the orchestrator itself on a sequential-fallback lens's behalf — see [Orchestration](references/dispatch.md#orchestration)), are the source of truth; a spawned worker's return value is a fallback only.
 - **Status enum** `completed | partial | timed_out | errored | skipped | missing` (an absent key is a further, distinct case: the lens never reached a checkpoint), emitted verbatim by `collect-lens-results.sh` and persisted verbatim into `.lenses`. `skipped` is orchestrator-emitted on a deliberately-skipped lens's behalf (e.g. the spec lens with no Review Focus) and is terminal for `--continue`. `partial` means the lens is still mid-run (pre-respawn); `timed_out` means a respawn already happened and the lens still produced no completion signal.
 - **Absent lens keys count as unresolved, not skipped.** A lens whose key is entirely absent from the persisted `.lenses` object — because the process terminated before that lens's incremental checkpoint ever ran — must be treated identically to `errored`/`timed_out`/`partial`/`missing` (any status other than `completed` or `skipped`) by `--continue`'s resume logic (mode 1, below): it needs to be (re-)run, not silently skipped. This closes the gap where a lens that had not yet resolved when the process died would otherwise fall through every explicit status check.
 
@@ -205,8 +205,9 @@ Suggested schema. The per-lens entries are the collector's shape; concrete model
   status is not `completed` and not `skipped`, plus every lens whose key is entirely absent from
   the persisted `.lenses` object (never resolved before the prior run terminated); reuse completed
   and skipped lens findings, and keep the range `base_commit..head_commit`. Include the
-  architecture lens on every same-HEAD resume, using the fresh attempt boundary above, so it
-  reads a fresh `--all-active` selection.
+  architecture lens on every same-HEAD resume. Read [references/dispatch.md](references/dispatch.md)
+  before resuming it. Select active decisions again with `--all-active` and use the fresh attempt
+  boundary `--from-attempt architecture:N` on every collector call.
 - If stored `head_commit` is an ancestor of current `HEAD`, run an incremental re-review: rerun all
   lenses over only `<stored.head_commit>..HEAD` and list prior findings separately for reference
 - If stored `head_commit` is not an ancestor of current `HEAD`, warn and fall back to `--full`
@@ -302,7 +303,7 @@ If `"$SKILL_DIR"/scripts/persist-deep-review-state.sh` is absent, **abort with a
 <!-- BEGIN REFERENCE: references/report.md -->
 ## Output
 
-**Before you persist the final checkpoint or print the report, read [references/report.md](references/report.md).** It holds the persist command, the report template and the compact and `--verbose` rules.
+**Before you print the report, read [references/report.md](references/report.md).** It holds the report template and the compact and `--verbose` rules. Use the persistence recipe immediately before this section in the core for every checkpoint.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/html-report.md -->

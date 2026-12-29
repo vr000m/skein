@@ -36,6 +36,8 @@
 
 After every lens subagent has returned and before the consolidated report is emitted to the main context, run the reconciliation pass. This step is structural — **no LLM call is made inside Step 3.5**. Matching is performed entirely on the `(file, line, category)` signature defined by the GENERIC block above; the orchestrator never asks a model to decide whether two findings are the same defect.
 
+Before collecting, read [Orchestration](dispatch.md#orchestration) if its collector flags are no longer visible. Before rendering, read the [Output](report.md#output) template.
+
 **Resolving the bundled pipeline.** The auto-fix pipeline ships *inside this skill* under `scripts/` (placed there by `bundle-appliers.sh`, byte-identical to the repo canonical) so it resolves wherever the skill is installed — never from the current working directory. Codex env-exports $SKILL_DIR to the plugin-bundled script subprocess pointing at the plugin install-cache root. If `"$SKILL_DIR"/scripts/` is absent, **abort with a clear error** — never fall back to applying fixes by hand or running an unbundled script.
 
 Procedure:
@@ -70,7 +72,7 @@ Procedure:
    "$SKILL_DIR"/scripts/audit-auto-fix-eligibility.sh --skill deep-review <envelope> > "$report_envelope"
    ```
 
-   The capture is independent of whether Step 4.5 runs before suppression. Step 5.5 removes this scratch file after the hook returns. If the audit command fails, immediately remove the exact envelope path printed by `mktemp` and stop the report workflow.
+   The capture is independent of whether Step 4.5 runs before suppression. If any command after the envelope capture fails before the hook runs, immediately remove the exact envelope path recorded from `mktemp`. If the suppress-keys file already exists, remove its exact recorded path too. Then stop the report workflow. On the normal path, leave cleanup to the hook.
 
    **Schema lockstep (outside the GENERIC block):** `scripts/render-report.py` also consumes the v2 envelope and asserts `schema_version == 2`. When the envelope shape changes, update that consumer with the producer and other consumers.
 4. **Render the annotated JSON into the report template.** Use the report template in the [Output](report.md#output) section: the `Reconciliation:` summary line is populated from the script's `summary` block; each finding renders the `Lenses:` field (always populated, sorted alphabetically and deduped); merged findings whose same-`(file, line)`-different-category counterparts appear in the script's `related` block render the `Related findings:` subsection.

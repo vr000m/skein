@@ -21,6 +21,9 @@ plugins/skein and "$SKILL_DIR" in plugins/skein-codex, and the name after the
 marker is the sourced file. Any other line with the marker is an error, because
 the assembled text would hold a step that the live recipe cannot source.
 
+Blocks do not nest. A BEGIN inside an open block, an END without a BEGIN and a
+block that never ends are errors, because each would drop or keep the wrong text.
+
 Links between the parts are rewritten back to in-page anchors.
 
 Usage:
@@ -92,19 +95,30 @@ def sourced_step(line: str, skill_dir: Path) -> tuple[str, Path]:
     return match[1], skill_dir / "steps" / match[3]
 
 
+def block_end(lines: list[str], begin: int) -> int:
+    """Return the index of the END that closes the block opened at `begin`."""
+    for index in range(begin + 1, len(lines)):
+        if lines[index] == END:
+            return index
+        if BEGIN.match(lines[index]):
+            raise AssembleError(
+                f"line {index + 1}: {lines[index]} inside the open block: {lines[begin]}"
+            )
+    raise AssembleError(f"unterminated block: {lines[begin]}")
+
+
 def expand(lines: list[str], skill_dir: Path, used: list[str]) -> list[str]:
     out: list[str] = []
     index = 0
     while index < len(lines):
         line = lines[index]
         if match := BEGIN.match(line):
-            try:
-                end = lines.index(END, index)
-            except ValueError as error:
-                raise AssembleError(f"unterminated block: {line}") from error
+            end = block_end(lines, index)
             used.append(match[1])
             out += expand(reference_body(skill_dir / match[1]), skill_dir, used)
             index = end
+        elif line == END:
+            raise AssembleError(f"line {index + 1}: {END} without a BEGIN")
         elif match := INCLUDE.match(line):
             used.append(match[1])
             out += expand(reference_body(skill_dir / match[1]), skill_dir, used)

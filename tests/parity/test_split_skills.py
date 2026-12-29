@@ -49,6 +49,13 @@ def _label(path: Path) -> str:
     return f"{path.parts[-4]}/{path.parent.name}"
 
 
+def _raw(mirror: str, path: str) -> str:
+    return (ROOT / "plugins" / mirror / "skills" / path).read_text()
+
+
+BOTH_MIRRORS = pytest.mark.parametrize("mirror", ["skein", "skein-codex"])
+
+
 def _step_files(skill: Path) -> list[Path]:
     return [
         path
@@ -203,6 +210,11 @@ def test_every_step_file_is_reachable_from_the_core(skill: Path) -> None:
     assert not lost, f"no pointer leads to {lost}"
 
 
+BLOCK = re.compile(
+    r"^<!-- BEGIN REFERENCE: .*?^<!-- END REFERENCE -->$", re.MULTILINE | re.DOTALL
+)
+
+
 def _pointers(skill: Path) -> dict[str, str]:
     blocks = re.findall(
         r"^<!-- BEGIN REFERENCE: (references/\S+) -->\n(.*?)^<!-- END REFERENCE -->$",
@@ -225,7 +237,10 @@ POINTER_RULES = {
         ],
     },
     "deep-review": {
-        "dispatch": ["do not paste the diff into a prompt"],
+        "dispatch": [
+            "do not paste the diff into a prompt",
+            "Before the first checkpoint, ",
+        ],
         "reconcile": ["Never merge by judgment."],
         "auto-fix": ["Without the flag, change no file."],
     },
@@ -247,13 +262,21 @@ POINTER_RULES = {
             "No tag push and no release write happens before it.",
             "A confirmation lost to compaction does not count: ask again.",
         ],
+        "step-3-compose": [
+            "**Before you draft anything, ",
+            "[references/step-5-tag.md]",
+            "for its TMPDIR and scratch-file contract only.",
+            "Run no Step 5 command before the Step 4 confirmation.",
+        ],
         "step-5-tag": [
-            "**Only after the Step 4 confirmation, ",
+            "**Only after the Step 4 confirmation, run Step 5.**",
+            "again if it is no longer visible, then follow it exactly.",
             "Never move an existing tag silently.",
         ],
         "audit-fix": ["before you offer any version to fix", "step-3-compose.md"],
     },
     "review-gauntlet": {
+        "post-stop-triage": ["unless the resume row routes to another step"],
         "root-cause-stop": ["run `root-cause-stop.sh --check` before you act on"],
         "guardrails": [
             "conflicts with the design intent is never auto-fixed",
@@ -268,6 +291,7 @@ POINTER_RULES = {
         "reconcile": ["Never merge by judgment."],
         "auto-fix": [
             "Ask for acceptance using Step 7 before running the bundled applier.",
+            "(references/marker.md) before asking, including with `--batch`.",
             "Without the flag, do not edit the plan body",
         ],
         "marker": [
@@ -289,6 +313,8 @@ POINTER_RULES = {
 DIVERGENT_POINTERS = {
     ("deep-review", "references/dispatch.md"),
     ("deep-review", "references/html-report.md"),
+    # Claude keeps the persist command in report.md, Codex in the core.
+    ("deep-review", "references/report.md"),
     ("review-gauntlet", "references/terminal.md"),
 }
 
@@ -317,6 +343,221 @@ def test_pointer_blocks_match_across_the_mirrors(name: str) -> None:
     for reference in sorted(claude.keys() & codex.keys()):
         if (name, reference) not in DIVERGENT_POINTERS:
             assert claude[reference] == codex[reference], reference
+
+
+# A reference that uses a rule from another one, and what puts that text in front
+# of the reader first:
+#   pointer  its own pointer block in the core also names the other file
+#   self     its own text says to read the other file
+#   "..."    this phrase in the other file's pointer block, which fires earlier
+#   info     it only says where something is, and needs no rule from there
+PREREQUISITES = {
+    "conduct": {
+        "ci-parity": {"phase-loop": "self"},
+        "phase-loop": {"state-file": "Before the first state write of a run"},
+        "preflight": {"state-file": "pointer"},
+    },
+    "deep-review": {
+        "auto-fix": {"reconcile": "self"},
+        "continue": {"dispatch": "Before you spawn a lens", "report": "info"},
+        "dispatch": {"reconcile": "When every lens is terminal"},
+        "html-report": {"reconcile": "When every lens is terminal"},
+        "reconcile": {"dispatch": "self", "report": "self"},
+        "report": {
+            "dispatch": "Before the first checkpoint",
+            "reconcile": "When every lens is terminal",
+        },
+    },
+    "release": {
+        "audit-classify": {
+            "audit-inference": "self",
+            "canonical-format": "pointer",
+            "step-1-target": "pointer",
+            "step-2-repository": "pointer",
+            "step-3-compose": "pointer",
+            "template-subsystem": "self",
+        },
+        "audit-fix": {"step-3-compose": "pointer"},
+        "audit-inference": {"audit-classify": "info", "template-subsystem": "self"},
+        "step-1-target": {
+            "canonical-format": "pointer",
+            "step-2-repository": "pointer",
+            "template-subsystem": "self",
+        },
+        "step-3-compose": {
+            "canonical-format": "Before Step 1 or Step A2",
+            "step-5-tag": "pointer",
+            "step-6-publish": "info",
+        },
+        "step-4-confirm": {"preflight": "pointer"},
+        "step-5-tag": {"step-2-repository": "read it again if they are no longer"},
+        "step-6-publish": {
+            "step-2-repository": "read it again if they are no longer",
+            "step-5-tag": "pointer",
+        },
+        # An untemplated cut must never read template-subsystem.md, so
+        # step-3-compose, whose script resolves the marker, does not name it.
+        "template-subsystem": {
+            "audit-classify": "info",
+            "audit-inference": "info",
+            "canonical-format": "Before Step 1 or Step A2",
+            "step-1-target": "info",
+        },
+    },
+    "review-gauntlet": {
+        "guardrails": {"round-commands": "info", "terminal": "self"},
+        "post-stop-triage": {
+            "guardrails": "self",
+            "resume": "self",
+            "target-and-resume": "self",
+            "terminal": "self",
+        },
+        "quick-mode": {"target-and-resume": "self", "terminal": "self"},
+        "resume": {
+            "post-stop-triage": "self",
+            "root-cause-stop": "self",
+            "target-and-resume": "self",
+            "terminal": "self",
+        },
+        "root-cause-stop": {"post-stop-triage": "self", "round-commands": "info"},
+        "round-commands": {
+            "guardrails": "Before the first applier run, fixer dispatch or quarantine",
+            "root-cause-stop": "self",
+            "target-and-resume": "again when a later step needs",
+        },
+        "target-and-resume": {"resume": "self"},
+        "terminal": {"target-and-resume": "self"},
+    },
+    "review-plan": {
+        "auto-fix": {"marker": "pointer", "reconcile": "self"},
+        "marker": {"auto-fix": "self"},
+        "reconcile": {"dispatch": "self", "report": "self"},
+        "triage": {"marker": "self", "report": "self"},
+    },
+    "update-docs": {
+        "apply-updates": {"decision-promotion": "When that plan passed the Plan"},
+        "decision-promotion": {"decision-records": "self"},
+    },
+}
+# What one mirror needs and the other does not.
+MIRROR_PREREQUISITES = {
+    # Claude's report.md holds the persist command; Codex's core does.
+    ("skein", "deep-review"): {("dispatch", "report"): ["pointer", "self"]},
+    # Claude says this in phase-loop.md itself.
+    ("skein-codex", "conduct"): {("preflight", "phase-loop"): ["self"]},
+}
+
+
+def _references(skill: Path) -> dict[str, str]:
+    """Every file a step can send the reader to, except the lens templates."""
+    return {
+        path.stem: path.read_text()
+        for path in sorted((skill.parent / "references").glob("*.md"))
+        if not path.name.startswith("lens-")
+    }
+
+
+def _tells_to_read(text: str, name: str) -> bool:
+    """Whether "read" stands next to the file name or in the clause after it."""
+    file = rf"(?<![\w-]){re.escape(name)}\.md"
+    return bool(
+        re.search(rf"\b[Rr]ead\b[^\n]{{0,220}}?{file}", text)
+        or re.search(rf"{file}[^\n]{{0,40}}[.;] Read (?:it|that|this)\b", text)
+    )
+
+
+def _prerequisites(skill: Path) -> dict[tuple[str, str], list[str]]:
+    mirror, name = skill.parts[-4], skill.parent.name
+    held = _references(skill)
+    shared = {
+        (source, needed): [how]
+        for source, rules in PREREQUISITES[name].items()
+        for needed, how in rules.items()
+        if source in held
+    }
+    return shared | MIRROR_PREREQUISITES.get((mirror, name), {})
+
+
+@pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
+def test_a_step_file_loads_the_rules_it_takes_from_another(skill: Path) -> None:
+    texts = _references(skill)
+    pointers = _pointers(skill)
+    lost = []
+    for (source, needed), ways in _prerequisites(skill).items():
+        assert needed in texts, (source, needed)
+        for how in ways:
+            if how == "pointer":
+                block = pointers[f"references/{source}.md"]
+                met = f"[references/{needed}.md]" in block
+            elif how == "self":
+                met = _tells_to_read(texts[source], needed)
+            elif how == "info":
+                met = True
+            else:
+                met = how in pointers[f"references/{needed}.md"]
+            if not met:
+                lost.append(f"{source} needs {needed}: {how}")
+    assert not lost
+
+
+@pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
+def test_every_mention_of_another_step_file_has_a_decision(skill: Path) -> None:
+    """A new mention fails here until PREREQUISITES says how its text is loaded.
+
+    This finds mentions by file name. A bare "Step 5" or "Guardrail 4" is not
+    found, because most of those only say what runs next.
+    """
+    texts = _references(skill)
+    decided = _prerequisites(skill).keys()
+    # What stands before a name separates this skill's files from another's.
+    mention = re.compile(r"(?:[(`\[]|(?<!/)\breferences/)([a-z0-9-]+)\.md\b")
+    undecided = {
+        (source, name)
+        for source, text in texts.items()
+        for name in mention.findall(text)
+        if name in texts and name != source and (source, name) not in decided
+    }
+    assert not undecided
+
+
+@pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
+def test_above_and_below_point_into_the_same_file(skill: Path) -> None:
+    """The split moved sections apart, so a direction can lead nowhere.
+
+    Only a direction next to a link or a section title is decidable.
+    """
+    texts = _references(skill) | {"SKILL": re.sub(BLOCK, "", skill.read_text())}
+
+    def titles(text: str) -> set[str]:
+        found = set()
+        for line in re.findall(r"^#{2,4} (.+)$", text, re.MULTILINE):
+            plain = re.sub(r" *\(.*\)$", "", line)
+            short = re.sub(r"^(?:Steps? )?A?\d[\d.]*[a-z]?(?:[:.]| —)? *", "", plain)
+            found |= {title for title in (plain, short) if len(title) > 4}
+        return found
+
+    held = {name: titles(text) for name, text in texts.items()}
+    every = set().union(*held.values())
+    lost = []
+    for name, text in texts.items():
+        if name == "SKILL":
+            continue
+        lost += [
+            f"{name}: {found[0]}"
+            for found in re.finditer(
+                r"\.md(?:#[^)\s]*)?[)`]\)?,? \(?(?:above|below)\b", text
+            )
+        ]
+        for title in every - held[name]:
+            lost += [
+                f"{name}: {found[0]}"
+                for found in re.finditer(
+                    rf"{re.escape(title)}[\"'`)]*(?: (?:intro|section|block|rules?))?"
+                    r",? \(?(?:above|below)\b(?! the marker)",
+                    text,
+                )
+            ]
+    assert not lost
 
 
 def test_a_decision_on_a_split_skill_also_covers_its_step_files() -> None:
@@ -375,6 +616,135 @@ def test_links_out_of_a_step_file_resolve(skill: Path) -> None:
             assert (path.parent / link).is_file(), f"{path.name}: {link}"
 
 
+@pytest.mark.parametrize(
+    ("form", "skill", "place", "line"),
+    [
+        (None, "", "", ""),
+        ("name", "update-docs", "SKILL.md", 'else BASE=""; fi'),
+        ("name", "deep-review", "SKILL.md", 'else BASE=""; fi'),
+        (
+            "commit",
+            "review-plan",
+            "references/dispatch.md",
+            "for trunk_ref in refs/remotes/origin/HEAD refs/heads/main",
+        ),
+        ("commit", "review-plan", "references/dispatch.md", "    break"),
+        ("commit", "review-plan", "references/dispatch.md", 'merge_base=""\n'),
+    ],
+)
+@BOTH_MIRRORS
+def test_each_form_of_the_trunk_snippet_is_compared(
+    tmp_path: Path, mirror: str, form: str | None, skill: str, place: str, line: str
+) -> None:
+    for each in ("skein", "skein-codex"):
+        for name in ("update-docs", "deep-review", "review-plan"):
+            home = f"plugins/{each}/skills/{name}"
+            shutil.copytree(ROOT / home, tmp_path / home)
+    if form:
+        path = tmp_path / "plugins" / mirror / "skills" / skill / place
+        text = path.read_text()
+        assert line in text
+        path.write_text(text.replace(line, f"{line.rstrip()} # x\n", 1))
+    result = subprocess.run(
+        [ROOT / "scripts/check-trunk-snippet-parity.sh", tmp_path],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == (1 if form else 0), result.stderr
+    assert (f"skills/{skill}/SKILL.md" in result.stderr) == bool(form)
+
+
+@BOTH_MIRRORS
+def test_the_note_on_the_trunk_snippet_stands_beside_the_copy(mirror: str) -> None:
+    home = ROOT / "plugins" / mirror / "skills/deep-review/SKILL.md"
+    core = home.read_text()
+    (note,) = re.findall(r"^> \*\*Note on trunk-resolution .*$", core, re.MULTILINE)
+    assert "snippet above is duplicated verbatim" in note
+    assert core.index("BASE=$(git symbolic-ref") < core.index(note)
+    assert "a second form in `review-plan/references/dispatch.md`" in note
+    assert "scripts/check-trunk-snippet-parity.sh" in note
+    copies = [text for text in _references(home).values() if "Note on trunk-" in text]
+    assert not copies
+
+
+@BOTH_MIRRORS
+def test_no_shortened_persist_command_looks_runnable(mirror: str) -> None:
+    """Every fence or inline command that calls the script has its required flags."""
+    home = ROOT / "plugins" / mirror / "skills/deep-review"
+    needed = ("--base-commit", "--head-commit", "--diff-hash", "--review-focus-hash")
+    full = 0
+    for path in [home / "SKILL.md", *_step_files(home / "SKILL.md")]:
+        text = path.read_text()
+        for call in re.findall(r"persist-deep-review-state\.sh\"? --[^\n`]*", text):
+            full += 1
+            assert all(flag in call for flag in needed), f"{path.name}: {call}"
+    assert full == 1
+
+
+def test_the_header_of_the_persist_file_says_when_to_read_it() -> None:
+    """Only the Claude mirror keeps the persist command in report.md."""
+    header = _raw("skein", "deep-review/references/report.md").splitlines()[0]
+    assert "read before the first checkpoint and before" in header
+
+
+@BOTH_MIRRORS
+def test_the_terminal_pointer_says_which_file_builds_the_summary_table(
+    mirror: str,
+) -> None:
+    """The Claude mirror moved the table out of the core; the Codex one did not."""
+    core = ROOT / "plugins" / mirror / "skills/review-gauntlet/SKILL.md"
+    pointer = _pointers(core)["references/terminal.md"]
+    command = 'findings-ledger.sh --table --ledger "$ledger_path")"'
+    in_core = command in re.sub(BLOCK, "", core.read_text())
+    assert in_core != (command in _references(core)["terminal"])
+    assert ("are in this core under Convergence Algorithm." in pointer) == in_core
+    assert ("the final summary with its per-finding table," in pointer) != in_core
+
+
+@BOTH_MIRRORS
+def test_a_failed_report_capture_removes_its_files(mirror: str) -> None:
+    """The rule holds for every --report run, so it stands next to the capture."""
+    text = _raw(mirror, "deep-review/references/reconcile.md")
+    (rule,) = [line for line in text.splitlines() if "envelope capture fails" in line]
+    for part in (
+        "envelope capture fails before the hook runs, immediately remove the exact",
+        "If the suppress-keys file already exists, remove its exact recorded path too.",
+        "stop the report workflow",
+        "leave cleanup to the hook",
+    ):
+        assert part in rule
+    assert text.index('report_envelope="$(mktemp') < text.index(rule)
+
+
+@BOTH_MIRRORS
+def test_triage_reads_the_stop_branch_check_before_it_needs_it(mirror: str) -> None:
+    text = _raw(mirror, "review-gauntlet/references/post-stop-triage.md")
+    (escalate,) = re.findall(r"^3\. .*$", text, re.MULTILINE)
+    (fix,) = re.findall(r"^4\. .*$", text, re.MULTILINE)
+    check = "stop branch check in `references/resume.md`"
+    assert escalate.index(check) < escalate.index("call `--escalate")
+    assert fix.index(check) < fix.index("Apply the branch check")
+    assert "use the stop branch check. If the entry has `stop_branch`" in _raw(
+        mirror, "review-gauntlet/references/resume.md"
+    )
+    assert "A fresh run does not need" not in _raw(mirror, "review-gauntlet/SKILL.md")
+
+
+@BOTH_MIRRORS
+def test_a_resume_names_where_the_attempt_boundary_is_defined(mirror: str) -> None:
+    core = _raw(mirror, "deep-review/SKILL.md")
+    home = "continue" if mirror == "skein" else "dispatch"
+    rules = [rule for rule in core.split("\n- ") if "same-HEAD resume" in rule]
+    assert any(
+        f"(references/{home}.md)" in rule and "`--from-attempt architecture:N`" in rule
+        for rule in rules
+    )
+    assert "Pass `--from-attempt architecture:N` on every collector call" in _raw(
+        mirror, f"deep-review/references/{home}.md"
+    )
+
+
 def test_step_scripts_are_sourced_and_their_functions_named() -> None:
     """A step file only defines functions, so sourcing it alone does nothing."""
     scripts = sorted(ROOT.glob("plugins/*/skills/*/steps/*.sh"))
@@ -390,13 +760,6 @@ def test_step_scripts_are_sourced_and_their_functions_named() -> None:
             assert any(re.search(rf"\b{name}\b", text) for text in texts), (
                 f"{script}: no instruction names {name}"
             )
-
-
-def _raw(mirror: str, path: str) -> str:
-    return (ROOT / "plugins" / mirror / "skills" / path).read_text()
-
-
-BOTH_MIRRORS = pytest.mark.parametrize("mirror", ["skein", "skein-codex"])
 
 
 @BOTH_MIRRORS
@@ -426,7 +789,7 @@ def test_review_plan_asks_before_it_fixes_and_fixes_before_it_writes(
     ) in triage
     assert "Step 7 issues the `yes`/`waive`/`no` marker prompt" in triage
     question = marker.index("> Are findings addressed? (`yes` / `waive` / `no`)")
-    fixes = marker.index("On `yes` or `waive`, complete Step 6.5 first if enabled")
+    fixes = marker.index("On `yes` or `waive`, if Step 6.5 is enabled, ")
     assert question < fixes < marker.index('write-review-marker.py "<reviewed-plan>')
     assert "resume Step 7 with the acceptance or waiver already obtained" in applier
     for text in (_raw(mirror, "review-plan/SKILL.md"), triage, marker, applier):
@@ -522,6 +885,57 @@ def test_assembler_rejects_a_missing_step_file(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert result.stdout == ""
     assert "gone.md" in result.stderr
+
+
+BEGIN_X = "<!-- BEGIN REFERENCE: references/x.md -->"
+BEGIN_Y = "<!-- BEGIN REFERENCE: references/y.md -->"
+END = "<!-- END REFERENCE -->"
+
+
+@pytest.mark.parametrize(
+    ("lines", "want", "problem"),
+    [
+        (["a", BEGIN_X, "p", END, "b"], ["a", "x", "b"], ""),
+        ([BEGIN_X, END], ["x"], ""),
+        (
+            [BEGIN_X, "p", END, "b", BEGIN_Y, "p", END],
+            ["x", "b", "y"],
+            "",
+        ),
+        ([BEGIN_X, "p", BEGIN_Y, "p", END, "b"], None, "inside the open block"),
+        ([BEGIN_X, "p", BEGIN_Y, "p", END, "b", END], None, "inside the open block"),
+        ([BEGIN_X, BEGIN_X, END], None, "inside the open block"),
+        ([END, "b"], None, "without a BEGIN"),
+        ([BEGIN_X, "p", END, "b", END], None, "without a BEGIN"),
+        ([BEGIN_X, "p"], None, "unterminated block"),
+        ([BEGIN_X, "p", END, BEGIN_Y, "p"], None, "unterminated block"),
+    ],
+)
+@pytest.mark.parametrize("place", ["core", "reference"])
+def test_assembler_reads_only_paired_markers(
+    tmp_path: Path, lines: list[str], want: list[str] | None, problem: str, place: str
+) -> None:
+    references = tmp_path / "references"
+    references.mkdir()
+    for name in ("x", "y"):
+        (references / f"{name}.md").write_text(
+            f"<!-- reference: {name} -->\n\n{name}\n"
+        )
+    text = "\n".join(lines) + "\n"
+    if place == "reference":
+        (references / "z.md").write_text(f"<!-- reference: z -->\n\n{text}")
+        text = "{{> references/z.md}}\n"
+    skill = tmp_path / "SKILL.md"
+    skill.write_text(text)
+    result = subprocess.run(
+        [sys.executable, ASSEMBLE, skill], capture_output=True, text=True, check=False
+    )
+    if want is not None:
+        assert result.stdout.splitlines() == want, result.stderr
+    else:
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert problem in result.stderr
 
 
 CLAUDE_ROOT = '"${CLAUDE_PLUGIN_ROOT}"/skills/s'

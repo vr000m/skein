@@ -55,25 +55,25 @@ Every release has the title `<repo> vX.Y.Z — <highlight>` and a fixed body ord
 <!-- BEGIN REFERENCE: references/step-3-compose.md -->
 ### Step 3: Compose Title and Body
 
-**read [references/step-3-compose.md](references/step-3-compose.md)** before you draft anything.
+**Before you draft anything, read [references/step-3-compose.md](references/step-3-compose.md) and [references/step-5-tag.md](references/step-5-tag.md).** Read the Step 5 file for its TMPDIR and scratch-file contract only. Run no Step 5 command before the Step 4 confirmation.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/step-4-confirm.md -->
 ### Step 4: Confirm Before Mutating
 
-**read [references/step-4-confirm.md](references/step-4-confirm.md).** Show the exact plan and wait for the user's explicit yes. No tag push and no release write happens before it. A confirmation lost to compaction does not count: ask again.
+**read [references/step-4-confirm.md](references/step-4-confirm.md).** For the ordinary live-tip New-tag manifest check, also read the manifest discovery rule in [references/preflight.md](references/preflight.md) before the check. Show the exact plan and wait for the user's explicit yes. No tag push and no release write happens before it. A confirmation lost to compaction does not count: ask again.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/step-5-tag.md -->
 ### Step 5: Create or Re-Sync the Tag
 
-**Only after the Step 4 confirmation, read [references/step-5-tag.md](references/step-5-tag.md)** and follow it exactly. Never move an existing tag silently.
+**Only after the Step 4 confirmation, run Step 5.** Read [references/step-5-tag.md](references/step-5-tag.md) again if it is no longer visible, then follow it exactly. Never move an existing tag silently.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/step-6-publish.md -->
 ### Step 6: Create or Edit the Release
 
-**read [references/step-6-publish.md](references/step-6-publish.md)** before any `gh release` write.
+**read [references/step-6-publish.md](references/step-6-publish.md)** before any `gh release` write. Read [references/step-5-tag.md](references/step-5-tag.md) again if its re-verification or scratch rules are no longer visible.
 <!-- END REFERENCE -->
 
 <!-- skein:audit-mode -->
@@ -92,7 +92,7 @@ Audit Mode inherits both data boundaries even though it runs standalone: every h
 <!-- BEGIN REFERENCE: references/audit-classify.md -->
 ### Steps A1, A2, A2.5 and A3: Inventory, Classify, Infer, Report
 
-**In Audit Mode, read [references/audit-classify.md](references/audit-classify.md).** Before you run its commands, read [references/step-2-repository.md](references/step-2-repository.md) for the pinned executables and closed environments, [references/step-1-target.md](references/step-1-target.md) for the template rules, and [references/step-3-compose.md](references/step-3-compose.md) for Step A2's recovery and exclusion rules.
+**In Audit Mode, read [references/audit-classify.md](references/audit-classify.md).** Before you run its commands, read [references/step-2-repository.md](references/step-2-repository.md) for the pinned executables and closed environments, [references/step-1-target.md](references/step-1-target.md) for the template rules, [references/canonical-format.md](references/canonical-format.md) for the title and body rules, and [references/step-3-compose.md](references/step-3-compose.md) for Step A2's recovery and exclusion rules.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/audit-fix.md -->

@@ -20,7 +20,7 @@ check-sync:
 check-prompt-parity:
     ./scripts/check-prompt-parity.sh
 
-# Verify the trunk-resolution snippet is byte-identical across SKILL.md copies
+# Verify each form of the trunk-resolution snippet is byte-identical across its copies
 check-trunk-snippet-parity:
     ./scripts/check-trunk-snippet-parity.sh
 

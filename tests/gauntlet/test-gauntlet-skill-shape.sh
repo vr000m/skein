@@ -1597,7 +1597,7 @@ assert_not_grep "$CODEX_SKILL_MD" 'run_id=.*\. "\$SKILL_DIR"/lib/gauntlet-common
 	"Codex mirror: run-id derivation does not re-source gauntlet-common.sh"
 assert_grep_fixed "$CODEX_SKILL_MD" 'Run this step after every terminal ledger decision, after the prepared quick-mode round, and after a seam-tripwire escalation, which has no ledger token.' \
 	"Codex mirror: terminal sink intro includes the seam-tripwire trigger"
-assert_grep_fixed "$CODEX_SKILL_MD" 'set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`, run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`. Then run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1' \
 	"Codex mirror: seam-tripwire handback is sidecar-only, renders requested reports, and follows the structural halt"
 assert_grep_fixed "$CODEX_SKILL_MD" '[[ -n "${design_delta_sidecar_reason:-}" ]]' \
 	"Codex mirror: seam-tripwire mode forces the sink away from tracked plans"
@@ -1635,7 +1635,7 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'dispatch one follow-up fixer in the same ro
 	"Codex mirror: Guardrail 8 has one defined follow-up dispatch"
 assert_grep_fixed "$CODEX_SKILL_MD" 'Proceed to the ledger call with only the durable tally the repository confirms' \
 	"Codex mirror: incomplete Guardrail 8 work has defined ledger accounting"
-assert_grep_fixed "$CODEX_SKILL_MD" 'set `design_delta_quick_round="$round_n"` and run the terminal design delta sink before returning' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'Set `design_delta_quick_round="$round_n"` and run the terminal design delta sink before returning' \
 	"Codex mirror: quick-mode fixer deltas reach the terminal sink"
 assert_grep_fixed "$CODEX_SKILL_MD" 'prepare_quick_design_delta_state() {' \
 	"Codex mirror: quick mode has executable ledger startup wiring"
@@ -2099,7 +2099,7 @@ assert_not_grep "$SKILL_MD" 'for report in "\$run_dir"/round-\*' \
 	"Claude mirror: sink never globs round directories (stale rounds would leak deltas)"
 assert_grep_fixed "$SKILL_MD" 'Run this step after every terminal ledger decision, and after a seam-tripwire escalation, which has no ledger token.' \
 	"Claude mirror: terminal sink intro includes the seam-tripwire trigger"
-assert_grep_fixed "$SKILL_MD" 'Only when that matching seam'"'"'s own stored `redesign_dispatched` is true and the seam moves again, set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`, run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1'"'"'s structural halt does; this adds no ledger token and changes neither the ledger'"'"'s counts nor the convergence decision.' \
+assert_grep_fixed "$SKILL_MD" 'Only when that matching seam'"'"'s own stored `redesign_dispatched` is true and the seam moves again, Read `references/terminal.md` and set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`. Then run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1'"'"'s structural halt does; this adds no ledger token and changes neither the ledger'"'"'s counts nor the convergence decision.' \
 	"Claude mirror: seam-tripwire handback is keyed to the matching seam"
 assert_grep_fixed "$SKILL_MD" '[[ -n "${design_delta_sidecar_reason:-}" ]]' \
 	"Claude mirror: seam-tripwire mode forces the sink away from tracked plans"
@@ -2733,7 +2733,7 @@ record with current HEAD|"$SKILL_DIR"/lib/root-cause-stop.sh --record --head-oid
 step 1 reads --show|"$SKILL_DIR"/lib/root-cause-stop.sh --show --key K --ledger "$ledger_path"
 step 2 scope check|"$SKILL_DIR"/lib/root-cause-stop.sh --scope-check --key K --plan <path> --ledger "$ledger_path"
 active decision records selected|"$SKILL_DIR"/scripts/decisions-active.sh
-triage fixer dispatch|On success, dispatch one clean-context fixer with `spawn_agent`
+triage fixer dispatch|On success, read [the normal worker dispatch contract](worker-dispatch.md) and dispatch one clean-context fixer with `spawn_agent`
 triage report persisted|"$SKILL_DIR"/lib/root-cause-stop.sh --write-triage-report --round N --ledger "$ledger_path"
 epoch set by the close|The close helpers set `epoch_floor` to the next round under the stop lock.
 post-triage repair reads prepared state|It repairs a missing next epoch and, for a fixer, resets stale seam state.
@@ -3013,7 +3013,7 @@ round field rule|Round fields must be positive integers of at most 15 digits wit
 record takes the live HEAD|`--record` requires its supplied `--head-oid` to equal `git rev-parse --verify HEAD` in the ledger checkout.
 record HEAD from the bound checkout|using HEAD from `gauntlet_clean_git -C "$checkout_root" rev-parse --verify HEAD`.
 reopened stop closes by fixer only|A reopened stop may close only through the fixer path or a subsequent escalation and waiver.
-triage guards the checkout|Apply the checkout guard from Target and Resume Ledger before entering triage and before any later stop-state mutation, including escalation and pre-commit.
+triage guards the checkout|the checkout guard in `references/target-and-resume.md` if it is no longer visible. Apply it before entering triage and before any later stop-state mutation, including escalation and pre-commit.
 concrete cluster paths selected|include every concrete file from the `--show` cluster, even if covered by a directory scope token.
 selector runs in the checkout|CDPATH='' cd -- "$checkout_root" || exit 1
 selector runs scrubbed|gauntlet_clean_command

@@ -100,7 +100,7 @@ conduct --autonomous <plan-path>
 Before any phase runs, validate:
 
 <!-- BEGIN REFERENCE: references/preflight.md -->
-**Before any phase runs, read [references/preflight.md](references/preflight.md)** and complete its five checks: plan path, review marker, pre-commit health, state file load, phase parsing. A failed check stops the run.
+**Before any phase runs, read [references/preflight.md](references/preflight.md)** and complete its five checks: plan path, review marker, pre-commit health, state file load, phase parsing. Read [references/state-file.md](references/state-file.md) before loading state. A failed check stops the run.
 <!-- END REFERENCE -->
 
 ## Per-Phase Workflow

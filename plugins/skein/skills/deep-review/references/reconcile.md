@@ -40,6 +40,8 @@ After every lens subagent has returned (Step 2) and before the report is emitted
 
 All operative invocations below use `${CLAUDE_PLUGIN_ROOT}/skills/deep-review/scripts/…`. If `${CLAUDE_PLUGIN_ROOT}/skills/deep-review/scripts/` is absent, **abort with a clear error** — never fall back to applying fixes by hand or running an unbundled script. The gated applier's safety contract (mandatory `--test-cmd`, one test run per fix, blob restore on failure without touching `HEAD`) holds only when the bundled applier runs.
 
+Before collecting, Read [dispatch.md](dispatch.md) if its collector flags are no longer visible. Before rendering, Read [Step 5](report.md#5-present-findings) for the report template.
+
 Procedure:
 
 1. **Collect lens output as JSON-Lines.** Produce the stream from disk: `"${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/collect-lens-results.sh --root "<repo-root>" --skill deep-review --run-id "<run_id>" --expected-file "<repo-root>/.deep-review/lenses/<run_id>/expected.json" [--attempts "<lens>:<n>" ...] [--from-attempt "architecture:<N>"] --findings-jsonl > findings.jsonl` — the collector emits exactly the GENERIC block's `{lens, severity, category, file, line, summary, evidence, suggestion}` shape, restoring the `lens` key and splitting `location` into `file`/`line`. Never hand-assemble this file from lens replies. Errored or timed-out lenses are tracked separately for the report header (per the GENERIC block); on-disk findings from a `partial`/`timed_out` lens are still included in this stream (recovering them is the point of the disk-first design) — only their non-terminal lens *status* is excluded from feeding the report header as if the lens fully completed.
@@ -71,7 +73,7 @@ Procedure:
    "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/audit-auto-fix-eligibility.sh --skill deep-review <envelope> > "$report_envelope"
    ```
 
-   Then use that file as the audited envelope for the rest of the run. Step 5.5 deletes it. The capture is the same in any order of Step 4 and Step 4.5, because the report step runs after both. If the audit command fails, immediately remove the exact envelope path printed by `mktemp` and stop the report workflow.
+   Then use that file as the audited envelope for the rest of the run. Step 5.5 deletes it. The capture is the same in any order of Step 4 and Step 4.5, because the report step runs after both. If any command after the envelope capture fails before the hook runs, immediately remove the exact envelope path recorded from `mktemp`. If the suppress-keys file already exists, remove its exact recorded path too. Then stop the report workflow. On the normal path, leave cleanup to the hook.
 
    **Schema lockstep (outside the GENERIC block):** `scripts/render-report.py` is a third consumer of the v2 envelope, next to `scripts/reconcile-findings.sh` (producer) and `scripts/render-reconciled-report.sh` (consumer). It asserts `schema_version == 2` on envelopes. When the envelope shape changes, bump the version in lockstep in all three.
 4. **Render the annotated JSON into the report template.** Use the report template in [Step 5](report.md#5-present-findings): the `Reconciliation:` summary line is populated from the script's `summary` block; each finding renders the `Lenses:` field (always populated, sorted alphabetically and deduped); merged findings whose same-`(file, line)`-different-category counterparts appear in the script's `related` block render the `Related findings:` subsection.

@@ -2,7 +2,7 @@
 
 ### Detection priority
 
-The gate resolves the CI command in this order. Workflows under `.github/workflows/` are intentionally NOT in scope — they require external tooling like `act` to run locally and would produce confusing soft-dep fall-through.
+The gate resolves the CI command in this order. Workflows under `.github/workflows/` are intentionally NOT in scope — they require external tooling like `act` to run locally and would produce confusing soft-dep fall-through. When `--ci-cmd` is absent, Read the `just` and Make probes in Step 2b of `references/phase-loop.md` before detecting the local entrypoint.
 
 1. `just ci` — local `justfile` or `Justfile` at repo root with an active `ci` recipe callable without arguments, using the same parser probe as Step 2b.
 2. `make ci` — `Makefile` at repo root with a `ci:` rule, using the same Make probe as Step 2b.

@@ -28,7 +28,7 @@ This file is the short core of the skill. The detail of each step lives in `refe
 4. Apply trivial fixes, then dispatch one isolated fixer subagent and verify its claims (`references/guardrails.md`).
 5. Print the status rows, append the round, then run the root-cause check (`references/root-cause-stop.md`).
 6. Follow the ledger's decision: `continue`, `restart`, `confirm`, or a terminal token (Convergence Algorithm, below). `convergence-ledger.sh` decides, not you. The cap is 10 rounds.
-7. On any end of the loop, run the terminal steps (`references/terminal.md`). On an open root-cause stop, run triage (`references/post-stop-triage.md`).
+7. On any end of the loop, run the terminal steps (`references/terminal.md`). On an open root-cause stop, run triage (`references/post-stop-triage.md`; on resume, from the stop row in `references/resume.md`).
 
 ## When to Run
 
@@ -146,19 +146,19 @@ After the fixer batch returns (see [Guardrails](references/guardrails.md#guardra
 <!-- BEGIN REFERENCE: references/post-stop-triage.md -->
 ### Post-stop triage
 
-**Only when a root-cause stop is open** (`pending_triage` or `escalated`), Read [references/post-stop-triage.md](references/post-stop-triage.md) and follow it from its step 1. Most runs never need it.
+**Only when a root-cause stop is open** (`pending_triage` or `escalated`), Read [references/post-stop-triage.md](references/post-stop-triage.md) before entering triage. Start at step 1 unless the resume row routes to another step. Most runs never need it.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/resume.md -->
 ### Resume Decision Table
 
-**On `--resume`, `--repair-triage`, or an auto-chain entry that finds a ledger**, Read [references/resume.md](references/resume.md) before you route the stop record or run a gate. A fresh run does not need it.
+**On `--resume`, `--repair-triage`, or an auto-chain entry that finds a ledger**, Read [references/resume.md](references/resume.md) before you route the stop record or run a gate.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/guardrails.md -->
 ## Guardrails
 
-**Before the first applier run or fixer dispatch of a run, Read [references/guardrails.md](references/guardrails.md).** Fill every fixer brief from that text, never from memory. The nine rules in one line each:
+**Before the first applier run, fixer dispatch or quarantine write of a run, Read [references/guardrails.md](references/guardrails.md).** Fill every fixer brief from that text, never from memory. The nine rules in one line each:
 
 1. A finding that conflicts with the design intent is never auto-fixed. Quarantine it when `local`, halt when `structural`.
 2. Fix everything else, whatever its confidence. Run the trivial applier before the fixer, and apply the seam tripwire before dispatch.

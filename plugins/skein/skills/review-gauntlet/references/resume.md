@@ -1,10 +1,12 @@
-<!-- reference: resume routing, read only when an existing ledger is resumed -->
+<!-- reference: resume routing and the stop branch check used in triage -->
 
 ### Resume Decision Table
 
-After the read-only peek validates the ledger, apply the checkout guard from Target and Resume Ledger to the selected ledger for every resume entry, including implicit auto-chain resume. Use its canonical path and route the guarded stop record before any `review_scope` comparison. Use its open stop first. Otherwise use the applicable closed-stop row. Rerun `--check` on a non-terminal ledger before any gate when that row leaves the check applicable. The direct `--resume --ledger <path> --target <target>` entry requires an open stop at entry. The `--repair-triage` form selects the supplied ledger for the last-round `triaged` row.
+Read the checkout guard and scope comparison in `references/target-and-resume.md` if they are no longer visible. After the read-only peek validates the ledger, apply the checkout guard to the selected ledger for every resume entry, including implicit auto-chain resume. Use its canonical path and route the guarded stop record before any `review_scope` comparison. Use its open stop first. Otherwise use the applicable closed-stop row. Rerun `--check` on a non-terminal ledger before any gate when that row leaves the check applicable. The direct `--resume --ledger <path> --target <target>` entry requires an open stop at entry. The `--repair-triage` form selects the supplied ledger for the last-round `triaged` row.
 
 For the open stop or the last-round `triaged` or `waived` entry selected for continuation, use the stop branch check. If the entry has `stop_branch`, require `git symbolic-ref HEAD` in the stop's checkout to succeed and equal `refs/heads/<stop_branch>` exactly. Run that check and the resume HEAD and reachability checks through `gauntlet_clean_git` in the validated ledger checkout root. Refuse recovery on a mismatch or detached HEAD before any state write or gate. Legacy entries without `stop_branch` skip this check. The stop-answer path never compares `review_scope`. The helpers independently enforce the stop branch for `--begin-triage`, `--reopen`, `--write-triage-report`, `--commit-triage` and `--mark-triaged`. The same check applies to `--escalate` and `--resolve`. A moved HEAD on the same branch follows the interruption rows below.
+
+Before routing an open stop, Read `references/post-stop-triage.md`. If a row needs to record a stop, first Read the recording rules in `references/root-cause-stop.md`.
 
 Stop mutators and ledger writers share a per-ledger lock at `.root-cause-stop.lock/<ledger-basename>` beside the ledger. The `.root-cause-stop.lock` directory and its contents, and the ledger name `.root-cause-stop.lock.json`, are reserved in every letter case. If either refuses because that lock exists, a stop mutator refuses because `.root-cause-stop.tmp` or `round-N/.triage-report-<12hex>.tmp` exists, or a seam reset refuses because `.seam-tripwire.tmp` exists, the operator confirms that no gauntlet or helper process is running and that the exact path is untracked in the ledger checkout, then removes the stale lock directory and its holder token, or the stale temporary file, and resumes.
 
@@ -29,7 +31,7 @@ For ledger-only resume, apply the usual `review_scope` comparison before any `--
 | exit 0 + `confirm` | Run the confirm-pass gate sequence before returning to the full loop. |
 | exit 0 + `no-rounds` | Treat the existing empty ledger as a fresh run and start at gate 1 without reinitializing it. |
 | exit 4 | Missing ledger: stop and tell the operator there is nothing to resume for the resolved target. |
-| exit 5 | Terminal ledger (`success`, `success_with_quarantine`, `regression`, `cap`, or `non-converge`): rebuild the findings table, report the existing terminal token and return without running gates (then run the [terminal report step](terminal.md#terminal-report-step---report-only) if `--report` was passed). |
+| exit 5 | Terminal ledger (`success`, `success_with_quarantine`, `regression`, `cap`, or `non-converge`): Read `references/terminal.md`, rebuild the findings table, report the existing terminal token and return without running gates (then run the [terminal report step](terminal.md#terminal-report-step---report-only) if `--report` was passed). |
 | any other non-zero exit | Stop and surface the script error; do not run gates against an ambiguous ledger. |
 
 ### What Resume Cannot Restore

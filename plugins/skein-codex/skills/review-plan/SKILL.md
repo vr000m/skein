@@ -27,7 +27,7 @@ Prefer parallel `spawn_agent` dispatch: one worker per lens, each with clean con
 - the full plan content
 - the extracted `## Review Focus` content, or `None provided.`
 - repo-root checklist material such as `AGENTS.md` review checklist text when available
-- the lens prompt body below
+- the lens prompt body in the corresponding `references/lens-*.md` template
 
 Close every spawned lens agent after its final report is captured. Keep an agent open only if the run is intentionally paused and you expect to resume that exact worker later.
 
@@ -121,7 +121,7 @@ Only after the user has reviewed and addressed the findings (or explicitly decid
 <!-- BEGIN REFERENCE: references/auto-fix.md -->
 ### Step 6.5: Apply Trivial Auto-Fixes (opt-in)
 
-**Only with `--auto-fix=trivial`**, read [references/auto-fix.md](references/auto-fix.md). Ask for acceptance using Step 7 before running the bundled applier. Without the flag, do not edit the plan body outside step 6.4.
+**Only with `--auto-fix=trivial`**, read [references/auto-fix.md](references/auto-fix.md). Ask for acceptance using Step 7 before running the bundled applier. Read [references/marker.md](references/marker.md) before asking, including with `--batch`. Without the flag, do not edit the plan body outside step 6.4.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/marker.md -->

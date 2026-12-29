@@ -2,7 +2,7 @@
 
 ### Detection Priority
 
-Detection is local-only:
+Detection is local-only. When `--ci-cmd` is absent, read the `just` and Make probes in Step 2b of `references/phase-loop.md` before detecting the local entrypoint. Check these entrypoints in order:
 
 1. `just ci` from a local `justfile` or `Justfile` with an active `ci` recipe callable without arguments, using the same parser probe as Step 2b.
 2. `make ci` from a `Makefile` with a `ci:` target, using the same Make probe as Step 2b.
