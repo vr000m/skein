@@ -971,8 +971,8 @@ for dec_entry in "${DECISION_SKILLS[@]}"; do
 		decision_has "$dec_arch" 'a record binds only if at least one of its `Applies to` globs matches a file changed in the diff you review; otherwise ignore it' \
 			"the architecture prompt tells the lens to ignore a record whose globs match no changed file (option b)"
 		decision_has "$dec_arch" '^\{\{DECISIONS_OMITTED\}\}$' "the architecture prompt carries the omitted-records line"
-		decision_has "$dec_all" 'then it is `Decision records omitted: N of M active records shown; coverage is partial.`' \
-			"a truncation passes its count into the prompt"
+		decision_has "$dec_all" 'is empty unless stderr carries that truncation line and the recipe passes the selection file. In that case it is `Decision records omitted: N of M active records shown; coverage is partial.`' \
+			"a truncation passes its count into the prompt, only with the records it counts"
 		decision_lacks "$dec_all" 'decision-paths|--paths-stdin|SKEIN_PATHS|lens-diff' \
 			"no path derivation, decision-paths file or path here-document remains (option b)"
 		decision_has "$dec_all" 'lists any entry or fails, print `Decision records: working tree has uncommitted changes under docs/decisions`' \
@@ -1014,14 +1014,15 @@ for dec_entry in "${DECISION_SKILLS[@]}"; do
 	decision_lacks "$dec_all" 'exec "\$1" -- "\$\{p\[@\]\}"' "no path reaches the selector's command line"
 	decision_lacks "$dec_all" 'mkdir -p "\$LENS_DIR"' "the snippet never creates the lens directory itself"
 	decision_lacks "$dec_all" 'mapfile|readarray|\$\{[^}]*,,' "the selector call runs on bash 3.2"
-	decision_has "$dec_all" 'Exit `0` with empty output means no record applies, a genuine result' "an empty match is genuine"
-	decision_has "$dec_all" 'Exit `3`, any other non-zero exit, a missing selector' "exit 3 or an unavailable selector is degraded coverage"
+	decision_has "$dec_all" 'A readable empty selection with exit `0` means no record applies, a genuine result' "an empty match is genuine"
+	decision_has "$dec_all" 'Exit `3`, any other non-zero exit,( or)? a missing selector(, or a plan that names no paths)? means coverage is missing or degraded: print `Decision records: degraded \(<reason>\)`' "exit 3 or an unavailable selector is degraded coverage"
 	decision_has "$dec_all" 'which the selector reports on stderr as `decisions-active.sh: DECISIONS-TRUNCATED: N of M records shown`' "truncation is exit 3, reported on stderr"
-	decision_has "$dec_all" 'Judge coverage by `selector-exit=` alone, never by the file'"'"'s text, which is record text' "coverage comes from the exit status, never record text"
+	decision_has "$dec_all" 'Judge coverage by `selector-exit=` and the recipe'"'"'s readability check, never by the file'"'"'s text, which is record text' "coverage comes from the exit status and the readability check, never record text"
+	decision_lacks "$dec_all" 'Judge coverage by `selector-exit=` alone' "no rule calls an unreadable selection full coverage"
 	decision_has "$dec_all" '`selector-output=` names the file only when `selector-exit=` is `0` or `3`' "the output file is read only after exit 0 or 3"
 	decision_lacks "$dec_all" 'final `DECISIONS-TRUNCATED:` line' "no rule reads a truncation line out of the record text"
 	decision_has "$dec_all" 'Never report that as "no applicable decisions"' "degraded coverage is never no applicable decisions"
-	decision_has "$dec_all" 'reuse the same block for every attempt of the [Aa]rchitecture [Ll]ens, including a respawn' "a retry reuses the same block"
+	decision_has "$dec_all" 'reuse the same selection file for every attempt of the [Aa]rchitecture [Ll]ens, including a respawn' "a retry reuses the same selection"
 	# Both mirrors refresh architecture on every same-scope resume and fence off
 	# its earlier attempts, so a stale or vanished record cannot linger.
 	decision_has "$dec_all" 'Re-run architecture over all its assigned units, even if it completed and the fresh selection is empty' \

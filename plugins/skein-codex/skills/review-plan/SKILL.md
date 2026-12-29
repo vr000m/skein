@@ -93,7 +93,7 @@ Read the full snapshot. Extract:
 - Review Focus (if present, including any explicit spec or RFC references)
 - Any stated constraints
 
-Supply that snapshot to every renderer call in the run for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent. Audit, edit and sign the live plan.
+Supply that snapshot to every renderer call in the run for the full plan text. The five lenses also use it for the Review Focus section. The renderer uses `None provided.` when that section is absent, empty or ambiguous, and says so. Audit, edit and sign the live plan.
 
 Use the checklist input from the dispatch recipe. Keep parent conversation history out of the lens inputs.
 

@@ -85,7 +85,7 @@ Before doing anything else — and **before writing or updating `.deep-review/la
    ```
    The halt fires **before** any `.deep-review/latest-codex.json` write. A subsequent `--continue` from a feature branch must not be poisoned by a prior aborted trunk invocation.
 
-> **Note on trunk-resolution snippet duplication.** The `git symbolic-ref refs/remotes/origin/HEAD` + main/master fallback snippet above is duplicated verbatim from `update-docs/SKILL.md`. SKILL.md files are prose prompts with no include mechanism in this repo, so duplication is the available pattern. `review-plan` deliberately uses a second form in `review-plan/references/dispatch.md`: it resolves a trunk commit and never puts a branch name in a shell word. This skill's dispatch recipe resolves its checklist commit the same way, against the reviewed head. `scripts/check-trunk-snippet-parity.sh` compares the branch-name form in `update-docs` and `deep-review` and the commit-based forms between the two mirrors of `review-plan` and of `deep-review`.
+> **Note on trunk-resolution snippet duplication.** The `git symbolic-ref refs/remotes/origin/HEAD` + main/master fallback snippet above is duplicated verbatim from `update-docs/SKILL.md`. Shared text cannot be included across skills at run time. `review-plan` deliberately uses a second form in `review-plan/references/dispatch.md`: it resolves a trunk commit and never puts a branch name in a shell word. This skill's dispatch recipe resolves its checklist commit the same way, against the reviewed head. `scripts/check-trunk-snippet-parity.sh` compares the branch-name form in `update-docs` and `deep-review` and the commit-based forms between the two mirrors of `review-plan` and of `deep-review`.
 
 ## Review Focus
 
@@ -121,6 +121,8 @@ reasoning-effort hints instead of version-pinned model names.
 ## Pre-Dispatch Banner
 
 **Before spawning any lens subagents**, print the resolved-range banner. This is the "Confirm scope before dispatch" gate — the banner output is the proceed signal.
+
+Before counting commits or files for a local Git range, follow the range and file quoting rules in [Orchestration](references/dispatch.md#orchestration).
 
 Resolve the diff range based on the current mode:
 

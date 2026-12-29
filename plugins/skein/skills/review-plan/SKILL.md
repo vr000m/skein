@@ -94,7 +94,7 @@ Read the full snapshot. Extract:
 - Acceptance criteria
 - Any stated constraints
 
-Supply that snapshot to every renderer call in the run for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent. Audit, edit and sign the live plan.
+Supply that snapshot to every renderer call in the run for the full plan text. The five lenses also use it for the Review Focus section. The renderer uses `None provided.` when that section is absent, empty or ambiguous, and says so. Audit, edit and sign the live plan.
 
 Use the checklist input from the dispatch recipe. Keep parent conversation history out of the lens inputs. The checklist is how prior `won't-fix` / `analysis-error` dispositions get honoured; mirroring deep-review's suppression contract here means a finding the user already dismissed is not re-flagged on every run.
 

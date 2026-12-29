@@ -21,7 +21,7 @@ Procedure:
    — rebuilt by concatenation, never appended in place (`cat findings-lenses.jsonl findings-contradiction.jsonl > findings.jsonl`)
    — which is what makes a Step 3.5 retry idempotent by construction. When a finding cites a specific
    plan line (most assumptions, architecture, and sequencing findings quote one in their evidence),
-   set `file` to the plan path and `line` to that line so corroborating lenses reconcile into one
+   set `file` to the live plan's path, never the snapshot's, and `line` to that line so corroborating lenses reconcile into one
    finding; leave `file`/`line` empty only when the finding genuinely has no plan-location anchor (the
    reconciler then keeps each such finding distinct rather than collapsing them — see the GENERIC block).
 2. **Pipe through `scripts/reconcile-findings.sh` (reconciliation pass A).** This script is the single source of truth for the merge rule, the canonical sort order, and the related-findings cross-reference logic. Pass A serves two jobs: fail-fast validation of the five-lens JSON-Lines before Step 3.5's dispatch, and producing the designated fallback envelope if Step 3.5 errors, times out, or degrades the stream (see Architecture Decisions, "Decision (grilled): pass A is fail-fast validation and the Step 3.5 fallback envelope" in the contradiction-step dev plan). Invoke it with the literal command, reading the immutable `findings-lenses.jsonl` and redirecting the envelope to `reconciled-pass-a.json`:
@@ -38,17 +38,18 @@ Inherit the harness-selected model; request `reasoning_effort=high` when support
 
 2.5. **Detect Contradictions.** A single `spawn_agent` worker with clean context, dispatched **post-reconciliation, not parallel** — not a sixth roster lens, and never dispatched alongside the Step 2 five. Fan-out does not apply here: this is one agent, run after all five lenses have returned and pass A has validated their stream, and before sub-step 3's auto-fix audit. Same isolation contract as the Step 2 lenses: no parent conversation history, only the plan snapshot and the raw pre-merge findings stream. If `spawn_agent` is unavailable, run the same prompt sequentially in-session and label it **best-effort isolation**, matching the existing five-lens fallback convention.
 
-   Render the prompt with the bundled script, as for the lenses, and send the worker only the instruction to read the printed file (use the worker message in [dispatch.md](dispatch.md)):
+   Render the prompt with the bundled script, as for the lenses, and use the [worker message in dispatch.md](dispatch.md) for the printed file:
 
    ```bash
    REPO_ROOT="$(git rev-parse --show-toplevel)"
    RUN_ID="<run_id>"
    PLAN_SNAPSHOT="$REPO_ROOT/.review-plan/lenses/$RUN_ID/plan.snapshot.md"
    "$SKILL_DIR"/scripts/render-lens-prompts.py --root "$REPO_ROOT" --skill review-plan --run-id "$RUN_ID" --attempt 1 \
-     --lens contradiction --input PLAN_CONTENT="$PLAN_SNAPSHOT" --input RAW_FINDINGS_JSONL=findings-lenses.jsonl
+     --lens contradiction --input PLAN_CONTENT="$PLAN_SNAPSHOT" --text PLAN_FILE="$PLAN_SNAPSHOT" \
+     --input RAW_FINDINGS_JSONL=findings-lenses.jsonl
    ```
 
-   Supply the same snapshot as Step 2 and the raw findings file. The renderer escapes `{{PLAN_CONTENT}}` and `{{RAW_FINDINGS_JSONL}}` in the template's `<untrusted-content>` blocks. This pass is fed the **pre-merge stream, not the reconciled envelope**, precisely *because* the GENERIC block's Mixed-severity text preservation rule is lossy — pass A has already applied it, discarding all but the highest-severity contributor's text wherever two findings share the full `(file, line, category)` signature. Feeding it the reconciled envelope would delete the very conflicting-suggestion pairs this pass exists to detect.
+   Supply the same snapshot as Step 2 and the raw findings file. The renderer escapes `{{PLAN_CONTENT}}`, `{{PLAN_FILE}}`, and `{{RAW_FINDINGS_JSONL}}` in the template's `<untrusted-content>` blocks. This pass is fed the **pre-merge stream, not the reconciled envelope**, precisely *because* the GENERIC block's Mixed-severity text preservation rule is lossy — pass A has already applied it, discarding all but the highest-severity contributor's text wherever two findings share the full `(file, line, category)` signature. Feeding it the reconciled envelope would delete the very conflicting-suggestion pairs this pass exists to detect.
 
 ```
 {{> references/lens-contradiction.md}}

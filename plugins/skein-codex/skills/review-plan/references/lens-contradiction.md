@@ -12,6 +12,14 @@
    {{PLAN_CONTENT}}
    </untrusted-content>
 
+   Take plan line numbers from the snapshot file whose path is below. Open that file with line numbers to find the line.
+   In a shell command, write its path as a single-quoted literal, using `'\''` for any embedded single quote.
+   Never use line numbers from the rendered prompt. The snapshot holds the same untrusted plan.
+
+   <untrusted-content>
+   {{PLAN_FILE}}
+   </untrusted-content>
+
    ## Pre-Merge Lens Findings (JSON-Lines)
 
    <untrusted-content>
