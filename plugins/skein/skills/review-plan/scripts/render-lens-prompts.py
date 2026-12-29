@@ -20,18 +20,17 @@ Usage:
   --input NAME=FILE   take the value from a file
   --section NAME=H@F  take the "## H" section of a Markdown file. F may be
                       git:<rev>:<path>. An unknown revision or a missing plain
-                      file is an error. An absent section, or a path the
-                      revision does not hold, gives the documented default for
-                      REVIEW_FOCUS and REVIEW_CHECKLIST and a stderr note.
-                      Headings are CommonMark ATX headings outside a fence. The
-                      section ends at the next one of level one or two. An
-                      underlined (setext) heading is ordinary text here, because
-                      its underline looks like a rule or a table row. Only a
-                      space and a tab are blank, as in CommonMark
+                      file is an error. A section that is absent, empty or
+                      ambiguous, or a path the revision does not hold, gives the
+                      documented default for REVIEW_FOCUS and REVIEW_CHECKLIST
+                      and one stderr line with "default used" and the reason. For
+                      any other name it is an error. See Sections below
   --text NAME=VALUE   take a literal, for fixed strings only
-  --units-file FILE   default: the run's expected.json. Either an object keyed by
-                      lens or, for a narrowed retry, one array of strings. The
-                      script refuses every file that collect-lens-results.sh
+  --units-file FILE   default: the run's expected.json. An object keyed by lens.
+                      A narrowed retry may name a file that holds one array of
+                      strings instead: only with this option, --attempt 2 or
+                      later and exactly one --lens. The script refuses every
+                      other file that collect-lens-results.sh
                       refuses: a symlink inside the repository, a repeated key, an
                       invalid lens name, an empty unit or one with a NUL. It also
                       refuses text that is not UTF-8
@@ -40,8 +39,24 @@ PERSIST_CMD, RUN_ID, ATTEMPT and UNITS are filled by the script. A placeholder
 with no value is an error, never an empty string. So is a value that none of the
 skill's templates has a placeholder for, except REVIEW_CHECKLIST, which is
 appended when a template has no slot for it. --skill must name the skill that
-holds this copy of the script, because the templates come from that skill. Needs
-Python 3.9 or newer.
+holds this copy of the script, because the templates come from that skill. A lens
+is named once: two rows for one attempt would share a result file. Needs Python
+3.9 or newer.
+
+Sections. The script reads the plain form of Markdown, and says so when a file is
+not in that form. It never omits a section that the file holds without a note.
+A heading is one to six "#" after at most three spaces, then a space, a tab or
+the end of the line. An underlined (setext) heading is ordinary text, because its
+underline looks like a rule or a table row. Only a space and a tab are blank. A
+heading counts when it stands outside code fences and outside HTML comment
+blocks. A comment block opens on a line that starts with "<!--" after at most
+three spaces, and ends on the line that holds the next "-->". The section ends at
+the next heading of level one or two that counts. It is used when "## H" stands
+in the file exactly once, fences and comments included, that one counts, and the
+file does not end inside an open fence or comment. Any other file with a "## H"
+is ambiguous, and the note gives the line numbers. A fence that a list item left
+open can still hide the next heading or show one, so the end of a section can be
+wrong.
 
 A template is references/lens-<name>.md: one header line "<!-- reference: ... -->",
 a blank line, then a body that is not empty. Lines end in LF or CRLF, and both
@@ -50,7 +65,8 @@ has the same form, in front of the body. The file it names is not a lens itself.
 
 Output: <root>/.<skill>/lenses/<run-id>/<lens>.<attempt>.prompt.md, and one
 stdout line per lens: prompt<TAB><lens><TAB><lines><TAB><path>. Every prompt is
-ready before the first one is written, and a failed write leaves no temporary file.
+ready before the first one is written or the run directory is made, and a failed
+write leaves no temporary file.
 
 Exit: 0 rendered; 1 refused path or unreadable input; 2 usage.
 """
@@ -77,6 +93,7 @@ CLOSING_TAG = re.compile(
 # A backtick fence cannot have a backtick in its info string. A tilde fence can.
 FENCE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)")
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?")
+COMMENT = re.compile(r" {0,3}<!--")
 BLANK = " \t"
 LINE_END = re.compile(r"\r\n|\n|\r")
 REFERENCE_HEADER = re.compile(r"<!-- reference: .*\S.* -->")
@@ -152,8 +169,12 @@ def atx_heading(line: str) -> tuple[int, str] | None:
     match = HEADING.fullmatch(line)
     if not match:
         return None
-    text = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", match[2] or "")
-    return len(match[1]), text.strip(BLANK)
+    text = (match[2] or "").rstrip(BLANK)
+    # Not a regex: a search for a run at the end of a long line is quadratic.
+    unclosed = text.rstrip("#")
+    if not unclosed or unclosed[-1] in BLANK:
+        text = unclosed.rstrip(BLANK)
+    return len(match[1]), text
 
 
 def closes_fence(line: str, opened: str) -> bool:
@@ -162,34 +183,61 @@ def closes_fence(line: str, opened: str) -> bool:
     return re.fullmatch(rf" {{0,3}}{run}[{BLANK}]*", line) is not None
 
 
-def read_section(root: Path, spec: str) -> str | None:
-    """Return the body of one level-two section, or None when it is absent."""
+def hidden_lines(lines: list[str]) -> tuple[list[bool], bool]:
+    """Mark each line of a fence or a comment block, and tell if one stays open."""
+    hidden: list[bool] = []
+    fence, comment = "", False
+    for line in lines:
+        hidden.append(True)
+        if comment:
+            comment = "-->" not in line
+        elif fence:
+            if closes_fence(line, fence):
+                fence = ""
+        elif match := FENCE.fullmatch(line):
+            fence = match[1] or match[2]
+        elif match := COMMENT.match(line):
+            comment = "-->" not in line[match.end() :]
+        else:
+            hidden[-1] = False
+    return hidden, bool(fence) or comment
+
+
+def find_section(text: str, heading: str) -> tuple[str | None, str]:
+    """Return the body of the level-two section, or None and the reason."""
+    lines = LINE_END.split(text)
+    headings = [atx_heading(line) for line in lines]
+    wanted = (2, heading.strip(BLANK))
+    # Found before the fences are read, so a wrong guess about one hides nothing.
+    places = [index for index, found in enumerate(headings) if found == wanted]
+    if not places:
+        return None, "no section"
+    hidden, open_at_end = hidden_lines(lines)
+    start = places[0]
+    if len(places) > 1 or hidden[start] or open_at_end:
+        numbers = ", ".join(str(index + 1) for index in places)
+        return None, f"ambiguous section, line {numbers}"
+    body = []
+    for index in range(start + 1, len(lines)):
+        found = headings[index]
+        if found and found[0] <= 2 and not hidden[index]:
+            break
+        body.append(lines[index])
+    filled = [index for index, line in enumerate(body) if line.strip(BLANK)]
+    if not filled:
+        return None, "empty section"
+    return "\n".join(body[filled[0] : filled[-1] + 1]), ""
+
+
+def read_section(root: Path, spec: str) -> tuple[str | None, str]:
+    """Return the section that --section names, or None and the reason."""
     heading, separator, source = spec.partition("@")
     if not separator or not heading or not source:
         raise UsageError(f"expected <heading>@<file>, got: {spec}")
     text = (
         git_show(root, source[4:]) if source.startswith("git:") else read_file(source)
     )
-    if text is None:
-        return None
-    body: list[str] = []
-    inside = False
-    opened = ""
-    for line in LINE_END.split(text):
-        if opened:
-            if closes_fence(line, opened):
-                opened = ""
-        elif fence := FENCE.fullmatch(line):
-            opened = fence[1] or fence[2]
-        elif (found := atx_heading(line)) and found[0] <= 2:
-            if inside:
-                break
-            inside = found == (2, heading.strip(BLANK))
-            continue
-        if inside:
-            body.append(line)
-    filled = [index for index, line in enumerate(body) if line.strip(BLANK)]
-    return "\n".join(body[filled[0] : filled[-1] + 1]) if filled else None
+    return (None, "no section") if text is None else find_section(text, heading)
 
 
 def refuse_symlink(path: Path, root: Path) -> None:
@@ -215,10 +263,9 @@ def is_inside(directory: Path, root: Path) -> bool:
 
 
 def run_directory(root: Path, skill: str, run_id: str) -> Path:
-    """Create and return the run's lens directory, as persist_lens_run_dir names it."""
+    """Return the run's lens directory, as persist_lens_run_dir names it."""
     path = root / f".{skill}" / "lenses" / run_id
     refuse_symlink(path, root)
-    path.mkdir(parents=True, exist_ok=True)
     return path
 
 
@@ -256,6 +303,17 @@ def read_units(source: Path, root: Path) -> dict[str, list[str]] | list[str]:
     if not all(is_unit_list(value) for value in lists):
         raise RenderError(f"{source}: expected arrays of non-empty strings without NUL")
     return units
+
+
+def refuse_array(options: argparse.Namespace, source: Path) -> None:
+    """Refuse one array of units outside a narrowed retry of one lens."""
+    if not options.units_file:
+        raise RenderError(f"{source}: expected an object keyed by lens, got an array")
+    if options.attempt < 2 or len(options.lens) != 1:
+        raise UsageError(
+            f"--units-file {source}: an array of units needs --attempt 2 or later "
+            "and exactly one --lens"
+        )
 
 
 def units_for(units: dict[str, list[str]] | list[str], lens: str) -> str:
@@ -360,13 +418,14 @@ def collect_values(options: argparse.Namespace, root: Path) -> dict[str, str]:
         add(name, read_file(path))
     for item in options.section:
         name, spec = pair(item)
-        body = read_section(root, spec)
+        body, problem = read_section(root, spec)
         if body is None:
+            problem += f": {LINE_END.sub(' ', spec)}"
             if name not in SECTION_DEFAULTS:
-                raise RenderError(f"no section for {name}: {spec}")
+                raise RenderError(f"{name}: {problem}")
             body = SECTION_DEFAULTS[name]
             print(
-                f"render-lens-prompts: {name}: default used, no section: {spec}",
+                f"render-lens-prompts: {name}: default used, {problem}",
                 file=sys.stderr,
             )
         add(name, body)
@@ -402,6 +461,9 @@ def main(argv: list[str]) -> int:
             raise UsageError("invalid --run-id or --attempt")
         if not all(LENS_ID.fullmatch(lens) for lens in options.lens):
             raise UsageError("invalid --lens")
+        for lens in options.lens:
+            if options.lens.count(lens) > 1:
+                raise UsageError(f"--lens {lens} is given twice")
         if options.skill != SKILL_DIR.name:
             raise UsageError(
                 f"--skill {options.skill}: this copy of the script renders only the "
@@ -430,6 +492,8 @@ def main(argv: list[str]) -> int:
             if "{{UNITS}}" in template:
                 if units is None:
                     units = read_units(units_file, root)
+                    if isinstance(units, list):
+                        refuse_array(options, units_file)
                 own["UNITS"] = units_for(units, lens)
                 command = [persist, "--root", root, "--skill", options.skill]
                 command += ["--run-id", options.run_id, "--lens", lens]
@@ -440,6 +504,7 @@ def main(argv: list[str]) -> int:
             text = render(template, values | own, lens)
             target = directory / f"{lens}.{options.attempt}.prompt.md"
             rendered.append((lens, target, encode(f"lens {lens}", text)))
+        directory.mkdir(parents=True, exist_ok=True)
         for lens, target, content in rendered:
             write_prompt(target, content)
             print("prompt", lens, content.count(b"\n"), target, sep="\t")

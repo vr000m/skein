@@ -8,7 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
+from itertools import product
 from pathlib import Path
 from types import ModuleType
 
@@ -66,13 +68,15 @@ class Run:
             command, input=stdin, capture_output=True, text=True, check=False
         )
 
-    def fill(self, lens: str, value: str, **kwargs: object) -> str:
+    def fill(
+        self, lens: str, value: str, more: tuple[str, ...] = (), **kwargs: object
+    ) -> str:
         """Render one lens with `value` in every slot and return the prompt."""
         source = self.repo / "value.txt"
         source.write_text(value)
         names = sorted(self.placeholders(lens))
         args = [part for n in names for part in ("--input", f"{n}={source}")]
-        result = self(*args, lens=lens, **kwargs)
+        result = self(*args, *more, lens=lens, **kwargs)
         assert result.returncode == 0, result.stderr
         return Path(result.stdout.split("\t")[3].strip()).read_text()
 
@@ -168,8 +172,9 @@ def test_an_empty_diff_on_stdin_is_refused(run: Run) -> None:
 
 def test_a_retry_skips_the_start_record_and_takes_an_array(run: Run) -> None:
     lens = run.lenses[0]
-    run.units(["src/b.py"])
-    text = run.fill(lens, "x", attempt=2)
+    narrowed = run.repo / "narrowed.json"
+    narrowed.write_text('["src/b.py"]')
+    text = run.fill(lens, "x", more=("--units-file", str(narrowed)), attempt=2)
     assert text.startswith("This is a retry.")
     assert '["src/b.py"]' in text
     assert (run.directory / f"{lens}.2.prompt.md").is_file()
@@ -285,7 +290,7 @@ def section_reader(tmp_path: Path, end: str = "\n") -> Callable[..., str | None]
 
     def section(*lines: str) -> str | None:
         guide.write_bytes(end.join(lines).encode())
-        return module.read_section(tmp_path, f"Review Checklist@{guide}")
+        return module.read_section(tmp_path, f"Review Checklist@{guide}")[0]
 
     return section
 
@@ -344,11 +349,13 @@ def test_a_fence_opens_and_closes_as_in_commonmark(
         for length in (2, 3, 4):
             for info, third in infos.items():
                 line = f"{indent}{mark * length}{info}"
+                opens = first and length > 2 and third
+                # No case may end in an open fence: that is ambiguous.
+                last = [] if opens or length < 3 else [mark * length]
                 found = section(
                     *("## Review Checklist", line, "## inner", mark * length),
-                    *("last rule", "## Next", "other text"),
+                    *("last rule", "## Next", "other text", *last),
                 )
-                opens = first and length > 2 and third
                 assert found and ("last rule" in found) == opens, repr(line)
                 assert "other text" not in found
 
@@ -359,12 +366,13 @@ def test_a_fence_opens_and_closes_as_in_commonmark(
                 for length in (opened - 1, opened, opened + 1):
                     for tail, fourth in FENCE_TAILS.items():
                         line = f"{indent}{character * length}{tail}"
-                        found = section(
-                            *("## Review Checklist", mark * opened, "rule", line),
-                            *("## Next", "other text"),
-                        )
                         closes = first and character == mark
                         closes = closes and length >= opened and fourth
+                        last = [] if closes else [mark * opened]
+                        found = section(
+                            *("## Review Checklist", mark * opened, "rule", line),
+                            *("## Next", "other text", *last),
+                        )
                         assert found and ("other text" in found) != closes, repr(line)
 
 
@@ -377,6 +385,195 @@ def test_only_lines_of_spaces_and_tabs_are_trimmed(tmp_path: Path) -> None:
     assert section(head, "", " ", "\t") is None
     for space in NOT_BLANK:
         assert section(head, "", space, "") == space
+
+
+HEAD = "## Review Checklist"
+# Blocks that leave no fence or comment open: the lines, and whether a reader
+# sees the heading in them (None when there is no heading).
+CLOSED: dict[str, tuple[list[str], bool | None]] = {
+    "visible": ([HEAD, "real"], True),
+    "visible, indented": ([f"   {HEAD} ##", "real"], True),
+    "text": (["text"], None),
+    "backtick fence": (["```", HEAD, "```"], False),
+    "tilde fence": (["~~~~ sh", HEAD, "~~~", "~~~~"], False),
+    "fence in a list": (["- item", "  ```", f"  {HEAD}", "  ```"], False),
+    "comment of one line": (["<!-- a -->"], None),
+    "comment of many lines": (["<!--", HEAD, "-->"], False),
+    "comment with text at both ends": (["   <!-- a", HEAD, "b --> c"], False),
+    "comment that holds a fence": (["<!--", "```", HEAD, "-->"], False),
+    "fence that holds a comment": (["```", "<!--", HEAD, "```"], False),
+    "comment inside a line": (["text <!-- a"], None),
+    "comment in indented code": (["    <!-- a"], None),
+}
+# Blocks that leave one open. A list item that ends does not close its fence here.
+OPEN: dict[str, tuple[list[str], bool | None]] = {
+    "fence": (["```", "text"], None),
+    "fence in a list": (["- item", "  ```", "  text", "- next"], None),
+    "fence that holds the heading": (["~~~", HEAD], False),
+    "comment": (["<!-- a", "text"], None),
+    "comment that holds the heading": (["<!--", HEAD], False),
+    # The end has to come after the opening, so `<!-->` does not end itself.
+    "comment that ends inside its opening": (["<!-->", HEAD], False),
+}
+
+
+def test_a_section_is_used_only_when_one_heading_is_plainly_it(tmp_path: Path) -> None:
+    """Every order of up to three closed blocks, with and without an open one."""
+    module = renderer()
+    outcomes = set()
+    for size in range(4):
+        for names in product(CLOSED, repeat=size):
+            for last in [None, *OPEN] if size < 3 else [None]:
+                blocks = [CLOSED[name] for name in names]
+                blocks += [OPEN[last]] if last else []
+                lines = [line for block, _ in blocks for line in block]
+                places = [n for n, line in enumerate(lines, 1) if HEAD in line]
+                shown = [seen for _, seen in blocks if seen is not None]
+                body, problem = module.find_section("\n".join(lines), HEAD[3:])
+                case = (names, last)
+                if not places:
+                    assert (body, problem) == (None, "no section"), case
+                elif shown == [True] and not last:
+                    first = next(n for n, line in enumerate(lines) if line == "real")
+                    assert (body, problem) == ("\n".join(lines[first:]), ""), case
+                else:
+                    assert body is None, case
+                    numbers = ", ".join(map(str, places))
+                    assert problem == f"ambiguous section, line {numbers}", case
+                outcomes.add(problem.partition(",")[0])
+    assert outcomes == {"", "no section", "ambiguous section"}
+
+
+LIST_FENCE = ["- item", "  ```", "  text", "- next"]
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        # The reader takes the first fence line after the list for the closing one.
+        [HEAD, "real", "```", "code", "```", "text"],
+        [HEAD, "real", "```", HEAD, "```", "text"],
+        [HEAD, "real", *LIST_FENCE, "text"],
+        ["<!-- a -->", HEAD, "real", "```", "-->", "```"],
+    ],
+)
+def test_a_misread_fence_never_hides_the_heading_in_silence(rest: list[str]) -> None:
+    text = "\n".join([*LIST_FENCE, *rest])
+    body, problem = renderer().find_section(text, HEAD[3:])
+    assert body is None and problem.startswith("ambiguous section, line ")
+
+
+def test_fences_left_open_around_an_example_do_not_pick_the_example() -> None:
+    """Each list item ends its fence, but the parser pairs them with the example's.
+
+    That shows the example's heading, hides the real one and leaves nothing open.
+    """
+    lines = ["- item", "  ```", "  text", HEAD, "real rule", "", "Example:"]
+    lines += ["```", HEAD, "sample", "```", "- item", "  ```", "  text"]
+    module = renderer()
+    hidden, open_at_end = module.hidden_lines(lines)
+    assert (hidden[3], hidden[8], open_at_end) == (True, False, False)
+    found = module.find_section("\n".join(lines), HEAD[3:])
+    assert found == (None, "ambiguous section, line 4, 9")
+
+
+@pytest.mark.parametrize("hidden", ["## Next", "# Next"])
+@pytest.mark.parametrize("wrap", [("```", "```"), ("<!--", "-->"), ("<!-- a", "b -->")])
+def test_a_hidden_heading_does_not_end_a_section(
+    tmp_path: Path, hidden: str, wrap: tuple[str, str]
+) -> None:
+    section = section_reader(tmp_path)
+    inside = [wrap[0], hidden, wrap[1]]
+    found = section(HEAD, "rule", *inside, "last", "## End", "other")
+    assert found == "\n".join(["rule", *inside, "last"])
+
+
+FOUND = f"{HEAD}\n\nown rule\n"
+MISSING = "# Guide\n\ntext\n"
+EMPTY = f"{HEAD}\n\n \t\n## Next\n\ntext\n"
+LISTED = f"- item\n  ```\n  example\n- next\n\n{FOUND}"
+TWICE = f"{FOUND}\n{FOUND}"
+COMMENTED = f"<!--\n{HEAD}\n\nold\n"
+UNCLOSED = f"{FOUND}\n## Next\n\n```\n"
+
+
+@pytest.mark.parametrize("source", ["plain", "git"])
+@pytest.mark.parametrize(
+    ("name", "default"),
+    [
+        ("REVIEW_FOCUS", "None provided."),
+        ("REVIEW_CHECKLIST", "None available."),
+        ("DIFF", None),
+    ],
+)
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (FOUND, None),
+        (MISSING, "no section"),
+        (EMPTY, "empty section"),
+        (LISTED, "ambiguous section, line 6"),
+        (TWICE, "ambiguous section, line 1, 5"),
+        (COMMENTED, "ambiguous section, line 2"),
+        (UNCLOSED, "ambiguous section, line 1"),
+    ],
+)
+def test_a_section_that_is_not_used_is_named_on_stderr(
+    tmp_path: Path,
+    text: str,
+    problem: str | None,
+    name: str,
+    default: str | None,
+    source: str,
+) -> None:
+    run = Run(tmp_path / "repo", "skein", "deep-review")
+    guide = commit_guide(run, text)
+    spec = "git:HEAD:AGENTS.md" if source == "git" else str(guide)
+    slots = run.placeholders("logic") - {name}
+    more = [part for slot in slots for part in ("--text", f"{slot}=x")]
+    result = run("--section", f"{name}={HEAD[3:]}@{spec}", *more, lens="logic")
+    prompt = run.directory / "logic.1.prompt.md"
+    where = f"{problem}: {HEAD[3:]}@{spec}\n"
+    if problem and default is None:
+        assert (result.returncode, result.stdout) == (1, "")
+        assert result.stderr == f"render-lens-prompts: {name}: {where}"
+        assert not prompt.exists()
+        return
+    assert result.returncode == 0, result.stderr
+    want = f"render-lens-prompts: {name}: default used, {where}" if problem else ""
+    assert result.stderr == want
+    assert (default if problem else "own rule") in prompt.read_text()
+    assert ("own rule" in prompt.read_text()) == (problem is None)
+
+
+def test_a_note_about_a_section_is_one_line(run: Run) -> None:
+    guide = run.repo / "two\nlines.md"
+    guide.write_text(MISSING)
+    result = render_checklist(run, str(guide))
+    assert result.returncode == 0
+    assert result.stderr.count("\n") == 1 and "two lines.md" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "## a" + " " * 1_000_000 + "b",
+        "## " + " " * 1_000_000,
+        "## " + "#" * 1_000_000,
+        "## " + "#" * 1_000_000 + "b",
+        "## a" + " #" * 500_000,
+        "`" * 1_000_000 + "a`",
+        "```" + "a" * 1_000_000 + "`",
+        "<!--" + "--" * 500_000,
+    ],
+    ids=["blanks", "no text", "hashes", "word", "runs", "ticks", "info", "comment"],
+)
+def test_a_long_line_is_read_in_linear_time(line: str) -> None:
+    find = renderer().find_section
+    begun = time.process_time()
+    find(f"{HEAD}\n\nrule\n\n{line}\n", HEAD[3:])
+    # Linear work takes milliseconds. The old search needed hours for the first line.
+    assert time.process_time() - begun < 5
 
 
 @pytest.mark.parametrize(
@@ -525,6 +722,20 @@ def test_a_name_that_is_not_a_lens_is_a_usage_error(
     assert not list(run.directory.glob("*.prompt.md"))
 
 
+@pytest.mark.parametrize("attempt", [1, 2])
+@pytest.mark.parametrize("where", ["next to it", "after another"])
+def test_a_repeated_lens_is_a_usage_error(run: Run, where: str, attempt: int) -> None:
+    """Two rows for one lens would give two workers the same attempt file."""
+    lens, other = run.lenses[:2]
+    between = ["--lens", other] if where == "after another" else []
+    slots = run.placeholders(lens) | run.placeholders(other)
+    more = [part for name in slots for part in ("--text", f"{name}=x")]
+    result = run(*between, "--lens", lens, *more, lens=lens, attempt=attempt)
+    assert (result.returncode, result.stdout) == (2, "")
+    assert f"--lens {lens} is given twice" in result.stderr
+    assert not list(run.directory.glob("*.prompt.md"))
+
+
 @pytest.mark.parametrize("asked", ["deep-review", "review-plan"])
 def test_a_copy_renders_only_for_the_skill_that_holds_it(run: Run, asked: str) -> None:
     own, run.skill = run.skill, asked
@@ -616,7 +827,9 @@ def units_place(run: Run, tmp_path: Path, place: str) -> tuple[Path, Path]:
     return root, path
 
 
-def collect_and_render(run: Run, root: Path, units: Path) -> tuple[int, int, str]:
+def collect_and_render(
+    run: Run, root: Path, units: Path, attempt: int = 1
+) -> tuple[int, int, str]:
     """Return both exit codes for one units file, and the renderer's messages."""
     scripts = run.home / "scripts"
     common = ["--root", str(root), "--skill", "deep-review", "--run-id", "run-1"]
@@ -628,7 +841,8 @@ def collect_and_render(run: Run, root: Path, units: Path) -> tuple[int, int, str
     )
     slots = [p for n in run.placeholders("logic") for p in ("--text", f"{n}=x")]
     command = [sys.executable, scripts / "render-lens-prompts.py", *common]
-    command += ["--attempt", "1", "--lens", "logic", "--units-file", units, *slots]
+    command += ["--attempt", str(attempt), "--lens", "logic"]
+    command += ["--units-file", units, *slots]
     rendered = subprocess.run(
         command, capture_output=True, text=True, check=False, cwd=run.repo
     )
@@ -705,7 +919,7 @@ CONTENTS: dict[str, tuple[bytes, bool | None, bool]] = {
     ),
     "surrogate pair": (b'{"logic": ["\\ud83d\\ude00"]}', False, False),
     "not UTF-8": (b'{"logic": ["a\xff"]}', None, True),
-    # A narrowed retry gives the renderer one array. The collector never sees it.
+    # Rendered as a retry, which alone may take an array. The collector never may.
     "array": (b'["a"]', True, False),
     "array with an empty unit": (b'["a", ""]', True, True),
     "array with a NUL": (b'["\\u0000"]', True, True),
@@ -721,12 +935,51 @@ def test_the_renderer_refuses_units_the_collector_refuses(
     units = run.directory / "expected.json"
     raw, collector_refuses, renderer_refuses = CONTENTS[content]
     units.write_bytes(raw)
-    collected, rendered, message = collect_and_render(run, run.repo, units)
+    attempt = 2 if content.startswith("array") else 1
+    collected, rendered, message = collect_and_render(run, run.repo, units, attempt)
     assert collector_refuses is None or (collected != 0) == collector_refuses
     assert rendered == int(renderer_refuses), message
     if renderer_refuses:
         assert "Traceback" not in message and str(units) in message
         assert not left_behind(tmp_path)
+
+
+@pytest.mark.parametrize("shape", ["object", "array"])
+@pytest.mark.parametrize("named", [True, False], ids=["--units-file", "default"])
+@pytest.mark.parametrize("attempt", [1, 2, 3])
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("directory", ["ready", "absent"])
+def test_an_array_of_units_belongs_to_a_retry_of_one_lens(
+    run: Run, shape: str, named: bool, attempt: int, count: int, directory: str
+) -> None:
+    """The default file is the run's assignment, which the collector reads too."""
+    lenses = run.lenses[:count]
+    value = (
+        ["src/a.py"] if shape == "array" else {name: ["src/a.py"] for name in lenses}
+    )
+    run.units(value)
+    path = run.directory / "expected.json"
+    if named:
+        path = path.rename(run.repo / "units.json")
+    if directory == "absent":
+        shutil.rmtree(run.repo / f".{run.skill}")
+    slots = set().union(*map(run.placeholders, lenses))
+    more = [part for name in slots for part in ("--text", f"{name}=x")]
+    more += ["--units-file", str(path)] if named else []
+    more += [part for name in lenses[1:] for part in ("--lens", name)]
+    result = run(*more, lens=lenses[0], attempt=attempt)
+    if not named and (shape == "array" or directory == "absent"):
+        want, words = 1, str(path)
+    elif shape == "array" and (attempt == 1 or count > 1):
+        want, words = 2, "--units-file"
+    else:
+        want, words = 0, ""
+    assert result.returncode == want, result.stderr
+    assert words in result.stderr
+    prompts = list(run.repo.rglob("*.prompt.md"))
+    assert len(prompts) == (0 if want else count)
+    if want and directory == "absent":
+        assert not (run.repo / f".{run.skill}").exists()
 
 
 def test_a_value_that_is_not_utf8_is_refused_before_any_write(tmp_path: Path) -> None:
