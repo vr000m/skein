@@ -8,7 +8,7 @@ argument-hint: "[--resume] [--fresh] [--report] [--plan <path>] [<branch> | --pr
 
 Run the full manual review-and-fix cycle — adversarial review, deep review, security review, fix, repeat — as one bounded, self-terminating loop instead of the operator hand-running 6–12 passes and clearing context between them.
 
-This skill is a **conductor**, in the mold of `skein:conduct`, but with a deliberate split (Option A, see [Delegation Pattern](#delegation-pattern-option-a-split-delegation)): the review gates run at the conductor's own top level; only the fixer runs as an isolated clean-context subagent.
+This skill is a **conductor**, in the mold of `skein:conduct`, but with a deliberate split (Option A, see [Delegation Pattern](#delegation-pattern-option-a--split-delegation)): the review gates run at the conductor's own top level; only the fixer runs as an isolated clean-context subagent.
 
 **`/code-review` is not a gate here.** This loop was built when Claude Code did not let Claude start `/code-review`. Current versions do, but the loop has not been tested with it as a gate, so do not add it to a round. Run it as a separate step before this skill, and always name the level: `/code-review high --fix` by default, `xhigh` for complex or risky changes, `medium` for small low-risk ones. Use `max` only when the user asks. Only the user starts `ultra`. (The Codex-side mirror has its own code-review gate, `native-codex-review` via `codex exec review`.)
 
@@ -18,7 +18,7 @@ This file is the short core of the skill. The detail of each step lives in `refe
 
 - **Read before you act.** When a step says to Read a reference, Read the whole file before the step's first command. Do not work from memory or from the one-line summary here.
 - **After compaction, read again.** Auto-compaction keeps only the first 5,000 tokens of this file and drops the references. If the conversation was compacted, or you cannot see the text of the step you are on, Read `${CLAUDE_PLUGIN_ROOT}/skills/review-gauntlet/SKILL.md` and that step's reference again before you act. The run's state is in the ledger and `run_dir` on disk, never in your memory: re-derive both before you continue.
-- **Set the plugin root.** References name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that runs a reference's command with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: add the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
+- **Set the plugin root.** Commands name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that uses it with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. The value must be an absolute path. A file opened with Read shows the variable's name there instead: then use the directory two levels above this skill's own directory. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: fix the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
 
 ## The Loop at a Glance
 
@@ -73,6 +73,7 @@ Every round runs these three gates in this order. Findings from all three are po
 Before running any gate, declare the round-scoped output directory and **all three** envelope/tool-out paths together — this is what makes the status-row block below, and the key-file wiring, reference variables that actually exist, rather than only the gate-1 pair. `$run_dir` is the directory defined by the single `--run-dir` call in [Target and Resume Ledger](references/target-and-resume.md#target-and-resume-ledger), and `$round_n` comes from the ledger's `rounds` array (`length + 1`, as stated there):
 
 ```bash
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/state-path-guard.sh
 repo_root="$(gauntlet_clean_git rev-parse --show-toplevel)" || exit 1
 round_n="$(( $(jq -r '.rounds | length' "$ledger_path") + 1 ))"
@@ -95,6 +96,7 @@ auto_fix_manifest=""
 
 1. **Adversarial Codex-review gate.** There is no `/codex:adversarial-review` command. Invoke the Codex CLI directly as plain `codex exec` (not `codex exec review`: on codex-cli 0.157.0 `--base`/`--uncommitted` are rejected when combined with a custom prompt, so the adversarial prompt itself must name the diff scope — `git diff <base>...HEAD`, or `git diff HEAD` plus `git ls-files --others --exclude-standard` for uncommitted work — and require exactly one schema-shaped JSON object). **Never run it unwrapped**; do not add `-o` or `--json`, since `gate_run_bounded` captures stdout into the tool-out and requires a single JSON object. This gate costs at most its budget, enforced in shell, and never blocks the round. Each gate gets its **own** envelope/tool-out pair, scoped to the round (declared above) — never reuse a path across gates or rounds: `run-gate.sh normalize` reads the envelope by path, so a reused path silently reports the previous gate's (or previous round's) result as this one's.
    ```
+   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/gate-bounded.sh
    budget_s="$("${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/scripts/lens-budget.sh --kind codex [--files <N> --lines <N>] [--gate-timeout <seconds>])"
    gate_run_bounded --gate codex-adversarial "$budget_s" "$envelope_codex_adversarial" "$toolout_codex_adversarial" -- \

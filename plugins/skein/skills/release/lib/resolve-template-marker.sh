@@ -355,7 +355,7 @@ resolve_source() {
 		SRC_NOTE="marker-shaped line is not the body's final line"
 		return 0
 	fi
-	# Separator cardinality (SKILL.md:168, "exactly one blank line, always"):
+	# Separator cardinality (references/step-3-compose.md, "exactly one blank line, always"):
 	# the marker's immediate predecessor line must be blank, and the line
 	# before THAT must not also be blank — zero or two-or-more blank lines
 	# before the marker is a distinct failure, never silently compared `ok`

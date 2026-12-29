@@ -26,8 +26,8 @@ Procedure:
 The marker is written by the bundled deterministic entrypoint — **never** by hand-computing the hash in prose-following Python. Hand-rolling the split (`splitlines`/`b'\n'.join`) silently drops the newline immediately above the marker, producing a hash `/conduct` will reject as false drift. The entrypoint performs the byte-faithful slice and the write in one shot:
 
 ```
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
-"${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/write-review-marker.py <reviewed-plan>
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+"${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/write-review-marker.py "<reviewed-plan>"
 ```
 
 Capture its stdout — the 40-character SHA-1 it recorded. The entrypoint locates the marker divider (the last unfenced, column-zero real marker or template placeholder), applies the lifecycle mask to the bytes above it, and writes today's date and the resulting hash into the marker. It preserves the existing contract bytes and line endings. `/conduct` validates with the same slice and mask. The entrypoint warns on stderr (exit 0, marker still written) when the plan has no `**Completed**:` line above the marker, because adding one later would stale the marker.

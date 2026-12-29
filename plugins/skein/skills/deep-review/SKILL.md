@@ -14,7 +14,7 @@ This file is the short core of the skill. The detail of each step lives in `refe
 
 - **Read before you act.** When a step says to Read a reference, Read the whole file before the step's first command. Do not work from memory or from the one-line summary here.
 - **After compaction, read again.** Auto-compaction keeps only the first 5,000 tokens of this file and drops the references. If the conversation was compacted, or you cannot see the text of the step you are on, Read `${CLAUDE_PLUGIN_ROOT}/skills/deep-review/SKILL.md` and that step's reference again before you act. Finished lens work is in `.deep-review/lenses/<run-id>/` and in the state file: collect it, do not dispatch those lenses again.
-- **Set the plugin root.** References name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that runs a reference's command with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: add the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
+- **Set the plugin root.** Commands name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that uses it with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. The value must be an absolute path. A file opened with Read shows the variable's name there instead: then use the directory two levels above this skill's own directory. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: fix the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
 
 ## When to Run
 
@@ -34,6 +34,8 @@ This file is the short core of the skill. The detail of each step lives in `refe
 `--verbose` is a rendering-mode modifier, composable with any of the six resolution rules above — it does not change which diff range or target is resolved, only how Step 5 renders the resulting findings.
 
 `--report` is also a rendering-mode modifier, composable with all six rules and with `--verbose`: it does not change which diff range or target is resolved, which lenses run, or any finding. It only adds the opt-in [HTML report step](references/html-report.md#55-render-the-html-report---report-only) after Step 5. Without `--report` the output is unchanged, and nothing in that step runs.
+
+**Plan path gate.** Before a plan path reaches any shell command, compare the path itself, never with a shell command: refuse a path that holds a double or single quote, a backtick, `$`, `\`, `!`, a newline or another control character, or that starts with `-` or `git:`. Report it as `unsafe plan path` and stop. A path that passes is safe inside double quotes, so always write it there.
 
 If a plan file is supplied, treat it as the author-supplied review brief. If the plan's branch does not match the current branch or the requested PR, call out the mismatch before proceeding.
 
@@ -143,6 +145,8 @@ Print a single-line summary of which lenses will run and which model each uses. 
 Other worktrees present (informational): <count> (<root1>, <root2>, ...); anchored to <worktree-root>
 ```
 Use the word "informational" (not "warning") — this is context, not an error. The list of other worktrees is included so the user can confirm the correct one is active.
+
+**Lens budgets.** Print each lens's wall-clock budget with the banner. Compute it with `"${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/lens-budget.sh --kind lens --files <N> --lines <L>`, where N and L are the files and lines assigned to that lens.
 
 After printing the banner (and the optional informational line), proceed with the run. The banner is the confirm-scope gate; no additional prompt is needed.
 

@@ -8,7 +8,7 @@ Run this step after every terminal ledger decision, and after a seam-tripwire es
 Each rendered delta is `- Delta:` plus File, Summary, Decision, Rationale, and Cells sub-bullets whose values are JSON-quoted tokens. Values are pre-cut to a fixed budget, folded and stripped by Unicode category, cut to 500 source characters, then entity-escaped; bare URLs stay linkable.
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 # Carry the parsed --plan value and reviewed target into the terminal sink.
 . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/steps/design-delta-sink.sh # inlined: design-delta-sink.sh
 
@@ -21,7 +21,7 @@ Reports are read from the ledger's completed rounds, in round order. Every guard
 Report the terminal status, the gates passed, and (for `success_with_quarantine`, `regression`, or `non-converge`) the full quarantine queue / regressed-key / non-convergence rationale. On every terminal ledger token, rebuild `<ledger-stem>.findings.json` and print its per-finding table in place of the findings-fixed-per-round prose. Run the same rebuild on `--resume` from completed rounds, including the exit-5 path that returns an existing terminal result. Invocation errors and gate errors that stop before a ledger decision skip the terminal summary. The table belongs to the text summary, independent of `--report`. Shell state does not span Bash tool calls, and the exit-5 resume path never ran the gate block. Run the block below in one Bash call with the same selected `ledger_path` and `canonical_target` from [Target and Resume Ledger](target-and-resume.md#target-and-resume-ledger). Preserve both values from a direct stop-answer or a scoped auto-chain selection across calls.
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 [[ -n "${ledger_path:-}" ]] ||
   printf '%s\n' 'findings-ledger: ledger_path is unset in this Bash call; re-derive it as in Target and Resume Ledger.' >&2
 if "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/findings-ledger.sh --ledger "$ledger_path" &&
@@ -55,7 +55,7 @@ Every terminal-token exit routes through this one step, after the terminal summa
 3. Call the bundled hook once. Use the validated ledger path for the report's checkout root and output path. `--out` is the report path beside the ledger, `<ledger-stem>.report.html`. Shell state does not span Bash tool calls, and the exit-5 resume path never ran the gate block that defines `$repo_root`, so the fence below defines it itself. If `$ledger_path` or `$run_dir` is unset in this call, re-derive it first exactly as in [Target and Resume Ledger](target-and-resume.md#target-and-resume-ledger) (`gc_ledger_path`, then the single `--run-dir` call):
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/state-path-guard.sh
 repo_root="${ledger_path%/.gauntlet/*}"
 report_out="${ledger_path%.json}.report.html"

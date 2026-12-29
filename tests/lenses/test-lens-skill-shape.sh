@@ -609,7 +609,7 @@ for skill_md in "${SKILLS[@]}"; do
 		pass "G6(c) ($g6label): no bare \`--expected\` token anywhere in the file"
 	fi
 
-	# G6(d) (r4 G10 / Codex addendum, SKILL.md:189): the expected-units file
+	# G6(d) (r4 G10 / Codex addendum, references/dispatch.md): the expected-units file
 	# is IMMUTABLE across a respawn. collect-lens-results.sh derives
 	# `assigned`/`reviewed`/`unreviewed` from it, and progress records merge
 	# across every attempt -- so narrowing the file to the retry's unit list
@@ -623,7 +623,7 @@ for skill_md in "${SKILLS[@]}"; do
 	assert_grep "$skill_md" '\*\*required\*\*' \
 		"G6(e) ($g6label): the units file is marked as the required transport"
 
-	# G6(f) (Codex addendum, SKILL.md:193): every --json-file recipe in prose
+	# G6(f) (Codex addendum, references/dispatch.md): every --json-file recipe in prose
 	# names the required context flags. persist-lens-result.sh requires
 	# --root, --skill, --run-id, --lens and --attempt in EVERY mode; a recipe
 	# that shows only `--lens spec --attempt 1 --json-file <path>` exits 2 and
@@ -1290,7 +1290,7 @@ dec_shared() {
 # shellcheck disable=SC2016  # literal skill text
 if diff <(dec_shared "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md") \
 	<(dec_shared "$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md") >/dev/null &&
-	grep -qF 'substituted only inside the Architecture Lens prompt'"'"'s `<untrusted-content>` block for active decision records' \
+	grep -qF 'only inside the Architecture Lens prompt'"'"'s `<untrusted-content>` block for active decision records' \
 		"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"; then
 	pass "deep-review decision-records text matches across Claude and Codex except anchors"
 else

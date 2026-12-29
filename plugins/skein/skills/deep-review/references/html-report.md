@@ -27,7 +27,7 @@ Runs only when `--report` was passed, after Step 5 (and therefore after both Ste
 2. **Call the bundled hook once**, passing both scratch files by path, with `--cleanup`. `--base`/`--head` are the `BASE_COMMIT`/`HEAD_COMMIT` already resolved in Step 0 and persisted as `base_commit`/`head_commit`; the `if` guard drops both when either is empty (the report then says the diff scope is unavailable). Build the flags as an array, as below: a `:+` word-list expansion is split into separate arguments by bash but passed as one argument by zsh (the shell Claude Code's Bash tool uses on macOS), which the hook rejects as an unknown argument. The output is the latest-run view for this harness, like `latest-claude.json`:
 
    ```
-   : "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    REPO_ROOT="$(git rev-parse --show-toplevel)"
    report_envelope="<literal envelope path from Step 3.5>"
    report_keys="<literal keys path from step 1>"

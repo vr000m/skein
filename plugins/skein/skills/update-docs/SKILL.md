@@ -14,7 +14,7 @@ This file is the short core of the skill. The detail of each step lives in `refe
 
 - **Read before you act.** When a step says to Read a reference, Read the whole file before the step's first command. Do not work from memory or from the one-line summary here.
 - **After compaction, read again.** Auto-compaction keeps only the first 5,000 tokens of this file and drops the references. If the conversation was compacted, or you cannot see the text of the step you are on, Read `${CLAUDE_PLUGIN_ROOT}/skills/update-docs/SKILL.md` and that step's reference again before you act. Check the working tree before you apply an update again.
-- **Set the plugin root.** References name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that runs a reference's command with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: add the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
+- **Set the plugin root.** Commands name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that uses it with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. The value must be an absolute path. A file opened with Read shows the variable's name there instead: then use the directory two levels above this skill's own directory. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: fix the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
 
 ## Usage
 
@@ -37,6 +37,7 @@ Run this gate first, before anything uses a plan path: on the plan the Phase 3 r
 The gate's last step contains the plan, before anything reads it: once the name passes, from the repo root, run the bundled validator with the plan path as the only line of a quoted here-document, never on the command line:
 
 ```bash
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 "${CLAUDE_PLUGIN_ROOT}/skills/update-docs/scripts/check-decisions.sh" --targets-file - <<'SKEIN_TARGETS'
 docs/dev_plans/<plan file>
 SKEIN_TARGETS

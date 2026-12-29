@@ -57,6 +57,8 @@ A `/review-plan` run costs four high-reasoning judgment lenses (`architecture`, 
 
 ## Path Resolution
 
+**Plan path gate.** Before a plan path reaches any shell command, compare the path itself, never with a shell command: refuse a path that holds a double or single quote, a backtick, `$`, `\`, `!`, a newline or another control character, or that starts with `-` or `git:`. Report it as `unsafe plan path` and stop. A path that passes is safe inside double quotes, so always write it there.
+
 1. If a path argument is provided (a value not starting with `--`), use it directly
 2. If no path is provided, scan `docs/dev_plans/` for the most recent plan file by modification time. Match the naming convention `YYYYMMDD-type-name.md` and exclude helper files such as `README.md`
 3. If triggered right after `/dev-plan`, the plan path is already in conversation context - use it
@@ -72,12 +74,12 @@ Read the full plan file. Extract:
 - Technical specifications (files to modify, interfaces, architecture decisions)
 - Integration seams (if present)
 - Acceptance criteria
-- Review Focus (if present, including any explicit spec or RFC references) - this is the value substituted for `{{REVIEW_FOCUS}}` below; if the section is absent, substitute `None provided.`
+- Review Focus (if present, including any explicit spec or RFC references)
 - Any stated constraints
 
-The full plan text is the value substituted for `{{PLAN_CONTENT}}` in every lens prompt below.
+Supply the plan file to the renderer for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent.
 
-Also load repo-root checklist material if present, especially the `AGENTS.md` review checklist entries as they stand at the merge base. Pass that checklist material as review context to each lens, but keep it separate from parent conversation history.
+Supply the merge base and repo-root `AGENTS.md` to the renderer as the source of the review checklist. Keep parent conversation history out of the lens inputs.
 
 <!-- BEGIN REFERENCE: references/dispatch.md -->
 ### Step 2: Dispatch Five Parallel Lenses

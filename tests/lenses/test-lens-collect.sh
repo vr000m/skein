@@ -1672,7 +1672,7 @@ fi
 # ---------------------------------------------------------------------------
 # Group R4-G10 — coverage accounting survives a respawn.
 #
-# Codex addendum (SKILL.md:189): on respawn the prompt's unit payload narrows
+# Codex addendum (references/dispatch.md): on respawn the prompt's unit payload narrows
 # to the unreviewed list, but the EXPECTED FILE must keep the full original
 # set. progress records merge across every attempt, and reviewed/unreviewed
 # are computed as (assigned INTERSECT progress) / (assigned MINUS progress) --

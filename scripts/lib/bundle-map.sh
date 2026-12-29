@@ -63,6 +63,8 @@ BUNDLE_REPORT=(render-report.py report-hook.sh)
 # scripts/bundle-appliers.sh (filters the staged tree before the Pi rsync) and
 # tests/parity/test-applier-bundle-parity.sh (asserts Pi holds none of these
 # and equals canonical minus this list), so membership has one source of truth.
+# render-lens-prompts.py is excluded too: Pi's skills are not split and have no
+# lens templates.
 # shellcheck disable=SC2034  # consumed by sourcing scripts
 BUNDLE_PI_EXCLUDE=("${BUNDLE_REPORT[@]}" render-lens-prompts.py)
 

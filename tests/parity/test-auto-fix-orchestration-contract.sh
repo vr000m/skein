@@ -72,12 +72,12 @@ check_file \
 check_file \
 	"claude review-plan" \
 	"$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md" \
-	"scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan <reviewed-plan> <envelope>"
+	"scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan \"<reviewed-plan>\" <envelope>"
 
 check_file \
 	"codex review-plan" \
 	"$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md" \
-	"scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan <reviewed-plan> <envelope>"
+	"scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan \"<reviewed-plan>\" <envelope>"
 
 echo ""
 echo "Summary: $pass_count passed, $fail_count failed"

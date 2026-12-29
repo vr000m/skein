@@ -8,21 +8,21 @@ Run this step **only when** the caller passed `--auto-fix=trivial`. Without the 
 
 Preconditions:
 
-- The reconciled v2 envelope from Step 3 has been annotated by `scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan <reviewed-plan> <envelope>` so each candidate carries an `auto_fix_status` (`would_apply`, `rejected_kind`, `rejected_scope`, `drift`, ...).
+- The reconciled v2 envelope from Step 3 has been annotated by `scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan "<reviewed-plan>" <envelope>` so each candidate carries an `auto_fix_status` (`would_apply`, `rejected_kind`, `rejected_scope`, `drift`, ...).
 - The user has accepted or waived all remaining findings in Step 6 (and, when not in `--batch`, routed or waived them through the Step 6.4 loop). Auto-fix runs only on plan content the user has signed off on, and **after** any Step 6.4 `/dev-plan update` edits have landed and been flushed to disk (see the write-then-hash ordering invariant in Step 6.4).
 
 Invocation:
 
 ```
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
-"${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/apply-auto-fix-plan.sh --plan <reviewed-plan> <annotated-envelope.json>
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+"${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/apply-auto-fix-plan.sh --plan "<reviewed-plan>" <annotated-envelope.json>
 ```
 
 Per-fix gating (the applier re-verifies even what the auditor already checked):
 
 1. `kind` must be in the `review-plan` array of `scripts/auto-fix-allowlist.json`; unknown kind → `status: rejected_kind`.
 2. `auto_fix.scope` MUST be `<path>:<line>` (single-line in v1); multi-line spans → `status: rejected_multiline`.
-3. `finding.file`, the path in `auto_fix.scope`, and `--plan <reviewed-plan>` must resolve to the same in-repo file; mismatch → `status: rejected_path`.
+3. `finding.file`, the path in `auto_fix.scope`, and `--plan "<reviewed-plan>"` must resolve to the same in-repo file; mismatch → `status: rejected_path`.
 4. The enclosing heading stack (resolved via `scripts/plan-scope-detect.sh --stack <plan> <line>`) MUST NOT contain any of: `## Requirements`, `## Acceptance Criteria`, `### Files to Modify`, `### New Files to Create`, `### Architecture Decisions`, `### Integration Seams`, `## Architecture & Call Flow`, or `### Phase N:` for any digit count. Match inside any forbidden ancestor section → `status: rejected_scope`. Fenced code blocks are skipped when resolving the heading stack; indented headings (leading whitespace) are NOT treated as headings.
 5. The exact `auto_fix.scope` line must byte-match `auto_fix.before`; mismatch → `status: rejected_drift`. The applier does not search for a unique match elsewhere in the file.
 6. The plan must be valid UTF-8; a corrupt plan → `status: marker_failed`, the applier rolls back every commit and blob applied during this batch and exits non-zero.

@@ -190,7 +190,7 @@ The pointer is text only: conduct never invokes the update-docs skill itself. Pr
 <!-- BEGIN REFERENCE: references/state-file.md -->
 ## State File
 
-**Before the first state write of a run, read [references/state-file.md](references/state-file.md).** It holds the schema, the helper functions, the version contract and the locking rules. Write state only through the helpers.
+**Before the first state write of a run, and before you act on `--status`, `--pause-phase` or `--abort-run`, read [references/state-file.md](references/state-file.md).** It holds the schema, the helper functions, the version contract and the locking rules. Write state only through the helpers.
 <!-- END REFERENCE -->
 
 ## Trust Boundary

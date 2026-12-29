@@ -14,7 +14,7 @@ This file is the short core of the skill. The detail of each step lives in `refe
 
 - **Read before you act.** When a step says to Read a reference, Read the whole file before the step's first command. Do not work from memory or from the one-line summary here.
 - **After compaction, read again.** Auto-compaction keeps only the first 5,000 tokens of this file and drops the references. If the conversation was compacted, or you cannot see the text of the step you are on, Read `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/SKILL.md` and that step's reference again before you act. Finished lens work is in `.review-plan/lenses/<run-id>/`: collect it, do not dispatch those lenses again.
-- **Set the plugin root.** References name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that runs a reference's command with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: add the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
+- **Set the plugin root.** Commands name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that uses it with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. The value must be an absolute path. A file opened with Read shows the variable's name there instead: then use the directory two levels above this skill's own directory. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: fix the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
 
 ## Why This Exists
 
@@ -51,13 +51,15 @@ A `/review-plan` run costs five high-effort Opus calls — the four parallel jud
 3. If triggered right after `/dev-plan`, the plan path is already in conversation context — use it
 4. If no plan is found, tell the user and ask for a path
 
+**Plan path gate.** Before a plan path reaches any shell command, compare the path itself, never with a shell command: refuse a path that holds a double or single quote, a backtick, `$`, `\`, `!`, a newline or another control character, or that starts with `-` or `git:`. Report it as `unsafe plan path` and stop. A path that passes is safe inside double quotes, so always write it there.
+
 `--verbose` is a rendering-mode modifier, composable with `--auto-fix=trivial` and `--batch` in any order — it does not change lens dispatch (Step 2 still always runs all five lenses), the Step 3 reconciliation output, the Step 6.4 triage/clarify loop's finding set, or the Step 7 marker-write logic. It only changes how Step 5 renders the already-reconciled findings.
 
 ## Review State
 
 - Persist the latest run's reconciled findings envelope to `.review-plan/latest-claude.json` (`.review-plan/` is already gitignored — used today for `--auto-fix=trivial` manifests, so no `.gitignore` change is needed).
 - The persisted file is **the v2 reconciled envelope after Step 3's audit sub-step** — i.e. `scripts/audit-auto-fix-eligibility.sh`'s output, which is `reconcile-findings.sh`'s `schema_version: 2, summary: {raw, merged, unique, related, dropped}, findings: [...merged], related: [...]` envelope annotated in-place with each finding's `auto_fix_status` — not the raw pre-audit `reconcile-findings.sh` output, and not a raw per-lens shape like deep-review's Review State. The footer's purpose is letting the user `jq` exactly what the rendered report was based on, and the rendered report's `[AUTO-FIXABLE]` markers come from `auto_fix_status`, so the persisted shape must be the post-audit annotated envelope, not the pre-audit one.
-- The envelope is extended with exactly three additive top-level fields, no wrapper object and no second `schema_version`: `plan_path`, `plan_hash` (the `git hash-object` of the plan file computed immediately before Step 3 sub-step 2 (reconciliation pass A), by the orchestrator, and passed unchanged to `persist-review-state.sh` at Step 5 — a snapshot of what was reviewed, never rewritten or re-hashed after Step 6.4/6.5 edits or before Step 7's marker write), and `run_id` (a timestamp, computed at the same moment).
+- The envelope is extended with exactly three additive top-level fields, no wrapper object and no second `schema_version`: `plan_path`, `plan_hash` (the output of `git hash-object "<reviewed-plan>"` computed immediately before Step 3 sub-step 2 (reconciliation pass A), by the orchestrator, and passed unchanged to `persist-review-state.sh` at Step 5 — a snapshot of what was reviewed, never rewritten or re-hashed after Step 6.4/6.5 edits or before Step 7's marker write), and `run_id` (a timestamp, computed at the same moment).
 - The write happens after Step 3's audit sub-step (`audit-auto-fix-eligibility.sh`) and before Step 5 renders. This is a review-plan-specific design choice, not an inherited timing symmetry with deep-review — deep-review persists raw per-lens findings (ready after Step 2), while review-plan persists the post-audit annotated envelope (only available once Step 3's audit sub-step completes).
 - The write is performed by the bundled script `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/scripts/persist-review-state.sh`, not by hand-written prose — see Step 5 for the invocation and its exit-code contract. If `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/scripts/persist-review-state.sh` is absent, **abort with a clear error** — never fall back to writing the file by hand, mirroring the auto-fix applier's and marker entrypoint's abort-if-absent contract elsewhere in this file.
 - Any downstream consumer of this run's findings (e.g. a future `--continue`-style tool) MUST source them from this state file or the pre-render post-audit annotated envelope (Step 3's `audit-auto-fix-eligibility.sh` output) — never from Step 5's rendered report, which intentionally omits Evidence/Suggestion for Minor findings under the compact default.
@@ -71,12 +73,12 @@ Read the full plan file. Extract:
 - The objective and requirements
 - The implementation checklist (phases, tasks)
 - Technical specifications (files to modify, interfaces, architecture decisions)
-- Review Focus (if present, including any explicit spec or RFC references) — this is the value substituted for `{{REVIEW_FOCUS}}` below; if the section is absent, substitute `None provided.`
+- Review Focus (if present, including any explicit spec or RFC references)
 - Integration seams (if present)
 - Acceptance criteria
 - Any stated constraints
 
-The full plan text is the value substituted for `{{PLAN_CONTENT}}` in every lens prompt below.
+Supply the plan file to the renderer for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent.
 
 Also load repo-root checklist material if present, especially the `AGENTS.md` review checklist entries as they stand at the merge base. Pass that checklist material as review context to each lens, but keep it separate from parent conversation history. The checklist is how prior `won't-fix` / `analysis-error` dispositions get honoured; mirroring deep-review's suppression contract here means a finding the user already dismissed is not re-flagged on every run.
 

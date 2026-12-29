@@ -98,7 +98,7 @@ Audit Mode inherits both data boundaries even though it runs standalone: every h
 <!-- BEGIN REFERENCE: references/audit-fix.md -->
 ### Step A4: Fix (Opt-In, One Version at a Time)
 
-**Only when the user picks a version to fix, read [references/audit-fix.md](references/audit-fix.md).** The audit itself changes nothing.
+**After the audit report and before you offer any version to fix, read [references/audit-fix.md](references/audit-fix.md) and [references/step-3-compose.md](references/step-3-compose.md).** The check that decides which rows to offer runs Step 3's calls. The audit itself changes nothing.
 <!-- END REFERENCE -->
 
 <!-- skein:preflight-mode -->
@@ -106,11 +106,13 @@ Audit Mode inherits both data boundaries even though it runs standalone: every h
 
 `/release preflight X.Y.Z` runs advisory checks on the current checkout, including feature branches. Require an explicit `X.Y.Z` that matches Step 1 item 2's strict SemVer regex (`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`). Reject `latest` or a missing argument as a usage error (exit `1`). Stop before bootstrapping.
 
+**Before you bootstrap, Read** `references/preflight.md`, `references/step-1-target.md`, `references/step-2-repository.md`, `references/step-3-compose.md` and `references/step-5-tag.md`. Only the rules this mode names apply. It runs none of those steps' remote reads or writes.
+
 Bootstrap the pinned executables and explicit source Git context as Step 2 specifies, using only the local read path. Pin Git and the script's helpers (`awk`, `cmp`, `tr`, `mktemp` and `rm`), and run the script under its `#!/bin/bash` shebang with the operator's trusted system Bash. Use a fixed trusted `PATH` for those helpers.
 
 Resolve `HEAD` once as `PREFLIGHT_HEAD_COMMIT` and require a full SHA-1 commit ID under the scope rule above. Use the working-tree `CHANGELOG.md` under Step 1's data boundary. Read the manifests, release template and lockfile from that commit. Show the commit in the report and say that uncommitted edits to those files were ignored.
 
-Read `references/preflight.md`. Pin jq when manifest discovery requires it or the target commit holds `.release-template.json`. For `--section-out`, use a fresh, absent path in a dedicated `mktemp` directory outside the checkout and its Git metadata. Apply Step 5's scratch ownership, confinement and cleanup rules. Pass that path and the working-tree CHANGELOG path to the script.
+Pin jq when manifest discovery requires it or the target commit holds `.release-template.json`. For `--section-out`, use a fresh, absent path in a dedicated `mktemp` directory outside the checkout and its Git metadata. Apply Step 5's scratch ownership, confinement and cleanup rules. Pass that path and the working-tree CHANGELOG path to the script.
 
 Run `[ -x "${SKILL_DIR:?}/lib/release-preflight.sh" ] || { echo "release lib script missing: reinstall the skein plugin"; exit 1; }`, then `"$SKILL_DIR"/lib/release-preflight.sh --site preflight --repo <source top-level> --head-sha <PREFLIGHT_HEAD_COMMIT> --version X.Y.Z --changelog <file> [--section-out <file>]` with `RELEASE_GIT` set to its pinned absolute path and `RELEASE_JQ` set to its pinned absolute path when manifest discovery requires jq or the target commit holds `.release-template.json`. `--head-sha` is mandatory: the script never self-resolves `HEAD`, so pass the HEAD commit this mode resolved once. `--section-out` takes a new `mktemp` path outside the repository; the script writes the filtered notes-size bytes there and nothing else. Exit 0 = ok, 1 = validation failure (`failed_gate` in stdout), 2 = environment failure; stdout is one JSON object.
 

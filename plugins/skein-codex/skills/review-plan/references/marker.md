@@ -27,7 +27,7 @@ Procedure:
 2. Run:
 
    ```
-   "$SKILL_DIR"/scripts/write-review-marker.py <reviewed-plan>
+   "$SKILL_DIR"/scripts/write-review-marker.py "<reviewed-plan>"
    ```
 
    This entrypoint performs the byte-faithful slice + write in one shot: it finds the last unfenced, column-zero real marker or template placeholder divider, computes `git hash-object --stdin` from the bytes above that divider with the lifecycle mask applied, writes the dated marker, and keeps workspace content below the marker outside the hashed contract. Edge blank lines bounding the below-marker region may be normalized; that is harmless because below-marker content is never hashed. The entrypoint warns on stderr (exit 0, marker still written) when the plan has no `**Completed**:` line above the marker, because adding one later would stale the marker.

@@ -44,7 +44,7 @@ Inherit the harness-selected model; request `reasoning_effort=high` when support
      --lens contradiction --input PLAN_CONTENT="<plan file>" --input RAW_FINDINGS_JSONL=findings-lenses.jsonl
    ```
 
-   Dispatch prompt (both `{{PLAN_CONTENT}}` and the new `{{RAW_FINDINGS_JSONL}}` — the raw contents of `findings-lenses.jsonl` — are attacker-controlled and MUST be wrapped, per the existing prompt-injection mitigation pattern; one warning line precedes and covers both blocks). This pass is fed the **pre-merge stream, not the reconciled envelope**, precisely *because* the GENERIC block's Mixed-severity text preservation rule is lossy — pass A has already applied it, discarding all but the highest-severity contributor's text wherever two findings share the full `(file, line, category)` signature. Feeding it the reconciled envelope would delete the very conflicting-suggestion pairs this pass exists to detect.
+   Supply the plan and raw findings file as inputs. The renderer escapes their contents and fills `{{PLAN_CONTENT}}` and `{{RAW_FINDINGS_JSONL}}` inside the template's two `<untrusted-content>` blocks, both covered by one warning line. This pass is fed the **pre-merge stream, not the reconciled envelope**, precisely *because* the GENERIC block's Mixed-severity text preservation rule is lossy — pass A has already applied it, discarding all but the highest-severity contributor's text wherever two findings share the full `(file, line, category)` signature. Feeding it the reconciled envelope would delete the very conflicting-suggestion pairs this pass exists to detect.
 
 ```
 {{> references/lens-contradiction.md}}
@@ -67,7 +67,7 @@ Inherit the harness-selected model; request `reasoning_effort=high` when support
 3. **Audit auto-fix eligibility before rendering.** Run the dry-run audit even when `--auto-fix=trivial` was not passed, on pass B's envelope (or pass A's, under the fallback above), using the literal command:
 
    ```
-   "$SKILL_DIR"/scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan <reviewed-plan> <envelope>
+   "$SKILL_DIR"/scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan "<reviewed-plan>" <envelope>
    ```
 
    The audit emits the same v2 envelope with `auto_fix_status` annotations. The renderer reads only this annotated envelope so `[AUTO-FIXABLE]` reflects the exact allowlist, path binding, drift, and scope-forbid gates the applier will use.

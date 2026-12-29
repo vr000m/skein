@@ -32,6 +32,8 @@ to delegate further.
 
 ## Input Resolution
 
+**Plan path gate.** Before a plan path reaches any shell command, compare the path itself, never with a shell command: refuse a path that holds a double or single quote, a backtick, `$`, `\`, `!`, a newline or another control character, or that starts with `-` or `git:`. Report it as `unsafe plan path` and stop. A path that passes is safe inside double quotes, so always write it there.
+
 1. If a readable plan file path is supplied with no modifiers, load it as the review brief. If one or
    both modifiers (`--verbose`, `--report`) precede the path, resolve the first remaining argument
    as the plan path; modifiers may also follow the path. Use its `## Review Focus` section to steer
@@ -150,6 +152,8 @@ Resolve the diff range based on the current mode:
 Other worktrees present (informational): <count> (<root1>, <root2>, ...); anchored to <worktree-root>
 ```
 Use the word "informational" (not "warning") — this is context, not an error. The list of other worktrees is included so the user can confirm the correct one is active.
+
+**Lens budgets.** Print each lens's wall-clock budget with the banner. Compute it with `"$SKILL_DIR"/scripts/lens-budget.sh --kind lens --files <N> --lines <L>`, where N and L are the files and lines assigned to that lens.
 
 After printing the banner (and the optional informational line), proceed with the run. The banner is the confirm-scope gate; no additional prompt is needed.
 

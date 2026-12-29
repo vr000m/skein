@@ -141,7 +141,7 @@ gauntlet-tests-b:
 gauntlet-tests-c:
     bash tests/gauntlet/test-root-cause-stop-rule.sh
 
-# Phase 2 disk-first streamed lens results: persist-lens-result.sh (writer),
+# The lens prompt renderer, and Phase 2 disk-first streamed lens results: persist-lens-result.sh (writer),
 # collect-lens-results.sh (reader/merge), persist-deep-review-state.sh's
 # --from-collector derivation, and the deep-review/review-plan SKILL.md
 # shape assertions (both mirrors).

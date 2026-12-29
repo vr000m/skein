@@ -44,7 +44,7 @@ INLINE = re.compile(
 )
 HEADER = "<!-- reference:"
 MAX_AGE_SECONDS = 24 * 60 * 60
-ROOT_GUARD = ': "${CLAUDE_PLUGIN_ROOT:?'
+ROOT_GUARD = '[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] ||'
 STEP_BODY = "# --- body ---"
 
 
@@ -53,15 +53,11 @@ class AssembleError(Exception):
 
 
 def reference_body(path: Path) -> list[str]:
-    """Return the lines without the header, its blank and the plugin-root guards.
-
-    Only the Claude step files carry guards, so with them in place the mirrors
-    could not be compared.
-    """
+    """Return the lines without the header and its blank."""
     lines = path.read_text(encoding="utf-8").splitlines()
     if len(lines) < 2 or not lines[0].startswith(HEADER) or lines[1]:
         raise AssembleError(f"{path}: expected a '{HEADER}' line, then a blank line")
-    return [line for line in lines[2:] if not line.lstrip().startswith(ROOT_GUARD)]
+    return lines[2:]
 
 
 def step_body(path: Path) -> list[str]:
@@ -104,7 +100,10 @@ def assemble(skill_md: Path) -> tuple[str, list[str]]:
     lines = expand(
         skill_md.read_text(encoding="utf-8").splitlines(), skill_md.parent, used
     )
-    text = "\n".join(lines) + "\n"
+    # Only the Claude mirror carries plugin-root guards, so with them in place the
+    # mirrors could not be compared.
+    kept = [line for line in lines if not line.lstrip().startswith(ROOT_GUARD)]
+    text = "\n".join(kept) + "\n"
     if used:
         names = "|".join(re.escape(Path(name).name) for name in used)
         text = re.sub(

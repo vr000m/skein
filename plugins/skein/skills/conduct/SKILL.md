@@ -36,7 +36,7 @@ This file is the short core of the skill. The detail of each step lives in `refe
 
 - **Read before you act.** When a step says to Read a reference, Read the whole file before the step's first command. Do not work from memory or from the one-line summary here.
 - **After compaction, read again.** Auto-compaction keeps only the first 5,000 tokens of this file and drops the references. If the conversation was compacted, or you cannot see the text of the step you are on, Read `${CLAUDE_PLUGIN_ROOT}/skills/conduct/SKILL.md` and that step's reference again before you act. The run's position is in the state file: load it before you spawn, commit or hand back.
-- **Set the plugin root.** References name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that runs a reference's command with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: add the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
+- **Set the plugin root.** Commands name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that uses it with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. The value must be an absolute path. A file opened with Read shows the variable's name there instead: then use the directory two levels above this skill's own directory. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: fix the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
 
 ## Delegation Pattern
 
@@ -163,7 +163,7 @@ The pointer is text only: conduct never invokes the update-docs skill itself. Pr
 <!-- BEGIN REFERENCE: references/state-file.md -->
 ## State File
 
-**Before the first state write of a run, Read [references/state-file.md](references/state-file.md).** It holds the schema, the helper functions, the version contract and the locking rules. Write state only through the helpers.
+**Before the first state write of a run, and before you act on `--status`, `--pause-phase` or `--abort-run`, Read [references/state-file.md](references/state-file.md).** It holds the schema, the helper functions, the version contract and the locking rules. Write state only through the helpers.
 <!-- END REFERENCE -->
 
 ## Trust Boundary

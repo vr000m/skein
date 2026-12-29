@@ -14,7 +14,7 @@ Preconditions:
 Invocation:
 
 ```
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/apply-auto-fix-code.sh --test-cmd "<cmd>" <annotated-envelope.json>
 ```
 

@@ -7,6 +7,7 @@ every step file is reachable, and that the core tells the reader how to load one
 
 from __future__ import annotations
 
+import fnmatch
 import re
 import subprocess
 import sys
@@ -103,30 +104,44 @@ def _fences_using_the_root(path: Path) -> list[str]:
     return [body for body in fences if "${CLAUDE_PLUGIN_ROOT}" in body]
 
 
+def _run_guard(guard: str, root_line: str) -> subprocess.CompletedProcess[str]:
+    # `eval` is how the Bash tool runs a call.
+    call = f"{root_line}\n{guard}\necho reached"
+    return subprocess.run(
+        ["bash", "-c", 'eval "$1"', "bash", call],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+
+
 def test_a_missing_plugin_root_stops_a_recipe_before_it_runs() -> None:
     """Without the guard, a failed `source` lets the rest of a round carry on."""
+    guards: set[str] = set()
     recipes = 0
     for skill in SPLIT_SKILLS:
-        for path in _step_files(skill):
+        for path in [skill, *_step_files(skill)]:
             for body in _fences_using_the_root(path):
+                if path == skill and body.startswith("Read "):
+                    continue  # a message to a subagent, not a command
                 recipes += 1
                 guard, _, rest = body.partition("\n")
-                assert guard.lstrip().startswith(': "${CLAUDE_PLUGIN_ROOT:?'), (
-                    f"{path.name}: {body[:80]}"
-                )
-                assert ":?" not in rest, path.name
-                # `eval` is how the Bash tool runs a call.
-                call = f"{guard}\necho reached"
-                done = subprocess.run(
-                    ["bash", "-c", 'eval "$1"', "bash", call],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    env={"PATH": "/usr/bin:/bin"},
-                )
-                assert done.returncode != 0 and done.stdout == ""
-                assert "CLAUDE_PLUGIN_ROOT: not set" in done.stderr
+                assert guard.lstrip().startswith(
+                    '[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || '
+                ), f"{path}: {body[:80]}"
+                assert guard.lstrip() not in rest, path.name
+                guards.add(guard.lstrip())
     assert recipes > 30
+    assert len(guards) == 1
+    guard = guards.pop()
+    # Unset, and the literal text a reader copies from an unsubstituted SKILL.md.
+    for root_line in ("", "CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'"):
+        done = _run_guard(guard, root_line)
+        assert done.returncode != 0 and done.stdout == ""
+        assert "CLAUDE_PLUGIN_ROOT: not set" in done.stderr
+    done = _run_guard(guard, f"CLAUDE_PLUGIN_ROOT='{ROOT}/plugins/skein'")
+    assert done.stdout == "reached\n", done.stderr
 
 
 @pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
@@ -149,16 +164,126 @@ def test_every_step_file_is_reachable_from_the_core(skill: Path) -> None:
     assert not lost, f"no pointer leads to {lost}"
 
 
-@pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
-def test_pointer_blocks_tell_the_reader_to_read(skill: Path) -> None:
-    text = skill.read_text()
+def _pointers(skill: Path) -> dict[str, str]:
     blocks = re.findall(
         r"^<!-- BEGIN REFERENCE: (references/\S+) -->\n(.*?)^<!-- END REFERENCE -->$",
-        text,
+        skill.read_text(),
         re.MULTILINE | re.DOTALL,
     )
     assert blocks
-    for reference, pointer in blocks:
+    return dict(blocks)
+
+
+# The assembler replaces a pointer block with its reference, so no check on the
+# assembled text sees these rules. They are pinned here, on the raw SKILL.md.
+POINTER_RULES = {
+    "conduct": {
+        "preflight": ["A failed check stops the run."],
+        "phase-loop": ["Commit at the phase boundary with explicit paths"],
+        "state-file": [
+            "`--status`, `--pause-phase` or `--abort-run`",
+            "Write state only through the helpers.",
+        ],
+    },
+    "deep-review": {
+        "dispatch": ["do not paste the diff into a prompt"],
+        "reconcile": ["Never merge by judgment."],
+        "auto-fix": ["Without the flag, change no file."],
+    },
+    "release": {
+        "step-4-confirm": [
+            "wait for the user's explicit yes",
+            "No tag push and no release write happens before it.",
+            "A confirmation lost to compaction does not count: ask again.",
+        ],
+        "step-5-tag": [
+            "**Only after the Step 4 confirmation, ",
+            "Never move an existing tag silently.",
+        ],
+        "audit-fix": ["before you offer any version to fix", "step-3-compose.md"],
+    },
+    "review-gauntlet": {
+        "root-cause-stop": ["run `root-cause-stop.sh --check` before you act on"],
+        "guardrails": [
+            "conflicts with the design intent is never auto-fixed",
+            "needs a regression test that failed first",
+            "Verify the fixer's claims against the live diff before you count them.",
+            "Run the full CI recipe after every fixer round.",
+        ],
+        "round-commands": ["never apply fixes by hand"],
+    },
+    "review-plan": {
+        "dispatch": ["do not paste the plan into a prompt"],
+        "reconcile": ["Never merge by judgment."],
+        "auto-fix": ["Without the flag, do not edit the plan body"],
+        "marker": ["Never write it before acceptance and never by hand."],
+    },
+    "update-docs": {
+        "apply-updates": ["Always show the report first, even with `--apply`."],
+        "decision-promotion": [
+            "When that plan passed the Plan Name Gate",
+            "only when the user approves that exact record",
+        ],
+    },
+}
+# Pointers whose wording differs between the mirrors on purpose.
+DIVERGENT_POINTERS = {
+    ("deep-review", "references/dispatch.md"),
+    ("deep-review", "references/html-report.md"),
+    ("review-gauntlet", "references/terminal.md"),
+}
+
+
+@pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
+def test_pointer_blocks_keep_their_safety_rules(skill: Path) -> None:
+    pointers = _pointers(skill)
+    for name, rules in POINTER_RULES[skill.parent.name].items():
+        for rule in rules:
+            assert rule in pointers[f"references/{name}.md"], f"{name}: {rule}"
+
+
+@pytest.mark.parametrize("name", SPLIT)
+def test_pointer_blocks_match_across_the_mirrors(name: str) -> None:
+    claude, codex = (
+        {
+            reference: re.sub(
+                r"^#.*\n", "", re.sub(r"\bRead\b", "read", text), flags=re.MULTILINE
+            )
+            for reference, text in _pointers(
+                ROOT / "plugins" / mirror / "skills" / name / "SKILL.md"
+            ).items()
+        }
+        for mirror in ("skein", "skein-codex")
+    )
+    for reference in sorted(claude.keys() & codex.keys()):
+        if (name, reference) not in DIVERGENT_POINTERS:
+            assert claude[reference] == codex[reference], reference
+
+
+def test_a_decision_on_a_split_skill_also_covers_its_step_files() -> None:
+    checked = 0
+    for record in sorted((ROOT / "docs/decisions").glob("*.md")):
+        text = record.read_text()
+        applies = re.search(r"^\*\*Applies to\*\*: (.*)$", text, re.MULTILINE)
+        if not applies or "\n**Status**: active\n" not in text:
+            continue
+        globs = [glob.strip() for glob in applies[1].split(",")]
+        for skill in SPLIT_SKILLS:
+            if str(skill.relative_to(ROOT)) not in globs:
+                continue
+            checked += 1
+            steps = [*_step_files(skill), *(skill.parent / "steps").glob("*.sh")]
+            for path in steps:
+                name = str(path.relative_to(ROOT))
+                assert any(fnmatch.fnmatchcase(name, glob) for glob in globs), (
+                    f"{record.name}: Applies to does not cover {name}"
+                )
+    assert checked
+
+
+@pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
+def test_pointer_blocks_tell_the_reader_to_read(skill: Path) -> None:
+    for reference, pointer in _pointers(skill).items():
         assert (skill.parent / reference).is_file(), reference
         assert reference in pointer and re.search(r"\b[Rr]ead\b", pointer), (
             f"{reference}: the visible text must say to read it"

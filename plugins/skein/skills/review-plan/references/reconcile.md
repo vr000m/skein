@@ -16,7 +16,7 @@ Procedure:
 2. **Pipe through `scripts/reconcile-findings.sh` (reconciliation pass A).** This script is the single source of truth for the merge rule, the canonical sort order, and the related-findings cross-reference logic. Pass A serves two jobs: fail-fast validation of the five-lens JSON-Lines before Step 3.5's Contradiction Pass call is dispatched, and producing the designated fallback envelope if Step 3.5 errors, times out, or degrades the stream (see Architecture Decisions, "Decision (grilled): pass A is fail-fast validation and the Step 3.5 fallback envelope"). Invoke it with the literal command, reading the immutable `findings-lenses.jsonl` and redirecting the envelope to `reconciled-pass-a.json`:
 
    ```
-   : "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    cat findings-lenses.jsonl | "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/reconcile-findings.sh --skill review-plan > reconciled-pass-a.json
    ```
 
@@ -31,7 +31,7 @@ Procedure:
    Render the prompt with the bundled script, as for the lenses, and send the worker only the instruction to read the printed file (see [dispatch.md](dispatch.md)):
 
    ```bash
-   : "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    REPO_ROOT="$(git rev-parse --show-toplevel)"
    "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/render-lens-prompts.py --root "$REPO_ROOT" --skill review-plan --run-id "<run_id>" --attempt 1 \
      --lens contradiction --input PLAN_CONTENT="<plan file>" --input RAW_FINDINGS_JSONL=findings-lenses.jsonl
@@ -46,7 +46,7 @@ Procedure:
    Wire the re-reconciliation (**never by hand**): write the Step 3.5 agent's JSON-Lines to `findings-contradiction.jsonl` (`>`, never `>>` — overwritten fresh every run, empty on a clean pass), rebuild `findings.jsonl` by concatenation (`cat findings-lenses.jsonl findings-contradiction.jsonl > findings.jsonl`), then re-run the literal pass-B command:
 
    ```
-   : "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    cat findings.jsonl | "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/reconcile-findings.sh --skill review-plan
    ```
 
@@ -61,8 +61,8 @@ Procedure:
 3. **Audit auto-fix eligibility before rendering.** Run the dry-run audit even when `--auto-fix=trivial` was not passed, on pass B's envelope (or pass A's, under the fallback above), using the literal command:
 
    ```
-   : "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
-   "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan <reviewed-plan> <envelope>
+   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan "<reviewed-plan>" <envelope>
    ```
 
    The audit emits the same v2 envelope with `auto_fix_status` annotations. The renderer reads only this annotated envelope so `[AUTO-FIXABLE]` reflects the exact allowlist, path binding, drift, and scope-forbid gates the applier will use.

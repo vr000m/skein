@@ -11,7 +11,7 @@ If `--apply` was passed, or the user confirms, apply the updates. **Always show 
    Lifecycle carve-out: the one above-marker exception is the value of the plan's first `**Status**:` line and first `**Completed**:` line (the lifecycle mask). Run this isolated check in one command with the gated `PLAN` set inline, as in Decision Promotion step 5. Use Python 3.11 or newer.
 
    ```
-   : "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    python3 -I -B -S - "$PLAN" "${CLAUDE_PLUGIN_ROOT}/skills/update-docs/scripts" <<'PYTHON_CHECK'
    import sys
    sys.path.insert(0, sys.argv[2])

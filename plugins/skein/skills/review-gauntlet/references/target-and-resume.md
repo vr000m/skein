@@ -21,14 +21,14 @@ Resolve the immutable scope once for a fresh run or quick-mode preparation. On `
 For either direct entry, run this guard before the ledger peek, with the supplied `ledger_path` and `canonical_target` already bound. For ordinary resume and implicit auto-chain resume, run the same guard on the selected existing ledger before routing any stop. Any failure refuses resume before a state write or gate, including for legacy stops. Retain the returned canonical ledger path for every subsequent helper, including `--prepare-round`. The directory identity comparison binds the fixer and gate checkout to the selected ledger without comparing `review_scope`.
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/state-path-guard.sh
 ledger_path="$(gauntlet_checkout_ledger_path "$ledger_path")" || exit 1
 checkout_root="${ledger_path%/.gauntlet/*}"
 ```
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/gauntlet-common.sh
 canonical_target="<pr:N-or-branch:name>"
 ledger_path="$(gc_ledger_path "$canonical_target" claude)" || exit 1
@@ -55,7 +55,7 @@ New convergence ledgers carry `schema_version: 2`, whether `--init` or an append
 **Standalone loop entry** (mode 1 — an operator is present to supply `--resume`/`--fresh`): for a non-`--resume` loop, initialize once before round 1:
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/convergence-ledger.sh --init --ledger "$ledger_path" --target "$canonical_target" "${review_scope_args[@]}"
 ```
 
@@ -64,14 +64,14 @@ Every write path into the ledger first runs `ledger_assert_no_symlink`: it **ref
 If that exits because the ledger already exists (exit 6), stop and tell the operator a prior run's ledger exists for this target. They must pass `--resume` to continue it or `--fresh` to discard it. `--fresh` maps to:
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/convergence-ledger.sh --init --force --ledger "$ledger_path" --target "$canonical_target" "${review_scope_args[@]}"
 ```
 
 For `--resume`, reuse the selected ledger without initializing it. Use the supplied path and target in the stop-answer and last-round repair entries. Derive them from the target for ordinary resume. Run the read-only peek against that target:
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/convergence-ledger.sh --last-decision --ledger "$ledger_path" --target "$canonical_target"
 ```
 
@@ -84,7 +84,7 @@ On a non-terminal `--resume`, rebuild the findings file from completed rounds wi
 **Round directory (`$run_dir`).** Every round's gate files live under one per-run directory derived from the ledger path: `.gauntlet/<ledger-stem>/`, where `<ledger-stem>` is the ledger file's basename without `.json`. `convergence-ledger.sh --run-dir` derives, guards and creates it, and prints it on stdout. On resume, derive `$run_dir` by stripping `.json` from the validated ledger path for read-only stop routing. Run the directory helper only after the resume checks pass. Then set the round number from the ledger and call `--prepare-round "$round_n" --ledger "$ledger_path"` before writing gate artifacts. This guarded operation clears only that unfinished round's directory and preserves completed prior-round directories. It first proves with `gauntlet_state_path_writable` that Git tracks nothing at or below `round-$round_n`, including an index entry whose file is missing. Gate intermediates written before the applier commits, and scratch copies nothing reads after the round, rely on that proof and their symlink guard. Every state file written after a commit and read back later (`oids.json`, `fixer-report.json`, `quarantine.jsonl`, `present-findings.jsonl`, the key files, `open-guardrail8.jsonl`, `seam-tripwire.json`) calls `gauntlet_state_path_writable` itself before each write. `--prepare-round` also copies `open-guardrail8.jsonl` to `round-$round_n/open-guardrail8.base.jsonl`. When an interrupted attempt at the same round left that copy, it restores the copy first, so the attempt's Guardrail 8 edits never outlive it. A refusal stops the round; never retarget the ledger. Plain `--init` and `--init --force` clear the writer-owned run state inside `$run_dir` (`round-*`, `open-guardrail8.jsonl`, `seam-tripwire.json`, and the conductor's exact `.seam-tripwire.tmp` atomic-write name). The same cleanup removes `root-cause-stop.json` and `.root-cause-stop.tmp`. Unknown entries are preserved with a warning; symlinks and wrong file types fail non-zero. Target/run-keyed `design-deltas-*.scope.json` files live beside the ledger, not inside `$run_dir`, and are intentionally retained as immutable sink evidence:
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 run_dir="$("${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/convergence-ledger.sh --run-dir --ledger "$ledger_path")"
 round_n="$(( $(jq -r '.rounds | length' "$ledger_path") + 1 ))"
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/convergence-ledger.sh --prepare-round "$round_n" --ledger "$ledger_path"
@@ -99,7 +99,7 @@ It runs the same `gauntlet_assert_no_symlink` guard as every other ledger write,
 **Auto-chain loop entry** (modes 2/3 — `conduct`/`fan-out` invoke this skill with no operator present to supply `--resume`/`--fresh`): never blind-`--init` first. A prior interrupted auto-chained run's ledger sitting at this target would make a bare `--init` refuse with exit 6, and there is no operator to answer "pass `--resume` or `--fresh`" — that would dead-end the auto-chain on every resume-after-interruption of a `full`-mode run. Instead, peek first, against the same target:
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/convergence-ledger.sh --last-decision --ledger "$ledger_path" --target "$canonical_target"
 ```
 
@@ -110,7 +110,7 @@ It runs the same `gauntlet_assert_no_symlink` guard as every other ledger write,
 To select the ledger for a new auto-chain invocation, compare the ledger's stored `review_scope` with the currently resolved base, head, and branch. An exact match may resume or return its terminal result. A mismatch, including a legacy ledger without scope, selects `canonical_target:auto-scope:<scope-sha1>` and peeks or initializes that generation instead. Auto-chain never rewrites, resumes, or returns terminal state from a different scope. Standalone full and ordinary `--resume` keep the target-keyed behavior above. For a stop handed back by an auto-chain, use the direct stop-answer entry to reach the already selected generation. Keep the selected ledger path and full canonical target available for direct repair if triage is interrupted after `--mark-triaged`.
 
 ```bash
-: "${CLAUDE_PLUGIN_ROOT:?not set. Add the CLAUDE_PLUGIN_ROOT line from SKILL.md and rerun this call}"
+[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/steps/auto-chain-state.sh # inlined: auto-chain-state.sh
 ```
 
