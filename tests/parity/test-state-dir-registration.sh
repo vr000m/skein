@@ -1,30 +1,32 @@
 #!/usr/bin/env bash
-# test-state-dir-registration.sh — the four skill -> state-directory
+# test-state-dir-registration.sh — the five skill -> state-directory
 # registration sites must list an IDENTICAL skill set (R11/F13).
 #
 # The mapping (deep-review -> .deep-review, review-plan -> .review-plan) is
-# spelled out in four places, deliberately NOT consolidated: they differ in
+# spelled out in five places, deliberately NOT consolidated: they differ in
 # root source ($AF_COMMON_ROOT vs an explicit argument) and in failure exit
-# code (2 vs 1), so merging them would be a behaviour change at four call
-# sites for no functional gain. That decision stands -- see the SKILL->
+# code (2 vs 1), and the renderer is Python and cannot source a shell library.
+# That decision stands -- see the SKILL->
 # STATE-DIR MAPPING comment in scripts/lib/lens-common.sh.
 #
 # What the decision never came with is a guard. Nothing failed when a new
-# skill was registered in three of the four: the fourth site simply returned
-# its unknown-skill error at runtime, in whichever of the four codepaths the
+# skill was registered in only some of them: the missed site simply returned
+# its unknown-skill error at runtime, in whichever codepath the
 # operator happened to hit last. This suite is that guard. It does not
 # consolidate anything; it asserts the sets agree.
 #
-# The four sites are NOT symmetric, and the test must not pretend they are:
+# The five sites are NOT symmetric, and the test must not pretend they are:
 #   - two are `case` arms that enumerate EVERY skill
 #       scripts/lib/lens-common.sh      persist_lens_state_dir
 #       scripts/lib/auto-fix-common.sh  af_manifest_dir
+#   - one is an argparse list that enumerates every skill
+#       scripts/render-lens-prompts.py  --skill choices
 #   - two are single-skill scripts that each PIN exactly one skill
 #       scripts/persist-deep-review-state.sh  OUT_DIR="$ROOT_DIR/.deep-review"
 #       scripts/persist-review-state.sh       OUT_DIR="$ROOT_DIR/.review-plan"
-# So the assertion is: the two enumerating sites agree with each other, and
+# So the assertion is: the three enumerating sites agree with each other, and
 # the union of the two pinned sites equals that same set. A skill added to
-# the enumerating pair without its own persist-*-state.sh shows up as a
+# the enumerating sites without its own persist-*-state.sh shows up as a
 # missing pinned site, which is the real failure mode.
 #
 # Exit codes: 0 all assertions pass, 1 any assertion fails.
@@ -72,6 +74,24 @@ skill_from_out_dir() {
 	printf '%s' "$dir"
 }
 
+# skills_from_choices <file> — the --skill choices of a Python argument parser.
+skills_from_choices() {
+	python3 - "$1" <<'EOF' | sort -u
+import ast
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    tree = ast.parse(source.read())
+for node in ast.walk(tree):
+    if isinstance(node, ast.Call) and node.args:
+        first = node.args[0]
+        if isinstance(first, ast.Constant) and first.value == "--skill":
+            for keyword in node.keywords:
+                if keyword.arg == "choices":
+                    print(*ast.literal_eval(keyword.value), sep="\n")
+EOF
+}
+
 lens_skills="$(skills_from_case "$REPO_ROOT/scripts/lib/lens-common.sh" persist_lens_state_dir | tr '\n' ' ')"
 af_skills="$(skills_from_case "$REPO_ROOT/scripts/lib/auto-fix-common.sh" af_manifest_dir | tr '\n' ' ')"
 
@@ -88,6 +108,15 @@ if [[ "$lens_skills" == "$af_skills" ]]; then
 	pass "(F13a) persist_lens_state_dir and af_manifest_dir register the same skills: $lens_skills"
 else
 	fail "(F13a) enumerating sites disagree: lens-common='$lens_skills' auto-fix-common='$af_skills'"
+fi
+
+renderer_skills="$(skills_from_choices "$REPO_ROOT/scripts/render-lens-prompts.py" | tr '\n' ' ')"
+if [[ -z "${renderer_skills// /}" ]]; then
+	fail "(F13d) no --skill choices found in render-lens-prompts.py — layout drift, not a passing test"
+elif [[ "$renderer_skills" == "$lens_skills" ]]; then
+	pass "(F13d) the renderer's --skill choices are the same set: $renderer_skills"
+else
+	fail "(F13d) render-lens-prompts.py lists '$renderer_skills' but persist_lens_state_dir lists '$lens_skills'"
 fi
 
 deep_skill="$(skill_from_out_dir "$REPO_ROOT/scripts/persist-deep-review-state.sh")"

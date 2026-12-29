@@ -26,10 +26,15 @@ Usage:
                       Headings are CommonMark ATX headings outside a fence. The
                       section ends at the next one of level one or two. An
                       underlined (setext) heading is ordinary text here, because
-                      its underline looks like a rule or a table row
+                      its underline looks like a rule or a table row. Only a
+                      space and a tab are blank, as in CommonMark
   --text NAME=VALUE   take a literal, for fixed strings only
   --units-file FILE   default: the run's expected.json. Either an object keyed by
-                      lens or, for a narrowed retry, one array of strings
+                      lens or, for a narrowed retry, one array of strings. The
+                      script refuses every file that collect-lens-results.sh
+                      refuses: a symlink inside the repository, a repeated key, an
+                      invalid lens name, an empty unit or one with a NUL. It also
+                      refuses text that is not UTF-8
 
 PERSIST_CMD, RUN_ID, ATTEMPT and UNITS are filled by the script. A placeholder
 with no value is an error, never an empty string. So is a value that none of the
@@ -44,7 +49,8 @@ give the same prompt. A header that says "opens with <file>" puts that file, whi
 has the same form, in front of the body. The file it names is not a lens itself.
 
 Output: <root>/.<skill>/lenses/<run-id>/<lens>.<attempt>.prompt.md, and one
-stdout line per lens: prompt<TAB><lens><TAB><lines><TAB><path>
+stdout line per lens: prompt<TAB><lens><TAB><lines><TAB><path>. Every prompt is
+ready before the first one is written, and a failed write leaves no temporary file.
 
 Exit: 0 rendered; 1 refused path or unreadable input; 2 usage.
 """
@@ -68,8 +74,10 @@ PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
 CLOSING_TAG = re.compile(
     r"(<[\s\ufeff]*)(/[\s\ufeff]*untrusted-content\b)", re.IGNORECASE
 )
-FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
+# A backtick fence cannot have a backtick in its info string. A tilde fence can.
+FENCE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)")
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?")
+BLANK = " \t"
 LINE_END = re.compile(r"\r\n|\n|\r")
 REFERENCE_HEADER = re.compile(r"<!-- reference: .*\S.* -->")
 OPENS_WITH = re.compile(r"\bopens with (lens-[A-Za-z0-9._-]+\.md)\b")
@@ -145,7 +153,13 @@ def atx_heading(line: str) -> tuple[int, str] | None:
     if not match:
         return None
     text = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", match[2] or "")
-    return len(match[1]), text.strip(" \t")
+    return len(match[1]), text.strip(BLANK)
+
+
+def closes_fence(line: str, opened: str) -> bool:
+    """Tell whether a line is a bare run that is at least as long as `opened`."""
+    run = f"{re.escape(opened[0])}{{{len(opened)},}}"
+    return re.fullmatch(rf" {{0,3}}{run}[{BLANK}]*", line) is not None
 
 
 def read_section(root: Path, spec: str) -> str | None:
@@ -162,43 +176,93 @@ def read_section(root: Path, spec: str) -> str | None:
     inside = False
     opened = ""
     for line in LINE_END.split(text):
-        fence = FENCE.match(line)
         if opened:
-            # Only a bare run of the same character, at least as long, closes it.
-            if fence and fence[1].startswith(opened) and not fence[2].strip():
+            if closes_fence(line, opened):
                 opened = ""
-        elif fence:
-            opened = fence[1]
+        elif fence := FENCE.fullmatch(line):
+            opened = fence[1] or fence[2]
         elif (found := atx_heading(line)) and found[0] <= 2:
             if inside:
                 break
-            inside = found == (2, heading.strip())
+            inside = found == (2, heading.strip(BLANK))
             continue
         if inside:
             body.append(line)
-    return "\n".join(body).strip() or None
+    filled = [index for index, line in enumerate(body) if line.strip(BLANK)]
+    return "\n".join(body[filled[0] : filled[-1] + 1]) if filled else None
+
+
+def refuse_symlink(path: Path, root: Path) -> None:
+    """Refuse a path that runs through a symlink inside the root.
+
+    This is the guard of collect-lens-results.sh. A path outside the root stays
+    legal, because a temporary directory often lies behind a system symlink.
+    """
+    whole = Path.cwd() / path
+    if ".." in whole.parts:
+        raise RenderError(f"refusing a path with '..': {path}")
+    linked: Path | None = None
+    for part in (whole, *whole.parents):
+        if part.is_symlink():
+            linked = linked or part
+        if linked and part != whole and is_inside(part, root):
+            raise RenderError(f"refusing to operate on symlink: {linked}")
+
+
+def is_inside(directory: Path, root: Path) -> bool:
+    real = Path(os.path.realpath(directory))
+    return any(p.exists() and p.samefile(root) for p in (real, *real.parents))
 
 
 def run_directory(root: Path, skill: str, run_id: str) -> Path:
-    """Return the run's lens directory, refusing a symlink on the way to it."""
-    path = root
-    for part in (f".{skill}", "lenses", run_id):
-        path = path / part
-        if path.is_symlink():
-            raise RenderError(f"refusing to operate on symlink: {path}")
-        path.mkdir(exist_ok=True)
+    """Create and return the run's lens directory, as persist_lens_run_dir names it."""
+    path = root / f".{skill}" / "lenses" / run_id
+    refuse_symlink(path, root)
+    path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def units_for(source: Path, lens: str) -> str:
+def unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a key is repeated")
+    return found
+
+
+def is_unit_list(value: object) -> bool:
+    """Apply PERSIST_UNIT_JQ_GATE of lens-common.sh."""
+    return isinstance(value, list) and all(
+        isinstance(unit, str) and unit and "\0" not in unit for unit in value
+    )
+
+
+def read_units(source: Path, root: Path) -> dict[str, list[str]] | list[str]:
+    refuse_symlink(source, root)
+    if not source.is_file():
+        raise RenderError(f"not a readable file: {source}")
     try:
-        units = json.loads(read_file(str(source)))
-    except json.JSONDecodeError as error:
-        raise RenderError(f"{source}: not JSON: {error}") from error
+        text = source.read_bytes().decode("utf-8")
+        units = json.loads(text, object_pairs_hook=unique_keys)
+        # An escaped lone surrogate parses, but no prompt can hold it.
+        json.dumps(units, ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError) as error:
+        raise RenderError(f"{source}: not usable JSON: {error}") from error
     if isinstance(units, dict):
-        units = units.get(lens)
-    if not isinstance(units, list) or not all(isinstance(u, str) for u in units):
-        raise RenderError(f"{source}: no array of unit strings for lens {lens}")
+        if bad := [name for name in units if not LENS_ID.fullmatch(name)]:
+            raise RenderError(f"{source}: invalid lens name: {bad[0]!r}")
+        lists = list(units.values())
+    else:
+        lists = [units]
+    if not all(is_unit_list(value) for value in lists):
+        raise RenderError(f"{source}: expected arrays of non-empty strings without NUL")
+    return units
+
+
+def units_for(units: dict[str, list[str]] | list[str], lens: str) -> str:
+    if isinstance(units, dict):
+        if lens not in units:
+            raise RenderError(f"the units file has no entry for lens {lens}")
+        units = units[lens]
     return escape(json.dumps(units, ensure_ascii=False))
 
 
@@ -258,13 +322,24 @@ def render(template: str, values: dict[str, str], lens: str) -> str:
     return text
 
 
-def write_prompt(target: Path, text: str) -> None:
+def encode(what: str, text: str) -> bytes:
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise RenderError(f"{what}: cannot be written as UTF-8: {error}") from error
+
+
+def write_prompt(target: Path, content: bytes) -> None:
     if target.is_symlink():
         raise RenderError(f"refusing to operate on symlink: {target}")
     handle, staged = tempfile.mkstemp(dir=target.parent, prefix=".prompt.")
-    with os.fdopen(handle, "w", encoding="utf-8") as stream:
-        stream.write(text)
-    os.replace(staged, target)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(content)
+        os.replace(staged, target)
+    except BaseException:
+        os.unlink(staged)
+        raise
 
 
 def collect_values(options: argparse.Namespace, root: Path) -> dict[str, str]:
@@ -303,6 +378,7 @@ def collect_values(options: argparse.Namespace, root: Path) -> dict[str, str]:
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--root", required=True)
+    # One of the 5 sites of SKILL->STATE-DIR MAPPING in scripts/lib/lens-common.sh.
     parser.add_argument(
         "--skill", required=True, choices=("deep-review", "review-plan")
     )
@@ -334,6 +410,7 @@ def main(argv: list[str]) -> int:
         root = Path(options.root)
         if not root.is_absolute() or not root.is_dir():
             raise UsageError("--root must be an absolute directory")
+        encode("--root", options.root)
         lenses = lens_names()
         # Compared by exact name: a case-insensitive disk would open the file.
         if unknown := sorted(set(options.lens) - lenses):
@@ -345,12 +422,15 @@ def main(argv: list[str]) -> int:
         directory = run_directory(root, options.skill, options.run_id)
         units_file = Path(options.units_file or directory / "expected.json")
         persist = SKILL_DIR / "scripts" / "persist-lens-result.sh"
-        rendered: list[tuple[str, Path, str]] = []
+        units: dict[str, list[str]] | list[str] | None = None
+        rendered: list[tuple[str, Path, bytes]] = []
         for lens in options.lens:
             template = template_for(lens)
             own = {"RUN_ID": options.run_id, "ATTEMPT": str(options.attempt)}
             if "{{UNITS}}" in template:
-                own["UNITS"] = units_for(units_file, lens)
+                if units is None:
+                    units = read_units(units_file, root)
+                own["UNITS"] = units_for(units, lens)
                 command = [persist, "--root", root, "--skill", options.skill]
                 command += ["--run-id", options.run_id, "--lens", lens]
                 command += ["--attempt", options.attempt]
@@ -358,12 +438,11 @@ def main(argv: list[str]) -> int:
                 if options.attempt > 1:
                     template = RETRY_NOTE + template
             text = render(template, values | own, lens)
-            rendered.append(
-                (lens, directory / f"{lens}.{options.attempt}.prompt.md", text)
-            )
-        for lens, target, text in rendered:
-            write_prompt(target, text)
-            print("prompt", lens, text.count("\n"), target, sep="\t")
+            target = directory / f"{lens}.{options.attempt}.prompt.md"
+            rendered.append((lens, target, encode(f"lens {lens}", text)))
+        for lens, target, content in rendered:
+            write_prompt(target, content)
+            print("prompt", lens, content.count(b"\n"), target, sep="\t")
     except UsageError as error:
         print(f"render-lens-prompts: {error}", file=sys.stderr)
         return 2

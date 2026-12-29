@@ -8,7 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -113,7 +115,12 @@ def test_the_filled_persistence_command_runs(run: Run) -> None:
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    assert list(run.directory.glob(f"{lens}.1*.jsonl"))
+    # The renderer names the directory itself, so it must be the shell helper's.
+    written = {path.name: path.parent for path in run.repo.rglob(f"{lens}.1.*")}
+    assert written == {
+        f"{lens}.1.prompt.md": run.directory,
+        f"{lens}.1.jsonl": run.directory,
+    }
 
 
 def test_a_value_cannot_close_its_block_or_name_a_placeholder(run: Run) -> None:
@@ -262,6 +269,27 @@ def test_a_nested_or_mixed_fence_does_not_move_the_section_end(
     assert "last rule" in text and "other text" not in text
 
 
+def renderer() -> ModuleType:
+    """Load the script in process, for tables too large for one run per cell."""
+    script = ROOT / "scripts/render-lens-prompts.py"
+    spec = importlib.util.spec_from_file_location("render_lens_prompts", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def section_reader(tmp_path: Path, end: str = "\n") -> Callable[..., str | None]:
+    module = renderer()
+    guide = tmp_path / "guide.md"
+
+    def section(*lines: str) -> str | None:
+        guide.write_bytes(end.join(lines).encode())
+        return module.read_section(tmp_path, f"Review Checklist@{guide}")
+
+    return section
+
+
 INDENTS = {"": True, " ": True, "   ": True, "    ": False, "\t": False, " \t": False}
 AFTER_HASHES = {" ": True, "\t": True, " \t ": True, "": False, "\u00a0": False}
 CLOSINGS = {"": True, " ##": True, "\t#": True, " ####  ": True, "##": False}
@@ -272,18 +300,7 @@ def test_a_section_starts_and_ends_at_the_same_kind_of_heading(
     tmp_path: Path, end: str
 ) -> None:
     """Every form of an ATX heading counts at both edges, and nothing else does."""
-    # In process, because the table is too large for one interpreter per cell.
-    script = ROOT / "scripts/render-lens-prompts.py"
-    spec = importlib.util.spec_from_file_location("render_lens_prompts", script)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    guide = tmp_path / "guide.md"
-
-    def section(*lines: str) -> str | None:
-        guide.write_bytes(end.join(lines).encode())
-        return module.read_section(tmp_path, f"Review Checklist@{guide}")
-
+    section = section_reader(tmp_path, end)
     forms = [
         (f"{indent}{{0}}{space}{{1}}{closing}", all(good))
         for indent, first in INDENTS.items()
@@ -305,6 +322,61 @@ def test_a_section_starts_and_ends_at_the_same_kind_of_heading(
             found = section("## Review Checklist", "own rule", stop, "other text")
             ends = is_heading and level <= 2
             assert found and ("other text" in found) != ends, repr(stop)
+
+
+# Python calls each of these a space. CommonMark does not.
+NOT_BLANK = ("\u00a0", "\u2003", "\u3000", "\u2028", "\x0b", "\x0c", "\x1c", "\x85")
+FENCE_INDENTS = INDENTS | {space: False for space in NOT_BLANK}
+FENCE_TAILS = {"": True, " ": True, "\t": True, " \t ": True, " x": False, "x": False}
+FENCE_TAILS |= {space: False for space in NOT_BLANK}
+FENCE_TAILS |= {f" {space}": False for space in NOT_BLANK}
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("mark", ["`", "~"])
+def test_a_fence_opens_and_closes_as_in_commonmark(
+    tmp_path: Path, mark: str, end: str
+) -> None:
+    section = section_reader(tmp_path, end)
+    infos = {"": True, " sh": True, "\u00a0sh": True, " a~b": True}
+    infos[" a`b"] = mark == "~"
+    for indent, first in FENCE_INDENTS.items():
+        for length in (2, 3, 4):
+            for info, third in infos.items():
+                line = f"{indent}{mark * length}{info}"
+                found = section(
+                    *("## Review Checklist", line, "## inner", mark * length),
+                    *("last rule", "## Next", "other text"),
+                )
+                opens = first and length > 2 and third
+                assert found and ("last rule" in found) == opens, repr(line)
+                assert "other text" not in found
+
+    other = "~" if mark == "`" else "`"
+    for opened in (3, 4):
+        for indent, first in FENCE_INDENTS.items():
+            for character in (mark, other):
+                for length in (opened - 1, opened, opened + 1):
+                    for tail, fourth in FENCE_TAILS.items():
+                        line = f"{indent}{character * length}{tail}"
+                        found = section(
+                            *("## Review Checklist", mark * opened, "rule", line),
+                            *("## Next", "other text"),
+                        )
+                        closes = first and character == mark
+                        closes = closes and length >= opened and fourth
+                        assert found and ("other text" in found) != closes, repr(line)
+
+
+def test_only_lines_of_spaces_and_tabs_are_trimmed(tmp_path: Path) -> None:
+    section = section_reader(tmp_path)
+    head = "## Review Checklist"
+    assert section(head, "", " \t", "    code", "", "rule  ", "\t", "") == (
+        "    code\n\nrule  "
+    )
+    assert section(head, "", " ", "\t") is None
+    for space in NOT_BLANK:
+        assert section(head, "", space, "") == space
 
 
 @pytest.mark.parametrize(
@@ -473,3 +545,232 @@ def test_a_copy_renders_only_for_the_skill_that_holds_it(run: Run, asked: str) -
 @pytest.mark.parametrize("bad", ["../x", "a/b", ""])
 def test_a_lens_name_cannot_leave_the_run_directory(run: Run, bad: str) -> None:
     assert run("--lens", bad).returncode == 2
+
+
+UNITS = {"logic": ["src/a.py"]}
+
+
+def link(path: Path, target: Path) -> None:
+    path.symlink_to(target)
+
+
+def move_and_link(path: Path, target: Path) -> None:
+    path.rename(target)
+    path.symlink_to(target)
+
+
+def units_place(run: Run, tmp_path: Path, place: str) -> tuple[Path, Path]:
+    """Put the units file at `place` and return the root and the file's path."""
+    state = run.repo / ".deep-review"
+    default = run.directory / "expected.json"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    spare = outside / "units.json"
+    spare.write_text(json.dumps(UNITS))
+    root, path = run.repo, default
+    if place == "link to a file outside":
+        default.unlink()
+        link(default, spare)
+    elif place == "link to a file inside":
+        default.rename(run.repo / "kept.json")
+        link(default, run.repo / "kept.json")
+    elif place == "dangling link":
+        default.unlink()
+        link(default, outside / "gone.json")
+    elif place == "linked run directory":
+        move_and_link(run.directory, outside / "run")
+    elif place == "linked lenses directory":
+        move_and_link(state / "lenses", outside / "lenses")
+    elif place == "linked state directory":
+        move_and_link(state, outside / "state")
+    elif place == "linked root":
+        root = tmp_path / "alias"
+        link(root, run.repo)
+        path = root / default.relative_to(run.repo)
+    elif place == "inside, through a link to outside":
+        link(run.repo / "escape", outside)
+        path = run.repo / "escape/units.json"
+    elif place == "outside, through a link to inside":
+        link(outside / "entry", run.directory)
+        path = outside / "entry/expected.json"
+    elif place == "root spelled through an alias above it":
+        link(tmp_path / "above", run.repo.parent)
+        path = tmp_path / "above" / default.relative_to(run.repo.parent)
+    elif place == "outside, in a linked directory":
+        link(tmp_path / "temporary", outside)
+        path = tmp_path / "temporary/units.json"
+    elif place == "outside, a linked file":
+        path = outside / "linked.json"
+        link(path, spare)
+    elif place == "with dots":
+        path = run.directory / "../run-1/expected.json"
+    elif place == "a directory":
+        default.unlink()
+        default.mkdir()
+    elif place == "missing":
+        default.unlink()
+    elif place == "a relative path":
+        path = default.relative_to(run.repo)
+    else:
+        assert place == "the default"
+    return root, path
+
+
+def collect_and_render(run: Run, root: Path, units: Path) -> tuple[int, int, str]:
+    """Return both exit codes for one units file, and the renderer's messages."""
+    scripts = run.home / "scripts"
+    common = ["--root", str(root), "--skill", "deep-review", "--run-id", "run-1"]
+    collected = subprocess.run(
+        [scripts / "collect-lens-results.sh", *common, "--expected-file", units],
+        capture_output=True,
+        check=False,
+        cwd=run.repo,
+    )
+    slots = [p for n in run.placeholders("logic") for p in ("--text", f"{n}=x")]
+    command = [sys.executable, scripts / "render-lens-prompts.py", *common]
+    command += ["--attempt", "1", "--lens", "logic", "--units-file", units, *slots]
+    rendered = subprocess.run(
+        command, capture_output=True, text=True, check=False, cwd=run.repo
+    )
+    return collected.returncode, rendered.returncode, rendered.stderr
+
+
+def left_behind(tmp_path: Path) -> list[Path]:
+    return [*tmp_path.rglob("*.prompt.md"), *tmp_path.rglob(".prompt.*")]
+
+
+# Whether collect-lens-results.sh refuses the file, and whether the renderer does.
+# The renderer may refuse more, never less.
+PLACES = {
+    "the default": (False, False),
+    "a relative path": (False, False),
+    "link to a file outside": (True, True),
+    "link to a file inside": (True, True),
+    "dangling link": (True, True),
+    "linked run directory": (True, True),
+    "linked lenses directory": (True, True),
+    "linked state directory": (True, True),
+    "linked root": (True, True),
+    "inside, through a link to outside": (True, True),
+    "outside, through a link to inside": (True, True),
+    "root spelled through an alias above it": (False, False),
+    "outside, in a linked directory": (False, False),
+    "outside, a linked file": (False, False),
+    "with dots": (False, True),
+    "a directory": (True, True),
+    "missing": (True, True),
+}
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_the_renderer_refuses_a_units_path_the_collector_refuses(
+    tmp_path: Path, place: str
+) -> None:
+    base = tmp_path.resolve() / "base"
+    (base / "repo").mkdir(parents=True)
+    run = Run(base / "repo", "skein", "deep-review")
+    collected, rendered, message = collect_and_render(
+        run, *units_place(run, base, place)
+    )
+    collector_refuses, renderer_refuses = PLACES[place]
+    assert (collected != 0) == collector_refuses
+    assert rendered == int(renderer_refuses), message
+    if renderer_refuses:
+        assert message.startswith("render-lens-prompts: ")
+        assert "Traceback" not in message
+        assert not left_behind(base)
+
+
+CONTENTS: dict[str, tuple[bytes, bool | None, bool]] = {
+    "plain": (b'{"logic": ["a, b\\nc", "-x"]}', False, False),
+    "no units": (b'{"logic": []}', False, False),
+    "repeated key": (b'{"logic": ["a"], "logic": ["b"]}', True, True),
+    "repeated key of another lens": (b'{"x": [], "logic": ["a"], "x": []}', True, True),
+    "empty unit": (b'{"logic": ["a", ""]}', True, True),
+    "empty unit of another lens": (b'{"logic": ["a"], "x": [""]}', True, True),
+    "NUL": (b'{"logic": ["a\\u0000"]}', True, True),
+    "number": (b'{"logic": [1]}', True, True),
+    "string for an array": (b'{"logic": "a"}', True, True),
+    "bad value of another lens": (b'{"logic": ["a"], "x": 1}', True, True),
+    "bad lens name": (b'{"logic": ["a"], "../x": ["a"]}', True, True),
+    "not JSON": (b"{", True, True),
+    "two documents": (b'{"logic": ["a"]} {}', True, True),
+    "empty file": (b"", True, True),
+    "scalar": (b"1", True, True),
+    # None: jq versions differ. Some read U+FFFD, which is no longer the file's name.
+    "lone surrogate": (b'{"logic": ["a\\ud800"]}', None, True),
+    "lone surrogate of another lens": (
+        b'{"logic": ["a"], "x": ["\\udfff"]}',
+        *(None, True),
+    ),
+    "surrogate pair": (b'{"logic": ["\\ud83d\\ude00"]}', False, False),
+    "not UTF-8": (b'{"logic": ["a\xff"]}', None, True),
+    # A narrowed retry gives the renderer one array. The collector never sees it.
+    "array": (b'["a"]', True, False),
+    "array with an empty unit": (b'["a", ""]', True, True),
+    "array with a NUL": (b'["\\u0000"]', True, True),
+    "array with a lone surrogate": (b'["\\ud800"]', True, True),
+}
+
+
+@pytest.mark.parametrize("content", CONTENTS)
+def test_the_renderer_refuses_units_the_collector_refuses(
+    tmp_path: Path, content: str
+) -> None:
+    run = Run(tmp_path / "repo", "skein", "deep-review")
+    units = run.directory / "expected.json"
+    raw, collector_refuses, renderer_refuses = CONTENTS[content]
+    units.write_bytes(raw)
+    collected, rendered, message = collect_and_render(run, run.repo, units)
+    assert collector_refuses is None or (collected != 0) == collector_refuses
+    assert rendered == int(renderer_refuses), message
+    if renderer_refuses:
+        assert "Traceback" not in message and str(units) in message
+        assert not left_behind(tmp_path)
+
+
+def test_a_value_that_is_not_utf8_is_refused_before_any_write(tmp_path: Path) -> None:
+    run = copied_skill(tmp_path)
+    slots = set().union(*(run.placeholders(lens) for lens in run.lenses)) - {"DIFF"}
+    more = [part for name in slots for part in ("--text", f"{name}=x")]
+    # The byte 0xff on the command line reaches Python as this surrogate.
+    result = run("--text", "DIFF=\udcff", *more)
+    assert result.returncode == 1
+    assert "UTF-8" in result.stderr and "Traceback" not in result.stderr
+    assert not left_behind(run.repo)
+
+
+@pytest.mark.parametrize("step", ["write", "replace", "target is a directory"])
+def test_a_failed_write_leaves_no_temporary_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    step: str,
+) -> None:
+    run = Run(tmp_path / "repo", "skein", "deep-review")
+    module = renderer()
+    monkeypatch.setattr(module, "SKILL_DIR", run.home)
+
+    def full(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    if step == "write":
+        original = module.os.fdopen
+
+        def fdopen(*args: object, **kwargs: object) -> object:
+            stream = original(*args, **kwargs)
+            wrapped = type("Full", (), {"write": full})()
+            wrapped.__class__.__enter__ = lambda self: self
+            wrapped.__class__.__exit__ = lambda self, *_: stream.close()
+            return wrapped
+
+        monkeypatch.setattr(module.os, "fdopen", fdopen)
+    elif step == "replace":
+        monkeypatch.setattr(module.os, "replace", full)
+    else:
+        (run.directory / "logic.1.prompt.md").mkdir()
+    slots = [p for n in run.placeholders("logic") for p in ("--text", f"{n}=x")]
+    arguments = ["--root", str(run.repo), "--skill", "deep-review", "--run-id", "run-1"]
+    assert module.main([*arguments, "--attempt", "1", "--lens", "logic", *slots]) == 1
+    assert "render-lens-prompts: " in capsys.readouterr().err
+    assert not [path for path in left_behind(run.repo) if not path.is_dir()]
