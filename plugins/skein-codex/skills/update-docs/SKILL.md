@@ -125,6 +125,8 @@ Only commit if the user explicitly asks. Use a commit message like:
 docs: sync documentation with $(git branch --show-current) changes
 ```
 
+In the commit-message preamble, include one `skipped: <slug> (<reason>)` line for each sibling plan surfaced in the Phase 3 report and left unchanged in this run. Use the slug from the report only when it matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`, because the message reaches a shell command; otherwise write `skipped: unsafe name (<reason>)`. If the report surfaced no candidates, include no sibling audit lines.
+
 ## Edge Cases
 
 - **No qualifying decisions**: Decision Promotion offers nothing and creates no file or folder.

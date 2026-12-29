@@ -20,8 +20,8 @@ just check-prompt-parity         # Claude vs Codex SKILL.md prompt parity (bundl
 just check-trunk-snippet-parity  # trunk-resolution snippet parity
 just bundle-appliers             # Regenerate the bundled auto-fix pipeline inside each skill
 just parity-tests                # Bundle, mirror, release and workflow contracts, and the split-skill structure (includes parity-tests-release-preflight)
-just gauntlet-tests              # Review gates, ledger, reports, design deltas, gate-timeout (expiry), lens-budget (scaling), regression-stop (terminal gate), finding-key (stable hash), status-row (rendering), root-cause key and per-round capture, root-cause stop rule and triage record
-just lens-tests                  # disk-first lens results: persist-lens-result + collect-lens-results + --from-collector state + lens prompt renderer + deep-review/review-plan SKILL.md shape (both mirrors)
+just gauntlet-tests              # Review gates, ledger, reports, design deltas, gate-timeout (expiry), lens-budget (scaling), regression-stop (terminal gate), finding-key (stable hash), status-row (rendering), root-cause key and per-round capture, root-cause stop rule and triage record, auto-chain ledger selection
+just lens-tests                  # disk-first lens results: persist-lens-result + collect-lens-results + --from-collector state + lens prompt renderer + render recipes + deep-review/review-plan SKILL.md shape (both mirrors)
 just release-script-tests         # Release library, schema, template and read-only release preflight checks
 just reconciliation-tests        # Reconciliation parity + fixture + renderer + determinism suite + review-plan state persistence + report-template lint
 just lint-scripts                # shellcheck + shfmt on scripts/ and review-gauntlet's lib/ and steps/

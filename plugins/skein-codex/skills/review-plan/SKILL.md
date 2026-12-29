@@ -79,7 +79,7 @@ Read the full plan file. Extract:
 
 Supply the plan file to the renderer for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent.
 
-Supply the merge base and repo-root `AGENTS.md` to the renderer as the source of the review checklist. Keep parent conversation history out of the lens inputs.
+Use the checklist input from the dispatch recipe. Keep parent conversation history out of the lens inputs.
 
 <!-- BEGIN REFERENCE: references/dispatch.md -->
 ### Step 2: Dispatch Five Parallel Lenses
@@ -121,13 +121,13 @@ Only after the user has reviewed and addressed the findings (or explicitly decid
 <!-- BEGIN REFERENCE: references/auto-fix.md -->
 ### Step 6.5: Apply Trivial Auto-Fixes (opt-in)
 
-**Only with `--auto-fix=trivial`**, read [references/auto-fix.md](references/auto-fix.md) and run the bundled applier. Without the flag, do not edit the plan body outside step 6.4.
+**Only with `--auto-fix=trivial`**, read [references/auto-fix.md](references/auto-fix.md). Ask for acceptance using Step 7 before running the bundled applier. Without the flag, do not edit the plan body outside step 6.4.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/marker.md -->
 ### Step 7: Write the Review Marker
 
-**After the user accepts or waives the findings, read [references/marker.md](references/marker.md)** and write the marker with the bundled entrypoint. Never write it before acceptance and never by hand.
+**After presenting the findings and finishing any Step 6.4 triage, read [references/marker.md](references/marker.md) before asking for acceptance.** This also applies with `--batch`. After acceptance or waiver, finish any Step 6.5 edits and write the marker with the bundled entrypoint. Never write it before acceptance and never by hand.
 <!-- END REFERENCE -->
 
 ## Constraints

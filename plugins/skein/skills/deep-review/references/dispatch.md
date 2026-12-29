@@ -29,6 +29,7 @@ The read alone decides coverage; this cleanup is best-effort, so a failed delete
 **Render the prompts with the script, never by hand.** Write `expected.json` first (see the disk-first rule below). Then render every lens in one call:
 ```bash
 [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+set -o pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 RUN_ID="<run_id>"
 <command that prints the reviewed diff> | "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/render-lens-prompts.py --root "$REPO_ROOT" --skill deep-review --run-id "$RUN_ID" --attempt 1 \
@@ -40,6 +41,7 @@ RUN_ID="<run_id>"
 ```
 The script fills `references/lens-<name>.md` for each lens, escapes every inserted value by the prompt-injection rule in this file, fills the persistence placeholders and `{{UNITS}}` itself, and prints one tab-separated line per lens: `prompt`, the lens, the line count, the prompt file. A placeholder without a value is exit `2`. On any non-zero exit, or if the script is absent, stop and report it; never fill a template by hand. The script needs `python3` 3.9 or newer on `PATH`; exit `127` means it is missing. An unknown git revision or a missing plan file is exit `1`. A `default used` line on stderr means the section is absent: repeat it in the report.
 - The diff command is `git diff <base>..<head>` for the banner's range, limited to the reviewed files when the target names files, or `gh pr diff <N>` for `--pr`. Pipe it straight into the script. To choose units and budgets, use `git diff --stat` and `--name-only`; do not print the whole diff into your own context.
+- A failed diff command makes the whole call fail. On failure, dispatch no lens from that call, even if the renderer printed prompt paths.
 - The script refuses an empty diff. Then check the range; do not dispatch.
 - Drop `--lens spec` when the spec lens is skipped. Without a plan file, pass `--text REVIEW_FOCUS="None provided."`.
 - When the selector reported a truncation, pass the `{{DECISIONS_OMITTED}}` sentence defined above instead of the empty value.

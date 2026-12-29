@@ -114,25 +114,17 @@ Check:
 - For each sibling plan, do a case-insensitive substring search: check whether any of those paths appears anywhere in the sibling's body text.
 - If the primary plan has no `Files to Modify` section, skip component match entirely; slug match still runs.
 
-**Surfacing (non-blocking):**
+**Surfacing (non-blocking):** Include this output in the sibling-plan slot of the Phase 3 report.
 - If any sibling matches (by slug OR component), print:
   ```
   candidate sibling plans — also touch?
-    <relative-path>  [slug match | component match | both]
+    <relative-path>  [slug match | component match | both]  (slug: <tokenisation slug>)
   ```
   Then proceed; do not halt.
 - If no siblings match, print the sentinel exactly:
   ```
   audit: no sibling plans matched
   ```
-
-**Commit-preamble:**
-- For each candidate sibling that was surfaced but NOT updated in this run, append to the commit-message preamble:
-  ```
-  skipped: <slug> (<reason>)
-  ```
-  Example reason: "not updated — no related changes in this diff".
-- When no candidates were surfaced, include no audit lines in the preamble.
 
 ### Changelog (`CHANGELOG.md`)
 Check:
@@ -195,6 +187,8 @@ Return your findings in exactly this format (no other output):
 
 ### <Doc path>
 - (up to date, no changes needed)
+
+<sibling-plan audit output>
 ```
 
-Include every discovered doc file in the report, even if it's up to date.
+Include every discovered doc file in the report, even if it's up to date. Omit the sibling-plan slot when no primary plan was located.

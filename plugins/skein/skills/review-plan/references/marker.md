@@ -1,4 +1,4 @@
-<!-- reference: review marker write, read after the user accepts or waives the findings -->
+<!-- reference: acceptance prompt and marker write, read before asking for acceptance -->
 
 ### Step 7: Write the Review Marker
 
@@ -8,9 +8,11 @@ After findings have been presented and discussed, ask the user one question:
 
 > Are findings addressed? (`yes` / `waive` / `no`)
 
-- **`yes`** — user has incorporated all findings they plan to address. Write the marker.
-- **`waive`** — user has read the findings and chosen not to act on them. Write the marker anyway.
+- **`yes`** — user has incorporated all findings they plan to address.
+- **`waive`** — user has read the findings and chosen not to act on them.
 - **`no`** — exit without writing. User will re-run `/review-plan` later.
+
+On `yes` or `waive`, complete Step 6.5 first if enabled, then write the marker.
 
 The **review marker** is a single HTML-comment line written into the plan file. It acts as a **divider** between the immutable contract above and the editable workspace below (`## Progress`, `## Findings`, etc.):
 

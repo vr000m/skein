@@ -103,6 +103,7 @@ Otherwise the collector reports it as `missing`, `.lenses` records it as unresol
 
 **Render the prompts with the script, never by hand.** Write `expected.json` first (see the disk-first rule below). Then render every lens in one call:
 ```bash
+set -o pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 RUN_ID="<run_id>"
 <command that prints the reviewed diff> | "$SKILL_DIR"/scripts/render-lens-prompts.py --root "$REPO_ROOT" --skill deep-review --run-id "$RUN_ID" --attempt 1 \
@@ -114,6 +115,7 @@ RUN_ID="<run_id>"
 ```
 The script fills `references/lens-<name>.md` for each lens, escapes every inserted value by the prompt-injection rule in this file, fills the persistence placeholders and `{{UNITS}}` itself, and prints one tab-separated line per lens: `prompt`, the lens, the line count, the prompt file. A placeholder without a value is exit `2`. On any non-zero exit, or if the script is absent, stop and report it; never fill a template by hand. The script needs `python3` 3.9 or newer on `PATH`. Exit `127` means `python3` is missing. An unknown git revision or missing plan file exits `1`. When a section is absent and the script uses a default, it prints a `default used` note on stderr. Repeat that note in the report.
 - The diff command is `git diff <base>..<head>` for the banner's range, limited to the reviewed files when the target names files, or `gh pr diff <N>` for `--pr`. Pipe it straight into the script. To choose units and budgets, use `git diff --stat` and `--name-only`; do not print the whole diff into your own context.
+- A failed diff command makes the whole call fail. On failure, dispatch no lens from that call, even if the renderer printed prompt paths.
 - The script refuses an empty diff. Then check the range; do not dispatch.
 - Drop `--lens spec` when the spec lens is skipped. Without a plan file, pass `--text REVIEW_FOCUS="None provided."`.
 - When the selector reported a truncation, pass the `{{DECISIONS_OMITTED}}` sentence defined above instead of the empty value.

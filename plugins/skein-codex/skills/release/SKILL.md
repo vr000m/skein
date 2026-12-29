@@ -33,7 +33,7 @@ This file is the short core of the skill. The detail of each step lives in `refe
 <!-- BEGIN REFERENCE: references/canonical-format.md -->
 ## Canonical Format
 
-Every release has the title `<repo> vX.Y.Z — <highlight>` and a fixed body order. A committed `.release-template.json` can override that shape. **Before Step 3 or Step A2, read [references/canonical-format.md](references/canonical-format.md)** for the exact rules.
+Every release has the title `<repo> vX.Y.Z — <highlight>` and a fixed body order. A committed `.release-template.json` can override that shape. **Before Step 1 or Step A2, read [references/canonical-format.md](references/canonical-format.md)** for the exact rules.
 <!-- END REFERENCE -->
 
 <!-- skein:single-version-mode -->
@@ -43,7 +43,7 @@ Every release has the title `<repo> vX.Y.Z — <highlight>` and a fixed body ord
 ### Step 1: Resolve the Target Version and Section
 ### Step 1b: Read and Validate the Repo Template
 
-**Start here: read [references/step-1-target.md](references/step-1-target.md).** It finds the version and its changelog section, sets the untrusted-data boundary, and validates `.release-template.json` from the committed object.
+**Before Step 1's first command, read [references/step-1-target.md](references/step-1-target.md), [references/step-2-repository.md](references/step-2-repository.md), and [references/canonical-format.md](references/canonical-format.md).** Step 1 uses the canonical section rules, and Step 1b uses Step 2's pinned executables and explicit source Git context.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/step-2-repository.md -->
@@ -92,7 +92,7 @@ Audit Mode inherits both data boundaries even though it runs standalone: every h
 <!-- BEGIN REFERENCE: references/audit-classify.md -->
 ### Steps A1, A2, A2.5 and A3: Inventory, Classify, Infer, Report
 
-**In Audit Mode, read [references/audit-classify.md](references/audit-classify.md).** It reuses the pinned executables and closed environments of Step 2 and the template rules of Step 1b, so read [references/step-2-repository.md](references/step-2-repository.md) and [references/step-1-target.md](references/step-1-target.md) before you run its commands.
+**In Audit Mode, read [references/audit-classify.md](references/audit-classify.md).** Before you run its commands, read [references/step-2-repository.md](references/step-2-repository.md) for the pinned executables and closed environments, [references/step-1-target.md](references/step-1-target.md) for the template rules, and [references/step-3-compose.md](references/step-3-compose.md) for Step A2's recovery and exclusion rules.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/audit-fix.md -->

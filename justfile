@@ -106,6 +106,7 @@ gauntlet-tests: gauntlet-tests-a gauntlet-tests-b gauntlet-tests-c
 gauntlet-tests-a:
     uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
     uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
+    uv run --with pytest python -m pytest tests/gauntlet/test_auto_chain_entry.py -q
     bash tests/gauntlet/test-goal-field-schema.sh
     bash tests/gauntlet/test-goal-injection.sh
     bash tests/gauntlet/test-comment-policy-briefs.sh
@@ -151,6 +152,7 @@ lens-tests:
     bash tests/lenses/test-derived-lenses-state.sh
     bash tests/lenses/test-lens-skill-shape.sh
     uv run --with pytest python -m pytest tests/lenses/test_render_lens_prompts.py -q
+    uv run --with pytest python -m pytest tests/lenses/test_dispatch_recipes.py -q
 
 reconciliation-tests:
     ./scripts/check-prompt-parity.sh
@@ -421,10 +423,10 @@ ci-normal:
 push *ARGS:
     @/usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS bash scripts/just-push.sh "$@"
 
-# CI-only `py313` group: the two gauntlet pytest files plus `pytest-tests` on
+# CI-only `py313` group: the three gauntlet pytest files plus `pytest-tests` on
 # the extra Python. Not reachable from `ci:`; run it through `just ci-group
 # py313`, which exports UV_PYTHON=$SKEIN_CI_PY_EXTRA. Fails before pytest starts
-# when the interpreter's major.minor is not SKEIN_CI_PY_EXTRA. The two pytest
+# when the interpreter's major.minor is not SKEIN_CI_PY_EXTRA. The three pytest
 # lines are copies of gauntlet-tests-a's; tests/ci/test-ci-groups.sh fails when
 # they differ.
 pytest-py313-tests:
@@ -440,6 +442,7 @@ pytest-py313-tests:
     fi
     uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
     uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
+    uv run --with pytest python -m pytest tests/gauntlet/test_auto_chain_entry.py -q
     just pytest-tests
 
 # Full gate. This is the recipe conduct's end-of-plan CI-parity gate discovers

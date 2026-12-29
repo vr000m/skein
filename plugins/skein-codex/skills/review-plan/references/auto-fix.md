@@ -9,7 +9,7 @@ Run this step **only when** the caller passed `--auto-fix=trivial`. Without the 
 Preconditions:
 
 - The reconciled v2 envelope from Step 3 has been annotated by `scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan "<reviewed-plan>" <envelope>` so each candidate carries an `auto_fix_status` (`would_apply`, `rejected_kind`, `rejected_scope`, `drift`, ...).
-- The user has accepted or waived all remaining findings in Step 6 (and, when not in `--batch`, routed or waived them through the Step 6.4 loop). Auto-fix runs only on plan content the user has signed off on, and **only after** any Step 6.4 `/dev-plan update` edits have landed and been flushed to disk (per the write-then-hash ordering invariant in Step 6.4).
+- The user has answered `yes` or `waive` to the Step 7 question (and, when not in `--batch`, routed or waived them through the Step 6.4 loop). Auto-fix runs only on plan content the user has signed off on, and **only after** any Step 6.4 `/dev-plan update` edits have landed and been flushed to disk (per the write-then-hash ordering invariant in Step 6.4).
 
 Invocation:
 
@@ -33,4 +33,4 @@ Per run, the applier writes a manifest at `.review-plan/auto-fix-<unix>-<pid>.js
 
 The applier handles unknown kinds (anything outside the `review-plan` allowlist) by recording `rejected_kind` and surfacing the finding as advisory. The scope-forbid list is structural, not heuristic: a `prose_clarify` whose `auto_fix.scope` lands inside `## Requirements` is dropped regardless of how innocuous the wording change reads.
 
-After the applier returns, proceed to Step 7. The marker write in Step 7 hashes the post-edit contract section so a successful auto-fix batch followed by `yes` produces a valid marker on the new content.
+After the applier returns, resume Step 7 with the acceptance or waiver already obtained. The marker write hashes the post-edit contract section.

@@ -16,6 +16,11 @@ Three forms are expanded:
   . "<skill root>"/steps/x.sh # inlined: x.sh  the line is replaced by the step
                                              source without its header comment
 
+The last form is exact. <skill root> is "${CLAUDE_PLUGIN_ROOT}"/skills/<skill> in
+plugins/skein and "$SKILL_DIR" in plugins/skein-codex, and the name after the
+marker is the sourced file. Any other line with the marker is an error, because
+the assembled text would hold a step that the live recipe cannot source.
+
 Links between the parts are rewritten back to in-page anchors.
 
 Usage:
@@ -39,12 +44,14 @@ from pathlib import Path
 BEGIN = re.compile(r"^<!-- BEGIN REFERENCE: (references/[A-Za-z0-9._-]+\.md) -->$")
 END = "<!-- END REFERENCE -->"
 INCLUDE = re.compile(r"^\{\{> (references/[A-Za-z0-9._-]+\.md)\}\}$")
-INLINE = re.compile(
-    r"^(\s*)\. .*/(steps/[A-Za-z0-9._-]+\.sh) # inlined: [A-Za-z0-9._-]+$"
-)
+INLINE_MARKER = "# inlined:"
+INLINE = re.compile(r"^(\s*)(\. \S+/steps/([A-Za-z0-9._-]+\.sh) # inlined: .*)$")
 HEADER = "<!-- reference:"
 MAX_AGE_SECONDS = 24 * 60 * 60
-ROOT_GUARD = '[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] ||'
+ROOT_GUARD = (
+    '[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set '
+    'to the plugin root; see SKILL.md" >&2; exit 1; }'
+)
 STEP_BODY = "# --- body ---"
 
 
@@ -67,6 +74,24 @@ def step_body(path: Path) -> list[str]:
     return lines[lines.index(STEP_BODY) + 1 :]
 
 
+def sourced_step(line: str, skill_dir: Path) -> tuple[str, Path]:
+    """Return the indent and the step file of a source line that can run."""
+    skill = skill_dir.resolve()
+    root = {
+        "skein": f'"${{CLAUDE_PLUGIN_ROOT}}"/skills/{skill.name}',
+        "skein-codex": '"$SKILL_DIR"',
+    }.get(skill.parent.parent.name)
+    if root is None:
+        raise AssembleError(f"{skill}: no known root for a source line: {line.strip()}")
+    match = INLINE.match(line)
+    if not match or match[2] != f". {root}/steps/{match[3]} # inlined: {match[3]}":
+        raise AssembleError(
+            f"{skill}: expected '. {root}/steps/<name>.sh # inlined: <name>.sh', "
+            f"got: {line.strip()}"
+        )
+    return match[1], skill_dir / "steps" / match[3]
+
+
 def expand(lines: list[str], skill_dir: Path, used: list[str]) -> list[str]:
     out: list[str] = []
     index = 0
@@ -83,10 +108,11 @@ def expand(lines: list[str], skill_dir: Path, used: list[str]) -> list[str]:
         elif match := INCLUDE.match(line):
             used.append(match[1])
             out += expand(reference_body(skill_dir / match[1]), skill_dir, used)
-        elif match := INLINE.match(line):
+        elif INLINE_MARKER in line:
+            indent, step = sourced_step(line, skill_dir)
             out += [
-                match[1] + body_line if body_line else body_line
-                for body_line in step_body(skill_dir / match[2])
+                indent + body_line if body_line else body_line
+                for body_line in step_body(step)
             ]
         else:
             out.append(line)
@@ -102,7 +128,11 @@ def assemble(skill_md: Path) -> tuple[str, list[str]]:
     )
     # Only the Claude mirror carries plugin-root guards, so with them in place the
     # mirrors could not be compared.
-    kept = [line for line in lines if not line.lstrip().startswith(ROOT_GUARD)]
+    kept = [
+        line.replace(f"{ROOT_GUARD}; ", "")
+        for line in lines
+        if line.strip() != ROOT_GUARD
+    ]
     text = "\n".join(kept) + "\n"
     if used:
         names = "|".join(re.escape(Path(name).name) for name in used)
@@ -136,11 +166,18 @@ def view(repo: Path) -> Path:
     if cache.is_symlink() or cache.stat().st_uid != os.getuid():
         raise AssembleError(f"refusing shared cache directory: {cache}")
     target = cache / digest.hexdigest()[:16]
-    if target.exists():
+    # A concurrent run can prune or rename any entry between two calls here.
+    try:
         os.utime(target)
         return target
+    except FileNotFoundError:
+        pass
     for old in cache.iterdir():
-        if time.time() - old.stat().st_mtime > MAX_AGE_SECONDS:
+        try:
+            age = time.time() - old.stat().st_mtime
+        except FileNotFoundError:
+            continue
+        if age > MAX_AGE_SECONDS:
             shutil.rmtree(old, ignore_errors=True)
     staged = Path(tempfile.mkdtemp(dir=cache))
     for skill, text in texts.items():

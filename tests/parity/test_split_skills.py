@@ -8,7 +8,10 @@ every step file is reachable, and that the core tells the reader how to load one
 from __future__ import annotations
 
 import fnmatch
+import importlib.util
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -144,6 +147,42 @@ def test_a_missing_plugin_root_stops_a_recipe_before_it_runs() -> None:
     assert done.stdout == "reached\n", done.stderr
 
 
+def test_an_inline_check_reports_a_missing_plugin_root_first() -> None:
+    """Without the guard, an unset root reads as a broken install."""
+    wanted = _fences_using_the_root(
+        ROOT / "plugins/skein/skills/deep-review/references/dispatch.md"
+    )[0].partition("\n")[0]
+    reinstall = "release lib script missing: reinstall the skein plugin"
+    checks = 0
+    for skill in SPLIT_SKILLS:
+        for path in [skill, *_step_files(skill)]:
+            for line in path.read_text().splitlines():
+                for command in re.findall(r"`([^`]*)`", line):
+                    if '[ -x "${CLAUDE_PLUGIN_ROOT}' not in command:
+                        continue
+                    checks += 1
+                    if "||" not in command:
+                        # Prose names each check and its message separately.
+                        before = line.partition(f"`{command}`")[0]
+                        assert '`[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ]`' in before
+                        assert "`CLAUDE_PLUGIN_ROOT: not set" in before
+                        continue
+                    assert command.startswith(f"{wanted}; [ -x "), f"{path}: {command}"
+                    done = _run_guard(command, "")
+                    assert done.returncode != 0 and done.stdout == ""
+                    assert "CLAUDE_PLUGIN_ROOT: not set" in done.stderr
+                    done = _run_guard(
+                        command, f"CLAUDE_PLUGIN_ROOT='{ROOT}/plugins/skein'"
+                    )
+                    assert done.stdout == "reached\n", done.stderr
+                    broken = command.replace("/lib/", "/gone/")
+                    done = _run_guard(
+                        broken, f"CLAUDE_PLUGIN_ROOT='{ROOT}/plugins/skein'"
+                    )
+                    assert done.returncode != 0 and reinstall in done.stdout
+    assert checks == 12
+
+
 @pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
 def test_every_step_file_is_reachable_from_the_core(skill: Path) -> None:
     seen: set[str] = set()
@@ -191,6 +230,18 @@ POINTER_RULES = {
         "auto-fix": ["Without the flag, change no file."],
     },
     "release": {
+        "canonical-format": ["**Before Step 1 or Step A2, "],
+        "step-1-target": [
+            "**Before Step 1's first command, ",
+            "[references/step-2-repository.md]",
+            "[references/canonical-format.md]",
+        ],
+        "audit-classify": [
+            "Before you run its commands, ",
+            "[references/step-2-repository.md]",
+            "[references/step-1-target.md]",
+            "[references/step-3-compose.md]",
+        ],
         "step-4-confirm": [
             "wait for the user's explicit yes",
             "No tag push and no release write happens before it.",
@@ -215,8 +266,16 @@ POINTER_RULES = {
     "review-plan": {
         "dispatch": ["do not paste the plan into a prompt"],
         "reconcile": ["Never merge by judgment."],
-        "auto-fix": ["Without the flag, do not edit the plan body"],
-        "marker": ["Never write it before acceptance and never by hand."],
+        "auto-fix": [
+            "Ask for acceptance using Step 7 before running the bundled applier.",
+            "Without the flag, do not edit the plan body",
+        ],
+        "marker": [
+            "**After presenting the findings and finishing any Step 6.4 triage, ",
+            "before asking for acceptance.** This also applies with `--batch`.",
+            "After acceptance or waiver, finish any Step 6.5 edits and write the marker",
+            "Never write it before acceptance and never by hand.",
+        ],
     },
     "update-docs": {
         "apply-updates": ["Always show the report first, even with `--apply`."],
@@ -298,6 +357,7 @@ def test_assembled_text_holds_every_step_file(skill: Path) -> None:
     assert "<!-- BEGIN REFERENCE:" not in result.stdout
     assert "{{> " not in result.stdout
     assert " # inlined: " not in result.stdout
+    assert '[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] ||' not in result.stdout
     assembled = set(result.stdout.splitlines())
     for path in _step_files(skill):
         if path.name == "lens-preamble.md":
@@ -315,13 +375,142 @@ def test_links_out_of_a_step_file_resolve(skill: Path) -> None:
             assert (path.parent / link).is_file(), f"{path.name}: {link}"
 
 
-def test_step_scripts_are_sourced_by_a_step_file() -> None:
+def test_step_scripts_are_sourced_and_their_functions_named() -> None:
+    """A step file only defines functions, so sourcing it alone does nothing."""
     scripts = sorted(ROOT.glob("plugins/*/skills/*/steps/*.sh"))
     assert scripts
     for script in scripts:
         skill = script.parent.parent
-        texts = [skill / "SKILL.md", *(skill / "references").glob("*.md")]
-        assert any(f"steps/{script.name}" in path.read_text() for path in texts), script
+        paths = [skill / "SKILL.md", *(skill / "references").glob("*.md")]
+        texts = [path.read_text() for path in paths]
+        assert any(f"steps/{script.name}" in text for text in texts), script
+        functions = re.findall(r"^(\w+)\(\) \{$", script.read_text(), re.MULTILINE)
+        assert functions, script
+        for name in functions:
+            assert any(re.search(rf"\b{name}\b", text) for text in texts), (
+                f"{script}: no instruction names {name}"
+            )
+
+
+def _raw(mirror: str, path: str) -> str:
+    return (ROOT / "plugins" / mirror / "skills" / path).read_text()
+
+
+BOTH_MIRRORS = pytest.mark.parametrize("mirror", ["skein", "skein-codex"])
+
+
+@BOTH_MIRRORS
+def test_release_step_1_links_the_rules_it_needs_from_step_2(mirror: str) -> None:
+    text = _raw(mirror, "release/references/step-1-target.md")
+    (rule,) = [line for line in text.splitlines() if "**preconditions of this" in line]
+    assert "Step 2 item 1 of [step-2-repository.md](step-2-repository.md)" in rule
+    target = _raw(mirror, "release/references/step-2-repository.md")
+    for name in (
+        "Pinned-executable and source-repository invariant",
+        "Bootstrap source discovery",
+    ):
+        assert f"*{name}*" in rule and name in target
+
+
+@BOTH_MIRRORS
+def test_review_plan_asks_before_it_fixes_and_fixes_before_it_writes(
+    mirror: str,
+) -> None:
+    home = "review-plan/references"
+    triage = _raw(mirror, f"{home}/triage.md")
+    marker = _raw(mirror, f"{home}/marker.md")
+    applier = _raw(mirror, f"{home}/auto-fix.md")
+    assert (
+        "ask for acceptance using Step 7. On acceptance or waiver, run Step 6.5 if "
+        "`--auto-fix=trivial` was passed, then write the marker **exactly once**."
+    ) in triage
+    assert "Step 7 issues the `yes`/`waive`/`no` marker prompt" in triage
+    question = marker.index("> Are findings addressed? (`yes` / `waive` / `no`)")
+    fixes = marker.index("On `yes` or `waive`, complete Step 6.5 first if enabled")
+    assert question < fixes < marker.index('write-review-marker.py "<reviewed-plan>')
+    assert "resume Step 7 with the acceptance or waiver already obtained" in applier
+    for text in (_raw(mirror, "review-plan/SKILL.md"), triage, marker, applier):
+        assert not re.search(
+            r"after the user accepts|proceed to Step (?:6\.5|7)", text, re.IGNORECASE
+        )
+
+
+@pytest.mark.parametrize(
+    ("mirror", "source", "pointer", "rule"),
+    [
+        (mirror, source, pointer, rule)
+        for mirror in ("skein", "skein-codex")
+        for source, pointer, rule in (
+            (
+                "grill/SKILL.md",
+                "../review-plan/references/triage.md",
+                "`### Review Waivers`",
+            ),
+            (
+                "grill/SKILL.md",
+                "../review-plan/references/marker.md",
+                "<!-- reviewed: YYYY-MM-DD @ <hash> -->",
+            ),
+        )
+    ]
+    + [
+        (
+            "skein",
+            "review-gauntlet/SKILL.md",
+            "deep-review/references/dispatch.md",
+            "The templates wrap all injected content in `<untrusted-content>` tags",
+        ),
+        (
+            "skein",
+            "review-gauntlet/references/round-commands.md",
+            "deep-review/references/reconcile.md",
+            "**Resolving the bundled pipeline.**",
+        ),
+    ],
+)
+def test_a_pointer_into_another_skill_names_the_file_that_holds_the_rule(
+    mirror: str, source: str, pointer: str, rule: str
+) -> None:
+    text = _raw(mirror, source)
+    assert pointer in text
+    assert rule in _raw(mirror, pointer.removeprefix("../"))
+
+
+@BOTH_MIRRORS
+def test_the_lens_comparison_names_the_files_that_hold_the_lenses(mirror: str) -> None:
+    text = _raw(mirror, "review-plan/references/dispatch.md")
+    assert "the matching file in the other mirror's `references/lens-*.md`" in text
+    assert "review-plan/SKILL.md" not in text
+    homes = [
+        ROOT / "plugins" / each / "skills/review-plan/references"
+        for each in ("skein", "skein-codex")
+    ]
+    names = [{path.name for path in home.glob("lens-*.md")} for home in homes]
+    assert names[0] == names[1] and len(names[0]) == 6
+    for home in homes:
+        for name in names[0] - {"lens-contradiction.md"}:
+            lens = name[len("lens-") : -len(".md")]
+            body = (home / name).read_text()
+            assert body.count("You are an independent") == 1, name
+            assert f"BEGIN GENERIC LENS PROMPT: {lens} " in text
+
+
+@BOTH_MIRRORS
+def test_update_docs_rules_sit_where_the_main_context_reads_them(mirror: str) -> None:
+    home = "update-docs/references"
+    audit = _raw(mirror, f"{home}/audit-prompt.md")
+    derivation = (
+        "take the first comma-separated entry, trim it, lowercase it, and collapse "
+        "internal whitespace"
+    )
+    assert derivation in audit
+    assert derivation in _raw(mirror, f"{home}/apply-updates.md")
+    core = _raw(mirror, "update-docs/SKILL.md")
+    assert "`skipped: <slug> (<reason>)`" in core[core.index("## Phase 5") :]
+    assert "skipped: <slug>" not in audit
+    report = audit[audit.index("## Documentation Audit") :]
+    assert "\n<sibling-plan audit output>\n```" in report
+    assert "(slug: <tokenisation slug>)" in audit
 
 
 def test_assembler_rejects_a_missing_step_file(tmp_path: Path) -> None:
@@ -333,6 +522,86 @@ def test_assembler_rejects_a_missing_step_file(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert result.stdout == ""
     assert "gone.md" in result.stderr
+
+
+CLAUDE_ROOT = '"${CLAUDE_PLUGIN_ROOT}"/skills/s'
+CODEX_ROOT = '"$SKILL_DIR"'
+
+
+@pytest.mark.parametrize("mirror", ["skein", "skein-codex", "other"])
+@pytest.mark.parametrize(
+    ("line", "accepted_in"),
+    [
+        (f". {CLAUDE_ROOT}/steps/x.sh # inlined: x.sh", "skein"),
+        (f". {CODEX_ROOT}/steps/x.sh # inlined: x.sh", "skein-codex"),
+        # The name after the marker is another step, or not a step.
+        (f". {CLAUDE_ROOT}/steps/x.sh # inlined: y.sh", None),
+        (f". {CODEX_ROOT}/steps/x.sh # inlined: y.sh", None),
+        (f". {CODEX_ROOT}/steps/x.sh # inlined: x.sh y.sh", None),
+        # The root is another skill, another directory or unquoted.
+        ('. "${CLAUDE_PLUGIN_ROOT}"/skills/t/steps/x.sh # inlined: x.sh', None),
+        ('. "${CLAUDE_PLUGIN_ROOT}"/steps/x.sh # inlined: x.sh', None),
+        (". $SKILL_DIR/steps/x.sh # inlined: x.sh", None),
+        (f". {CODEX_ROOT}/lib/steps/x.sh # inlined: x.sh", None),
+        # The line does not source a step.
+        (f". {CODEX_ROOT}/x.sh # inlined: x.sh", None),
+        (f"cat {CODEX_ROOT}/steps/x.sh # inlined: x.sh", None),
+    ],
+)
+def test_assembler_expands_only_a_source_line_that_can_run(
+    tmp_path: Path, mirror: str, line: str, accepted_in: str | None
+) -> None:
+    skill = tmp_path / "plugins" / mirror / "skills/s"
+    (skill / "steps").mkdir(parents=True)
+    for name in ("x", "y"):
+        (skill / f"steps/{name}.sh").write_text(f"# --- body ---\necho {name}\n")
+    (skill / "SKILL.md").write_text(f"a\n  {line}\nb\n")
+    result = subprocess.run(
+        [sys.executable, ASSEMBLE, "SKILL.md"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=skill,
+    )
+    if mirror == accepted_in:
+        assert result.stdout == "a\n  echo x\nb\n", result.stderr
+    else:
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert line in result.stderr
+
+
+@pytest.mark.parametrize("removed_at", ["stat", "utime"])
+def test_view_survives_an_entry_another_run_removes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, removed_at: str
+) -> None:
+    spec = importlib.util.spec_from_file_location("assemble_skill", ASSEMBLE)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module.tempfile, "tempdir", str(tmp_path))
+    skill = tmp_path / "repo/plugins/p/skills/s"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("a\n")
+    cache = tmp_path / f"skein-assembled-{os.getuid()}"
+    if removed_at == "utime":
+        entry, owner = module.view(tmp_path / "repo"), os
+    else:
+        entry, owner = cache / "stale", Path
+        entry.mkdir(parents=True)
+    real = getattr(owner, removed_at)
+    removed: list[Path] = []
+
+    def remove_first(path: Path, *args: object, **kwargs: object) -> object:
+        if path == entry and not removed:
+            removed.append(entry)
+            shutil.rmtree(entry)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(owner, removed_at, remove_first)
+    out = module.view(tmp_path / "repo")
+    assert removed
+    assert (out / "plugins/p/skills/s/SKILL.md").read_text() == "a\n"
 
 
 def test_view_follows_an_edit(tmp_path: Path) -> None:

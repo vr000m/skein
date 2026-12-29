@@ -96,22 +96,19 @@ After the applier and fixer finish and the conductor verifies the accepted edits
 
 It runs the same `gauntlet_assert_no_symlink` guard as every other ledger write, on the directory **and** on the sibling report path `<ledger-stem>.report.html`. A refusal exits non-zero (exit 1, `refusing to operate on symlink: <path>`): stop before round 1 exactly as for a ledger refusal, and treat it as a finding about the checkout, never as a reason to retarget. The round number is read from the ledger, not from memory: a fresh loop is round 1, and `--resume` takes `round_n` from the ledger's `rounds` array as `round_n = <length of .rounds> + 1` (`jq -r '.rounds | length' "$ledger_path"`), so a resumed run never overwrites a finished round's files. `--fresh` (`--init --force`) and a plain `--init` both clear a stale `<ledger-stem>/` inside the ledger script under that same guard (a fresh ledger has zero rounds, so any existing round dir is a prior run's); there is no `rm -rf` in this skill's prose.
 
-**Auto-chain loop entry** (modes 2/3 — `conduct`/`fan-out` invoke this skill with no operator present to supply `--resume`/`--fresh`): never blind-`--init` first. A prior interrupted auto-chained run's ledger sitting at this target would make a bare `--init` refuse with exit 6, and there is no operator to answer "pass `--resume` or `--fresh`" — that would dead-end the auto-chain on every resume-after-interruption of a `full`-mode run. Instead, peek first, against the same target:
-
-```bash
-[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
-"${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/lib/convergence-ledger.sh --last-decision --ledger "$ledger_path" --target "$canonical_target"
-```
-
-- **Exit 4** (no ledger for this target yet): nothing to resume — initialize fresh with plain `--init` plus `"${review_scope_args[@]}"` (not `--force`; there is nothing to discard) and start at gate 1 (adversarial Codex review).
-- **Exit 0** (non-terminal — `continue`/`restart`/`confirm`/`no-rounds`): a prior auto-chained run for this target was interrupted mid-loop. Treat this exactly as an implicit `--resume` per the [Resume Decision Table](resume.md#resume-decision-table) below — never re-initialize, since the ledger already exists and is mid-run.
-- **Exit 5** (terminal — `success`/`success_with_quarantine`/`regression`/`cap`/`non-converge`): a prior auto-chained run for this target already finished. Report the terminal status back to the caller (`conduct`/`fan-out`) exactly as a standalone `--resume` would, and do not run another gate round.
+**Auto-chain loop entry** (modes 2/3 — `conduct`/`fan-out` invoke this skill with no operator present to supply `--resume`/`--fresh`): select the ledger for the resolved scope before routing any decision.
 
 To select the ledger for a new auto-chain invocation, compare the ledger's stored `review_scope` with the currently resolved base, head, and branch. An exact match may resume or return its terminal result. A mismatch, including a legacy ledger without scope, selects `canonical_target:auto-scope:<scope-sha1>` and peeks or initializes that generation instead. Auto-chain never rewrites, resumes, or returns terminal state from a different scope. Standalone full and ordinary `--resume` keep the target-keyed behavior above. For a stop handed back by an auto-chain, use the direct stop-answer entry to reach the already selected generation. Keep the selected ledger path and full canonical target available for direct repair if triage is interrupted after `--mark-triaged`.
+
+Run `prepare_auto_chain_full_state` in the same Bash call that first sources `lib/gauntlet-common.sh` and binds `canonical_target`, `resolved_base_oid`, `resolved_head_oid`, and `review_branch` as above.
 
 ```bash
 [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 . "${CLAUDE_PLUGIN_ROOT}"/skills/review-gauntlet/steps/auto-chain-state.sh # inlined: auto-chain-state.sh
+prepare_auto_chain_full_state || exit 1
 ```
 
-This makes auto-chain invocations scope-aware and self-resuming by construction: they never pass `--resume`/`--fresh` explicitly, and the standalone path's exit-6 refusal never fires for them.
+After the function succeeds, retain its selected `ledger_path` and `canonical_target` for all later calls and route on `auto_chain_ledger_rc`. For the decision token, run `--last-decision` on that selected path and target.
+
+- **`0`** — the selected ledger is non-terminal or was just initialized. Follow the [Resume Decision Table](resume.md#resume-decision-table). A `no-rounds` token starts at gate 1.
+- **`5`** — the selected ledger is terminal. Apply the same resume guards and report its terminal status to the caller without running another gate round.

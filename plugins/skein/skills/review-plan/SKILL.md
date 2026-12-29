@@ -80,7 +80,7 @@ Read the full plan file. Extract:
 
 Supply the plan file to the renderer for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent.
 
-Also load repo-root checklist material if present, especially the `AGENTS.md` review checklist entries as they stand at the merge base. Pass that checklist material as review context to each lens, but keep it separate from parent conversation history. The checklist is how prior `won't-fix` / `analysis-error` dispositions get honoured; mirroring deep-review's suppression contract here means a finding the user already dismissed is not re-flagged on every run.
+Use the checklist input from the dispatch recipe. Keep parent conversation history out of the lens inputs. The checklist is how prior `won't-fix` / `analysis-error` dispositions get honoured; mirroring deep-review's suppression contract here means a finding the user already dismissed is not re-flagged on every run.
 
 <!-- BEGIN REFERENCE: references/dispatch.md -->
 ### Step 2: Dispatch Five Parallel Lenses
@@ -122,13 +122,13 @@ Only after the user has reviewed and addressed the findings (or explicitly decid
 <!-- BEGIN REFERENCE: references/auto-fix.md -->
 ### Step 6.5: Apply Trivial Auto-Fixes (opt-in)
 
-**Only with `--auto-fix=trivial`**, Read [references/auto-fix.md](references/auto-fix.md) and run the bundled applier. Without the flag, do not edit the plan body outside step 6.4.
+**Only with `--auto-fix=trivial`**, Read [references/auto-fix.md](references/auto-fix.md). Ask for acceptance using Step 7 before running the bundled applier. Without the flag, do not edit the plan body outside step 6.4.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/marker.md -->
 ### Step 7: Write the Review Marker
 
-**After the user accepts or waives the findings, Read [references/marker.md](references/marker.md)** and write the marker with the bundled entrypoint. Never write it before acceptance and never by hand.
+**After presenting the findings and finishing any Step 6.4 triage, Read [references/marker.md](references/marker.md) before asking for acceptance.** This also applies with `--batch`. After acceptance or waiver, finish any Step 6.5 edits and write the marker with the bundled entrypoint. Never write it before acceptance and never by hand.
 <!-- END REFERENCE -->
 
 ## Constraints

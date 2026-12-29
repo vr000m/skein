@@ -12,7 +12,7 @@
 
 ## Objective
 
-Each of the six largest skills loads a short core and reads the detail of a step when it reaches that step. The split moves the rules without rewriting them. Decisions 3 and 5 to 10 list the behaviour that does change.
+Each of the six largest skills loads a short core and reads the detail of a step when it reaches that step. The split moves the rules without rewriting them. Decisions 3 and 5 to 11 list the behaviour that does change.
 
 ## Context
 
@@ -29,9 +29,10 @@ The six skills loaded 10,000 to 61,000 tokens per invocation. After auto-compact
 5. **Guard on a directory, not on a non-empty value.** A core read again with the Read tool shows the literal `${CLAUDE_PLUGIN_ROOT}`. A copied literal is not empty, so a `:?` guard let it through.
 6. **Refuse unsafe plan paths once.** `deep-review` and `review-plan` check the path before any command, so every double-quoted use is safe.
 7. **Pi is not split.** Its skills are short. It takes only the corrected closing-tag rule.
-8. **Read the Review Checklist at the merge base.** `review-plan` now does this, as `deep-review` did, so a branch cannot dismiss findings about its own plan.
+8. **Read the Review Checklist at the merge base.** `review-plan` now does this, as `deep-review` did, so a branch cannot dismiss findings about its own plan. Without a merge base it applies no checklist and says so. It never falls back to `HEAD`.
 9. **Name the `/code-review` level.** Claude can start `/code-review` in current versions, so the skills no longer say it cannot. It is still not a gauntlet gate. The default level is `high`.
 10. **Correct the Agent tool's `effort` claim.** `fan-out` (Claude) no longer says that the tool has no per-call `effort`.
+11. **Ask before the plan is edited.** `review-plan` asks the acceptance question before `--auto-fix=trivial` applies its edits, also with `--batch`. The old text asked after them, although the applier's own precondition is an accepted plan.
 
 ### Constraints
 
