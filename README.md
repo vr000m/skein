@@ -131,7 +131,7 @@ See [AGENTS.md](AGENTS.md#commands) for the recipe list and the [contributor ref
 ## Layout
 
 ```
-plugins/skein/skills/<name>/         Claude skills (SKILL.md per skill)
+plugins/skein/skills/<name>/         Claude skills (SKILL.md per skill, plus references/ and steps/ for the split ones)
 plugins/skein-codex/skills/<name>/   Codex skills (mirrored structure; per-harness dispatch idiom)
 .claude-plugin/marketplace.json      Claude marketplace entry for skein
 .agents/plugins/marketplace.json     Codex marketplace entry for skein
