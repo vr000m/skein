@@ -1,4 +1,4 @@
-<!-- reference: architecture prompt template, filled by scripts/render-lens-prompts.py -->
+<!-- reference: architecture prompt template, opens with lens-preamble.md, filled by scripts/render-lens-prompts.py -->
 
 ### Architecture Lens
 

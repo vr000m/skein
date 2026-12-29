@@ -1,4 +1,4 @@
-<!-- reference: logic prompt template, filled by scripts/render-lens-prompts.py -->
+<!-- reference: logic prompt template, opens with lens-preamble.md, filled by scripts/render-lens-prompts.py -->
 
 ### Logic Lens
 

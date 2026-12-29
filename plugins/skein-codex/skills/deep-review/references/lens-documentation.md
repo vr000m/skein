@@ -1,4 +1,4 @@
-<!-- reference: documentation prompt template, filled by scripts/render-lens-prompts.py -->
+<!-- reference: documentation prompt template, opens with lens-preamble.md, filled by scripts/render-lens-prompts.py -->
 
 ### Documentation Lens
 

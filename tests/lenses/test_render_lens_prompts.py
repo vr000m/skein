@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -41,9 +42,8 @@ class Run:
     def placeholders(self, lens: str) -> set[str]:
         references = self.home / "references"
         text = (references / f"lens-{lens}.md").read_text()
-        preamble = references / "lens-preamble.md"
-        if preamble.is_file():
-            text += preamble.read_text()
+        if "lens-preamble.md" in text.partition("\n")[0]:
+            text += (references / "lens-preamble.md").read_text()
         filled = {"PERSIST_CMD", "RUN_ID", "ATTEMPT", "UNITS"}
         return set(re.findall(r"\{\{([A-Z_]+)\}\}", text)) - filled
 
@@ -185,12 +185,9 @@ def test_a_symlink_is_refused(run: Run, tmp_path: Path, where: str) -> None:
         assert outside.read_text() == "keep"
 
 
-def test_a_section_comes_from_the_named_revision_or_the_default(run: Run) -> None:
-    lens = run.lenses[0]
+def commit_guide(run: Run, text: str) -> Path:
     guide = run.repo / "AGENTS.md"
-    guide.write_text(
-        "## Review Checklist\n\nold rule\n\n```\n## not a heading\n```\n\n## Next\n\nno\n"
-    )
+    guide.write_text(text)
 
     def git(*args: str) -> None:
         identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
@@ -199,14 +196,29 @@ def test_a_section_comes_from_the_named_revision_or_the_default(run: Run) -> Non
     git("init", "-q")
     git("add", "AGENTS.md")
     git("commit", "-qm", "x", "--no-gpg-sign")
+    return guide
+
+
+def render_checklist(run: Run, spec: str) -> subprocess.CompletedProcess[str]:
+    lens = run.lenses[0]
+    names = run.placeholders(lens) - {"REVIEW_CHECKLIST"}
+    args = [part for n in names for part in ("--text", f"{n}=x")]
+    args += ["--section", f"REVIEW_CHECKLIST=Review Checklist@{spec}"]
+    return run(*args, lens=lens)
+
+
+def test_a_section_comes_from_the_named_revision_or_the_default(run: Run) -> None:
+    lens = run.lenses[0]
+    guide = commit_guide(
+        run,
+        "## Review Checklist\n\nold rule\n\n```\n## not a heading\n```\n\n## Next\n\nno\n",
+    )
     guide.write_text("## Review Checklist\n\nnew rule\n")
 
     def render(spec: str) -> str:
-        names = run.placeholders(lens) - {"REVIEW_CHECKLIST"}
-        args = [part for n in names for part in ("--text", f"{n}=x")]
-        args += ["--section", f"REVIEW_CHECKLIST=Review Checklist@{spec}"]
-        result = run(*args, lens=lens)
+        result = render_checklist(run, spec)
         assert result.returncode == 0, result.stderr
+        assert ("default used" in result.stderr) == ("GONE" in spec)
         return (run.directory / f"{lens}.1.prompt.md").read_text()
 
     pinned = render("git:HEAD:AGENTS.md")
@@ -214,6 +226,60 @@ def test_a_section_comes_from_the_named_revision_or_the_default(run: Run) -> Non
     assert "new rule" not in pinned and "\nno\n" not in pinned
     assert "new rule" in render(str(guide))
     assert "None available." in render("git:HEAD:GONE.md")
+
+
+@pytest.mark.parametrize("spec", ["git:no-such-rev:AGENTS.md", "docs/no-such-plan.md"])
+def test_a_wrong_section_source_is_an_error_not_the_default(
+    run: Run, spec: str
+) -> None:
+    commit_guide(run, "## Review Checklist\n\nrule\n")
+    result = render_checklist(run, spec)
+    assert result.returncode == 1
+    assert "unknown git revision" in result.stderr or "cannot read" in result.stderr
+    assert not list(run.directory.glob("*.prompt.md"))
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "````\n```\n## inner\n```\n````",
+        "~~~\n```\n## inner\n~~~",
+        "```sh\n```sh\n## inner\n```",
+        "``` a`b\ntext",
+    ],
+)
+def test_a_nested_or_mixed_fence_does_not_move_the_section_end(
+    run: Run, block: str
+) -> None:
+    guide = run.repo / "guide.md"
+    guide.write_text(
+        f"## Review Checklist\n\n{block}\n\nlast rule\n\n## Next\n\nother text\n"
+    )
+    result = render_checklist(run, str(guide))
+    assert result.returncode == 0, result.stderr
+    text = (run.directory / f"{run.lenses[0]}.1.prompt.md").read_text()
+    assert "last rule" in text and "other text" not in text
+
+
+def test_a_value_no_template_can_show_is_refused(run: Run) -> None:
+    lens = run.lenses[0]
+    args = [p for n in run.placeholders(lens) for p in ("--text", f"{n}=x")]
+    result = run(*args, "--text", "NO_SUCH_SLOT=x", lens=lens)
+    assert result.returncode == 2
+    assert "no template has a placeholder for NO_SUCH_SLOT" in result.stderr
+
+
+def test_a_missing_preamble_is_an_error(tmp_path: Path) -> None:
+    home = tmp_path / "deep-review"
+    shutil.copytree(ROOT / "plugins/skein-codex/skills/deep-review", home)
+    (home / "references/lens-preamble.md").unlink()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run = Run(repo, "skein-codex", "deep-review")
+    run.home = home
+    result = run("--stdin", "DIFF", lens="logic", stdin="+x\n")
+    assert result.returncode == 1
+    assert "lens-preamble.md" in result.stderr
 
 
 @pytest.mark.parametrize("bad", ["../x", "a/b", ""])

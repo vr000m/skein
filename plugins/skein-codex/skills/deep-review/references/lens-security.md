@@ -1,4 +1,4 @@
-<!-- reference: security prompt template, filled by scripts/render-lens-prompts.py -->
+<!-- reference: security prompt template, opens with lens-preamble.md, filled by scripts/render-lens-prompts.py -->
 
 ### Security Lens
 

@@ -1,4 +1,4 @@
-<!-- reference: spec prompt template, filled by scripts/render-lens-prompts.py -->
+<!-- reference: spec prompt template, opens with lens-preamble.md, filled by scripts/render-lens-prompts.py -->
 
 ### Spec Compliance Lens
 

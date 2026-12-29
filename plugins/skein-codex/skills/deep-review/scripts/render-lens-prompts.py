@@ -6,8 +6,9 @@ which re-typed the same content five times as model output. This script fills
 the templates instead, so the orchestrator sends each lens only a file path.
 
 Every inserted value is untrusted. A closing </untrusted-content> tag inside one
-is escaped by a backslash before its slash, with no other character changed, and values are inserted in a single pass, so a {{NAME}} inside a
-value is never expanded.
+is escaped by a backslash before its slash, with no other character changed, and
+values are inserted in a single pass, so a {{NAME}} inside a value is never
+expanded.
 
 Usage:
   render-lens-prompts.py --root <repo-root> --skill <deep-review|review-plan> \\
@@ -18,14 +19,19 @@ Usage:
   --stdin NAME        take the value from stdin (a diff); empty is refused
   --input NAME=FILE   take the value from a file
   --section NAME=H@F  take the "## H" section of a Markdown file. F may be
-                      git:<rev>:<path>. An absent file or section gives the
-                      documented default for REVIEW_FOCUS and REVIEW_CHECKLIST
+                      git:<rev>:<path>. An unknown revision or a missing plain
+                      file is an error. An absent section, or a path the
+                      revision does not hold, gives the documented default for
+                      REVIEW_FOCUS and REVIEW_CHECKLIST and a stderr note
   --text NAME=VALUE   take a literal, for fixed strings only
   --units-file FILE   default: the run's expected.json. Either an object keyed by
                       lens or, for a narrowed retry, one array of strings
 
 PERSIST_CMD, RUN_ID, ATTEMPT and UNITS are filled by the script. A placeholder
-with no value is an error, never an empty string.
+with no value is an error, never an empty string. So is a value that none of the
+skill's templates has a placeholder for, except REVIEW_CHECKLIST, which is
+appended when a template has no slot for it. A template whose header names
+lens-preamble.md opens with that file. Needs Python 3.9 or newer.
 
 Output: <root>/.<skill>/lenses/<run-id>/<lens>.<attempt>.prompt.md, and one
 stdout line per lens: prompt<TAB><lens><TAB><lines><TAB><path>
@@ -52,6 +58,8 @@ PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
 CLOSING_TAG = re.compile(
     r"(<[\s\ufeff]*)(/[\s\ufeff]*untrusted-content\b)", re.IGNORECASE
 )
+FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
+PREAMBLE = "lens-preamble.md"
 LENS_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 SECTION_DEFAULTS = {
@@ -94,30 +102,52 @@ def read_file(path: str) -> str:
         raise RenderError(f"cannot read {path}: {error.strerror}") from error
 
 
+def git_show(root: Path, spec: str) -> str | None:
+    """Return a committed file, or None when the revision does not hold it."""
+    revision, separator, path = spec.partition(":")
+    if not separator or not revision or not path:
+        raise UsageError(f"expected git:<rev>:<path>, got: git:{spec}")
+
+    def git(*args: str) -> subprocess.CompletedProcess[bytes]:
+        command = ["git", "-C", str(root), *args]
+        return subprocess.run(command, capture_output=True, check=False)
+
+    commit = git(
+        "rev-parse", "--verify", "--quiet", "--end-of-options", f"{revision}^{{commit}}"
+    )
+    if commit.returncode:
+        raise RenderError(f"unknown git revision: {revision}")
+    name = f"{decode(commit.stdout).strip()}:{path}"
+    if git("cat-file", "-e", name).returncode:
+        return None
+    shown = git("cat-file", "blob", name)
+    if shown.returncode:
+        raise RenderError(f"cannot read {path} at {revision}")
+    return decode(shown.stdout)
+
+
 def read_section(root: Path, spec: str) -> str | None:
     """Return the body of one level-two section, or None when it is absent."""
     heading, separator, source = spec.partition("@")
     if not separator or not heading or not source:
         raise UsageError(f"expected <heading>@<file>, got: {spec}")
-    if source.startswith("git:"):
-        shown = subprocess.run(
-            ["git", "-C", str(root), "show", "--end-of-options", source[4:]],
-            capture_output=True,
-            check=False,
-        )
-        if shown.returncode:
-            return None
-        text = decode(shown.stdout)
-    elif Path(source).is_file():
-        text = read_file(source)
-    else:
+    text = (
+        git_show(root, source[4:]) if source.startswith("git:") else read_file(source)
+    )
+    if text is None:
         return None
     body: list[str] = []
-    inside = fence = False
+    inside = False
+    opened = ""
     for line in text.splitlines():
-        if re.match(r" {0,3}(```|~~~)", line):
-            fence = not fence
-        elif not fence and re.match(r"#{1,2} ", line):
+        fence = FENCE.match(line)
+        if opened:
+            # Only a bare run of the same character, at least as long, closes it.
+            if fence and fence[1].startswith(opened) and not fence[2].strip():
+                opened = ""
+        elif fence:
+            opened = fence[1]
+        elif re.match(r"#{1,2} ", line):
             if inside:
                 break
             inside = line.strip() == f"## {heading}"
@@ -156,10 +186,20 @@ def template_for(lens: str) -> str:
     header, _, body = text.partition("\n\n")
     if not header.startswith("<!-- reference:"):
         raise RenderError(f"lens-{lens}.md: missing its reference header")
-    preamble = references / "lens-preamble.md"
-    if preamble.is_file():
-        body = read_file(str(preamble)).partition("\n\n")[2] + "\n" + body
+    if PREAMBLE in header:
+        body = read_file(str(references / PREAMBLE)).partition("\n\n")[2] + "\n" + body
     return body
+
+
+def refuse_unused(values: dict[str, str]) -> None:
+    """Refuse a value no template can show, such as a diff without its slot."""
+    known = {"REVIEW_CHECKLIST"}
+    for path in (SKILL_DIR / "references").glob("lens-*.md"):
+        if path.name != PREAMBLE:
+            known.update(PLACEHOLDER.findall(template_for(path.stem[len("lens-") :])))
+    unused = sorted(values.keys() - known)
+    if unused:
+        raise UsageError(f"no template has a placeholder for {', '.join(unused)}")
 
 
 def render(template: str, values: dict[str, str], lens: str) -> str:
@@ -208,6 +248,10 @@ def collect_values(options: argparse.Namespace, root: Path) -> dict[str, str]:
             if name not in SECTION_DEFAULTS:
                 raise RenderError(f"no section for {name}: {spec}")
             body = SECTION_DEFAULTS[name]
+            print(
+                f"render-lens-prompts: {name}: default used, no section: {spec}",
+                file=sys.stderr,
+            )
         add(name, body)
     for item in options.text:
         add(*pair(item))
@@ -244,6 +288,7 @@ def main(argv: list[str]) -> int:
         if not root.is_absolute() or not root.is_dir():
             raise UsageError("--root must be an absolute directory")
         values = collect_values(options, root)
+        refuse_unused(values)
         directory = run_directory(root, options.skill, options.run_id)
         units_file = Path(options.units_file or directory / "expected.json")
         persist = SKILL_DIR / "scripts" / "persist-lens-result.sh"
