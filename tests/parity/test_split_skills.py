@@ -618,6 +618,11 @@ SHARED_RULES: dict[str, list[tuple[str, str | Pair, str | tuple[str, ...]]]] = {
         ("--review-focus-hash", ("report", "core"), "*"),
         ("no merge base with the reviewed head, apply no checklist", "dispatch", "*"),
         ("Pass the same selector file when one was named.", "dispatch", "*"),
+        (
+            "**Resolve the Git range before building the diff command.**",
+            "dispatch",
+            "*",
+        ),
         ("latest-attempt-scoped", "dispatch", "*"),
         (
             "Pass `--from-attempt architecture:N` on every collector call",
@@ -684,6 +689,7 @@ SHARED_RULES: dict[str, list[tuple[str, str | Pair, str | tuple[str, ...]]]] = {
         ),
     ],
     "review-plan": [
+        ("Pass the same selector file when one was named.", "dispatch", "*"),
         ("Supply that snapshot to every renderer call in the run", "core", "*"),
         ("Use the same snapshot.", "dispatch", "*"),
         ("Reuse the selected checklist argument for every retry.", "dispatch", "*"),
@@ -978,6 +984,8 @@ def test_the_note_on_the_trunk_snippet_stands_beside_the_copy(mirror: str) -> No
     core = home.read_text()
     (note,) = re.findall(r"^> \*\*Note on trunk-resolution .*$", core, re.MULTILINE)
     assert "snippet above is duplicated verbatim" in note
+    # The assembler can include a file, but a running skill cannot.
+    assert "Shared text cannot be included across skills at run time." in note
     assert core.index("BASE=$(git symbolic-ref") < core.index(note)
     assert "a second form in `review-plan/references/dispatch.md`" in note
     assert "scripts/check-trunk-snippet-parity.sh" in note
@@ -1339,6 +1347,80 @@ def test_assembler_expands_only_a_source_line_that_can_run(
         assert result.returncode == 1
         assert result.stdout == ""
         assert line in result.stderr
+
+
+GUARDS = {
+    "skein": ': "${CLAUDE_PLUGIN_ROOT:?set it}"',
+    "skein-codex": ': "${SKILL_DIR:?set it}"',
+}
+MARKER = "# --- body ---"
+
+
+@pytest.mark.parametrize("mirror", GUARDS)
+@pytest.mark.parametrize(
+    ("lines", "bad"),
+    [
+        ([MARKER], None),
+        (["# shellcheck shell=bash", "", "  # note", "GUARD", " \t", MARKER], None),
+        (["GUARD", "return 0", MARKER], 2),
+        (["return 0", "GUARD", MARKER], 1),
+        (["# note", "exit 0 # note", MARKER], 2),
+        (["step() { :; }", MARKER], 1),
+        (["set -e", MARKER], 1),
+        (["OTHER", MARKER], 1),
+        (["GUARD", "GUARD", MARKER], 2),
+        (["GUARD; return 0", MARKER], 1),
+        (["GUARD # note", MARKER], 1),
+        ([': "${CLAUDE_PLUGIN_ROOT:?$(return 0)}"', MARKER], 1),
+        ([': "${SKILL_DIR:?`return 0`}"', MARKER], 1),
+        ([': "${SKILL_DIR:=x}"', MARKER], 1),
+        # Python calls these blank or a line end. A shell runs them.
+        (["\u00a0", MARKER], 1),
+        (["# note\x0c", "\x0c", MARKER], 2),
+        ([MARKER, "echo x", MARKER], 3),
+        ([MARKER, MARKER], 2),
+        (["# note"], 0),
+        ([f"{MARKER} "], 0),
+        ([f"  {MARKER}"], 0),
+    ],
+)
+def test_assembler_refuses_code_that_the_assembled_text_would_hide(
+    tmp_path: Path, mirror: str, lines: list[str], bad: int | None
+) -> None:
+    """`bad` is the line the error names, 0 when only the file can be named."""
+    guard = GUARDS[mirror]
+    other = GUARDS["skein" if mirror == "skein-codex" else "skein-codex"]
+    skill = tmp_path / "plugins" / mirror / "skills/s"
+    (skill / "steps").mkdir(parents=True)
+    step = skill / "steps/x.sh"
+    text = "\n".join([*lines, "echo x"]) + "\n"
+    step.write_text(text.replace("GUARD", guard).replace("OTHER", other))
+    root = CLAUDE_ROOT if mirror == "skein" else CODEX_ROOT
+    (skill / "SKILL.md").write_text(f". {root}/steps/x.sh # inlined: x.sh\n")
+    result = subprocess.run(
+        [sys.executable, ASSEMBLE, skill / "SKILL.md"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if bad is None:
+        assert result.stdout == "echo x\n", result.stderr
+    else:
+        assert (result.returncode, result.stdout) == (1, "")
+        assert (
+            f"{step}:{bad}: " in result.stderr if bad else f"{step}: " in result.stderr
+        )
+
+
+def test_every_step_file_opens_with_its_own_guard_and_no_other_code() -> None:
+    steps = sorted(ROOT.glob("plugins/*/skills/*/steps/*.sh"))
+    assert len(steps) == 9
+    for step in steps:
+        before, marker, body = step.read_text().partition(f"\n{MARKER}\n")
+        assert marker and MARKER not in body, step
+        code = [line for line in before.splitlines() if line and line[0] != "#"]
+        name = "CLAUDE_PLUGIN_ROOT" if "/skein/" in str(step) else "SKILL_DIR"
+        assert len(code) == 1 and code[0].startswith(f': "${{{name}:?'), step
 
 
 @pytest.mark.parametrize("removed_at", ["stat", "utime"])

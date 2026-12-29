@@ -21,6 +21,11 @@ plugins/skein and "$SKILL_DIR" in plugins/skein-codex, and the name after the
 marker is the sourced file. Any other line with the marker is an error, because
 the assembled text would hold a step that the live recipe cannot source.
 
+The header of a step file ends at its one "# --- body ---" line. Before that line
+it may hold only blank lines, comments and one guard for its mirror's root,
+: "${CLAUDE_PLUGIN_ROOT:?...}" or : "${SKILL_DIR:?...}". Any other line is an
+error, because the shell would run it and the assembled text would not show it.
+
 Blocks do not nest. A BEGIN inside an open block, an END without a BEGIN and a
 block that never ends are errors, because each would drop or keep the wrong text.
 A reference that reaches itself again is an error. Using one twice is not.
@@ -71,21 +76,42 @@ def reference_body(path: Path) -> list[str]:
     return lines[2:]
 
 
-def step_body(path: Path) -> list[str]:
-    lines = path.read_text(encoding="utf-8").splitlines()
+def step_body(path: Path, variable: str) -> list[str]:
+    """Return the lines after the marker, once nothing before it can run."""
+    # Split as the shell does. splitlines() also ends a line at a form feed.
+    lines = path.read_text(encoding="utf-8").removesuffix("\n").split("\n")
     if STEP_BODY not in lines:
         raise AssembleError(f"{path}: missing '{STEP_BODY}'")
-    return lines[lines.index(STEP_BODY) + 1 :]
+    body = lines.index(STEP_BODY) + 1
+    if STEP_BODY in lines[body:]:
+        second = lines.index(STEP_BODY, body) + 1
+        raise AssembleError(f"{path}:{second}: a second '{STEP_BODY}'")
+    guard = re.compile(rf': "\$\{{{variable}:\?[^"$`\\{{}}]*\}}"')
+    guards = 0
+    for number, line in enumerate(lines[: body - 1], 1):
+        text = line.strip(" \t")
+        if not text or text.startswith("#"):
+            continue
+        guards += 1
+        if guards > 1 or not guard.fullmatch(line):
+            raise AssembleError(
+                f"{path}:{number}: only blank lines, comments and one {variable} "
+                f"guard may stand before '{STEP_BODY}', got: {text}"
+            )
+    return lines[body:]
 
 
-def sourced_step(line: str, skill_dir: Path) -> tuple[str, Path]:
-    """Return the indent and the step file of a source line that can run."""
+def sourced_step(line: str, skill_dir: Path) -> tuple[str, Path, str]:
+    """Return the indent, the step file and the root variable of a source line."""
     skill = skill_dir.resolve()
-    root = {
-        "skein": f'"${{CLAUDE_PLUGIN_ROOT}}"/skills/{skill.name}',
-        "skein-codex": '"$SKILL_DIR"',
-    }.get(skill.parent.parent.name)
-    if root is None:
+    root, variable = {
+        "skein": (
+            f'"${{CLAUDE_PLUGIN_ROOT}}"/skills/{skill.name}',
+            "CLAUDE_PLUGIN_ROOT",
+        ),
+        "skein-codex": ('"$SKILL_DIR"', "SKILL_DIR"),
+    }.get(skill.parent.parent.name, ("", ""))
+    if not root:
         raise AssembleError(f"{skill}: no known root for a source line: {line.strip()}")
     match = INLINE.match(line)
     if not match or match[2] != f". {root}/steps/{match[3]} # inlined: {match[3]}":
@@ -93,7 +119,7 @@ def sourced_step(line: str, skill_dir: Path) -> tuple[str, Path]:
             f"{skill}: expected '. {root}/steps/<name>.sh # inlined: <name>.sh', "
             f"got: {line.strip()}"
         )
-    return match[1], skill_dir / "steps" / match[3]
+    return match[1], skill_dir / "steps" / match[3], variable
 
 
 def block_end(lines: list[str], begin: int) -> int:
@@ -132,10 +158,10 @@ def expand(
         elif match := INCLUDE.match(line):
             out += referenced(match[1])
         elif INLINE_MARKER in line:
-            indent, step = sourced_step(line, skill_dir)
+            indent, step, variable = sourced_step(line, skill_dir)
             out += [
                 indent + body_line if body_line else body_line
-                for body_line in step_body(step)
+                for body_line in step_body(step, variable)
             ]
         else:
             out.append(line)
