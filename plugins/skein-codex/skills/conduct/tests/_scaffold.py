@@ -1,7 +1,19 @@
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from conduct.runner import TestResult
+
+
+def assembled_skill() -> str:
+    """SKILL.md with its split-out references expanded in place."""
+    skill_file = Path(__file__).resolve().parents[1] / "SKILL.md"
+    root = skill_file.parents[4]
+    return subprocess.check_output(
+        [sys.executable, root / "scripts/assemble-skill.py", skill_file],
+        text=True,
+    )
 
 
 @dataclass
