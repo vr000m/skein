@@ -59,7 +59,7 @@ Deferred from review-gauntlet round 1 as quarantined Guardrail 1 conflicts with 
 Deferred from review-gauntlet round 3 (grilled decisions D5 and D6, plus two quarantined findings):
 
 - **Two checkout-root lookups** — `root-cause-stop.sh` derives the checkout from the ledger path, while `state-path-guard.sh`'s `gauntlet_checkout_root` resolves it through Git (and `convergence-ledger.sh` has `ledger_in_current_checkout`). The stop-answer branch check is already in the script; unify the root lookups into one helper shared with the convergence ledger.
-- **Resume routing as a script mode** — after a stop, the SKILL.md resume table (seven rows) re-derives checks `root-cause-stop.sh` already makes. Add a `--resume-action` mode that prints the next step from the stop record, in both mirrors, and reduce the prose to calling it.
+- **Resume routing as a script mode** — after a stop, the resume table in `references/resume.md` (seven rows) re-derives checks `root-cause-stop.sh` already makes. Add a `--resume-action` mode that prints the next step from the stop record, in both mirrors, and reduce the prose to calling it.
 - **`gh pr view` repository selection** — scope resolution and the design-delta sink call `gh pr view` with ambient repository selection, so `GH_REPO` can name another repository. Environment variables are trusted input; passing `--repo` derived from the bound checkout's remote would close it.
 - **Legacy `triage-report.json` fallback** — the sink still reads a round's single `triage-report.json` when exactly one stop qualifies, though no release wrote that name. Kept per grilled decision D2; drop it once no ledger written before per-stop reports remains.
 

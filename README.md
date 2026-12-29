@@ -68,6 +68,10 @@ If you are migrating from the older flat layout (skills installed directly under
 
 0.15.0 masks the `**Status**:` and `**Completed**:` values when signing a plan, so later edits to those values keep the marker valid. Existing unmasked signatures still validate while the signed bytes match. All three harness plugins must be at 0.15.0 or later before any plan is re-signed. An older reader can report a masked signature as stale. Pi has no version field: install the release tag `v0.15.0` or its commit SHA, and do not sign a plan from a Pi local checkout of this branch before the release. To re-pin Pi, run `pi install git:github.com/vr000m/skein@v0.15.0`.
 
+### Python requirement
+
+`deep-review`, `review-plan` and `review-gauntlet` (Claude and Codex) need `python3` 3.9 or newer on `PATH`. They use it to write the reviewers' prompt files, and stop with an error when it is missing.
+
 ## Pi package
 
 The repository also contains a Pi package at the root `package.json`. Install a

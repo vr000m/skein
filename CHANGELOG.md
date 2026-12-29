@@ -5,18 +5,19 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 ## [Unreleased]
 
 ### Added
-- `deep-review` and `review-plan` (Claude and Codex): `scripts/render-lens-prompts.py` writes each lens's complete prompt to a file under `.<skill>/lenses/<run-id>/`, and the lens is sent only that path. The main session no longer types the diff or the plan into every lens prompt. The script escapes closing `</untrusted-content>` tags in every inserted value, never expands a placeholder found inside one, and refuses an empty diff, a missing value or a symlinked run directory.
+- `deep-review` and `review-plan` (Claude and Codex): `scripts/render-lens-prompts.py` writes each lens's complete prompt to a file under `.<skill>/lenses/<run-id>/`, and the lens is sent only that path. The main session no longer types the diff or the plan into every lens prompt. The script escapes closing `</untrusted-content>` tags in every inserted value, never expands a placeholder found inside one, and refuses an empty diff, a missing or unused value, an unknown revision, a missing plan file or a symlinked run directory. It needs `python3` 3.9 or newer, so `deep-review`, `review-plan` and every `review-gauntlet` run now need it too.
 - `scripts/assemble-skill.py` prints a split skill with its step files put back in place. The contract tests and parity checks read that text.
-- `tests/parity/test_split_skills.py` caps every `SKILL.md` at 32,000 bytes and checks that each step file is reachable, and `tests/lenses/test_render_lens_prompts.py` covers the renderer.
+- `tests/parity/test_split_skills.py` caps every `SKILL.md` at 32,000 bytes, checks that each step file is reachable, pins the safety rules in the core's pointer blocks, compares those blocks between the mirrors, and checks that decision records cover the step files. `tests/lenses/test_render_lens_prompts.py` covers the renderer.
 
 ### Changed
-- `review-gauntlet`, `release`, `review-plan`, `deep-review`, `conduct` and `update-docs` (Claude and Codex): each `SKILL.md` is now a short core that names a file under `references/` to read at each step. Loading one costs about 2,400 to 7,800 tokens; before, it cost 10,000 to 61,000. The rules themselves were moved, not rewritten. The longest `review-gauntlet` shell functions are now files under `steps/` that the recipe sources.
+- `review-gauntlet`, `release`, `review-plan`, `deep-review`, `conduct` and `update-docs` (Claude and Codex): each `SKILL.md` is now a short core that names a file under `references/` to read at each step. Loading one costs about 2,500 to 8,000 tokens; before, it cost 10,000 to 61,000. The rules themselves were moved, not rewritten. The longest `review-gauntlet` shell functions are now files under `steps/` that the recipe sources.
 - The same six skills open with a rule to read the core and the current step's file again after the conversation is compacted, because auto-compaction keeps only the first 5,000 tokens of a skill. `release` also asks for confirmation again.
 - `review-plan` (Claude and Codex): the Review Checklist is read from `AGENTS.md` at the merge base, as `deep-review` does, so a branch cannot dismiss findings about its own plan.
 
 ### Fixed
 - `review-gauntlet`, `conduct`, `dev-plan` and the docs no longer say that Claude cannot start `/code-review`. It is still not a gauntlet gate. They now say to name the review level: `high` by default, `xhigh` for complex or risky changes.
-- `review-plan`, `deep-review` and `fan-out` (Claude and Codex): the written rule for escaping a closing `</untrusted-content>` tag matched on to the next `>`, so an unclosed tag in a diff or plan could remove the lines after it from a reviewer's prompt. The rule and the new renderer now add a backslash before the tag's slash and keep all other text.
+- `deep-review` and `review-plan` (Claude and Codex): a plan path that holds a quote, `$`, a backtick or a similar character is refused before any command uses it.
+- `review-plan`, `deep-review` and `fan-out` (Claude and Codex), and `deep-review` and `review-plan` (Pi): the written rule for escaping a closing `</untrusted-content>` tag matched on to the next `>`, so an unclosed tag in a diff or plan could remove the lines after it from a reviewer's prompt. The rule and the new renderer now add a backslash before the tag's slash and keep all other text.
 - `fan-out` (Claude) no longer says that the Agent tool has no per-call `effort`; Claude Code has had one since 2.1.292.
 
 ## [0.18.0] - 2026-12-27

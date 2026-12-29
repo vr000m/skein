@@ -1,0 +1,49 @@
+# Task: split the six largest skills into a short core plus step files
+
+**Status**: In Progress
+**Component**: conduct, deep-review, release, review-gauntlet, review-plan, update-docs
+**Plan format**: 2
+**Assigned to**: Claude (Claude mirror, scripts, tests, docs); Codex (Codex mirror fixes from the review)
+**Priority**: Medium
+**Branch**: claude/project-thread-qhq632
+**Created**: 2026-12-28
+**Completed**: YYYY-MM-DD (fill when done)
+**Review Gates**: none
+
+## Objective
+
+Each of the six largest skills loads a short core and reads the detail of a step when it reaches that step. The rules themselves do not change.
+
+## Context
+
+The six skills loaded 10,000 to 61,000 tokens per invocation. After auto-compaction Claude Code keeps only the first 5,000 tokens of a skill, so a long run lost most of its rules. The commits `ae4654fe` to `f89458ab` landed before this plan existed. This plan records the decisions and the fixes from the review of PR #91.
+
+## Requirements
+
+### Decisions
+
+1. **Move, do not rewrite.** `scripts/assemble-skill.py` puts a split skill back together, and the contract tests read that text.
+2. **Render lens prompts with a script.** `scripts/render-lens-prompts.py` is the only owner of escaping and placeholder substitution. The orchestrator supplies inputs only.
+3. **Fail on a wrong input.** The renderer refuses an unknown revision, a missing plan file, an unused value and a missing preamble. An absent section gives the documented default and a stderr note.
+4. **Check the pointer text itself.** The assembler drops it, so `tests/parity/test_split_skills.py` pins its safety rules and compares the two mirrors.
+5. **Guard on a directory, not on a non-empty value.** A core read again with the Read tool shows the literal `${CLAUDE_PLUGIN_ROOT}`. A copied literal is not empty, so a `:?` guard let it through.
+6. **Refuse unsafe plan paths once.** `deep-review` and `review-plan` check the path before any command, so every double-quoted use is safe.
+7. **Pi is not split.** Its skills are short. It takes only the corrected closing-tag rule.
+
+### Constraints
+
+- No `SKILL.md` exceeds 32,000 bytes. When one reaches the cap, move detail out.
+- No version bump or tag in this PR.
+
+## Implementation Checklist
+
+- [x] Split the six skills in the Claude and Codex mirrors
+- [x] Add the assembler, the renderer and their tests
+- [x] Fix the findings of the PR #91 deep review
+- [ ] One live `review-gauntlet` run
+
+## Review Focus
+
+- A rule that is needed before its step file is read.
+- Text that only the pointer blocks hold.
+- Renderer behaviour on wrong or hostile input.
