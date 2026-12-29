@@ -59,7 +59,7 @@ A `/review-plan` run costs five high-effort Opus calls — the four parallel jud
 
 - Persist the latest run's reconciled findings envelope to `.review-plan/latest-claude.json` (`.review-plan/` is already gitignored — used today for `--auto-fix=trivial` manifests, so no `.gitignore` change is needed).
 - The persisted file is **the v2 reconciled envelope after Step 3's audit sub-step** — i.e. `scripts/audit-auto-fix-eligibility.sh`'s output, which is `reconcile-findings.sh`'s `schema_version: 2, summary: {raw, merged, unique, related, dropped}, findings: [...merged], related: [...]` envelope annotated in-place with each finding's `auto_fix_status` — not the raw pre-audit `reconcile-findings.sh` output, and not a raw per-lens shape like deep-review's Review State. The footer's purpose is letting the user `jq` exactly what the rendered report was based on, and the rendered report's `[AUTO-FIXABLE]` markers come from `auto_fix_status`, so the persisted shape must be the post-audit annotated envelope, not the pre-audit one.
-- The envelope is extended with exactly three additive top-level fields, no wrapper object and no second `schema_version`: `plan_path`, `plan_hash` (the output of `git hash-object "<reviewed-plan>"` computed immediately before Step 3 sub-step 2 (reconciliation pass A), by the orchestrator, and passed unchanged to `persist-review-state.sh` at Step 5 — a snapshot of what was reviewed, never rewritten or re-hashed after Step 6.4/6.5 edits or before Step 7's marker write), and `run_id` (a timestamp, computed at the same moment).
+- The envelope is extended with exactly three additive top-level fields, no wrapper object and no second `schema_version`: `plan_path`, `plan_hash` (the output of `git hash-object` on the plan snapshot from Step 1, computed immediately before Step 3 sub-step 2 (reconciliation pass A), by the orchestrator, and passed unchanged to `persist-review-state.sh` at Step 5 — a snapshot of what was reviewed, never rewritten or re-hashed after Step 6.4/6.5 edits or before Step 7's marker write), and `run_id` (the timestamp chosen in Step 1).
 - The write happens after Step 3's audit sub-step (`audit-auto-fix-eligibility.sh`) and before Step 5 renders. This is a review-plan-specific design choice, not an inherited timing symmetry with deep-review — deep-review persists raw per-lens findings (ready after Step 2), while review-plan persists the post-audit annotated envelope (only available once Step 3's audit sub-step completes).
 - The write is performed by the bundled script `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/scripts/persist-review-state.sh`, not by hand-written prose — see [Step 5](references/report.md#step-5-present-findings) for the invocation and its exit-code contract. If `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/scripts/persist-review-state.sh` is absent, **abort with a clear error** — never fall back to writing the file by hand, mirroring the auto-fix applier's and marker entrypoint's abort-if-absent contract elsewhere in this skill.
 - Any downstream consumer of this run's findings (e.g. a future `--continue`-style tool) MUST source them from this state file or the pre-render post-audit annotated envelope (Step 3's `audit-auto-fix-eligibility.sh` output) — never from Step 5's rendered report, which intentionally omits Evidence/Suggestion for Minor findings under the compact default.
@@ -69,7 +69,23 @@ A `/review-plan` run costs five high-effort Opus calls — the four parallel jud
 
 ### Step 1: Read the Plan
 
-Read the full plan file. Extract:
+Resolve the repo root and a fresh run ID (a timestamp) once. Copy the live plan byte for byte to `.review-plan/lenses/<run-id>/plan.snapshot.md` before the first render:
+
+```bash
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+LENS_ROOT="$REPO_ROOT/.review-plan/lenses"
+RUN_ID="<run_id>"
+if [[ -L "$REPO_ROOT/.review-plan" || -L "$LENS_ROOT" ]]; then
+  echo "refusing a symlink on the way to $LENS_ROOT" >&2
+  exit 1
+fi
+mkdir -p -- "$LENS_ROOT" && mkdir -- "$LENS_ROOT/$RUN_ID" &&
+  cp -- '<plan file>' "$LENS_ROOT/$RUN_ID/plan.snapshot.md"
+```
+
+Write the plan path as a single-quoted shell literal, using `'\''` for any embedded single quote. Stop if the command fails: a run directory that exists belongs to another run, so take a new run ID. Copy the plan once per run. Keep the snapshot with the run's lens files and reuse it after compaction, on retries and on a `--continue` of the same run ID.
+
+Read the full snapshot. Extract:
 - The objective and requirements
 - The implementation checklist (phases, tasks)
 - Technical specifications (files to modify, interfaces, architecture decisions)
@@ -78,7 +94,7 @@ Read the full plan file. Extract:
 - Acceptance criteria
 - Any stated constraints
 
-Supply the plan file to the renderer for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent.
+Supply that snapshot to every renderer call in the run for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent. Audit, edit and sign the live plan.
 
 Use the checklist input from the dispatch recipe. Keep parent conversation history out of the lens inputs. The checklist is how prior `won't-fix` / `analysis-error` dispositions get honoured; mirroring deep-review's suppression contract here means a finding the user already dismissed is not re-flagged on every run.
 

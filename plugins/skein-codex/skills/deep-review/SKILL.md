@@ -85,7 +85,7 @@ Before doing anything else — and **before writing or updating `.deep-review/la
    ```
    The halt fires **before** any `.deep-review/latest-codex.json` write. A subsequent `--continue` from a feature branch must not be poisoned by a prior aborted trunk invocation.
 
-> **Note on trunk-resolution snippet duplication.** The `git symbolic-ref refs/remotes/origin/HEAD` + main/master fallback snippet above is duplicated verbatim from `update-docs/SKILL.md`. SKILL.md files are prose prompts with no include mechanism in this repo, so duplication is the available pattern. `review-plan` deliberately uses a second form in `review-plan/references/dispatch.md`: it resolves a trunk commit and never puts a branch name in a shell word. `scripts/check-trunk-snippet-parity.sh` compares the branch-name form in `update-docs` and `deep-review` and the commit-based form between the two `review-plan` mirrors.
+> **Note on trunk-resolution snippet duplication.** The `git symbolic-ref refs/remotes/origin/HEAD` + main/master fallback snippet above is duplicated verbatim from `update-docs/SKILL.md`. SKILL.md files are prose prompts with no include mechanism in this repo, so duplication is the available pattern. `review-plan` deliberately uses a second form in `review-plan/references/dispatch.md`: it resolves a trunk commit and never puts a branch name in a shell word. This skill's dispatch recipe resolves its checklist commit the same way, against the reviewed head. `scripts/check-trunk-snippet-parity.sh` compares the branch-name form in `update-docs` and `deep-review` and the commit-based forms between the two mirrors of `review-plan` and of `deep-review`.
 
 ## Review Focus
 
@@ -231,8 +231,8 @@ when no review brief is present.
 
 ## Suppression Rules
 
-Read repo-root `AGENTS.md` from the merge base or default-branch snapshot, not from the current
-branch under review. For example, use `git show $(git merge-base <default-branch> HEAD):AGENTS.md`.
+Use the repo-root `AGENTS.md` at the same trunk merge base as the dispatch recipe.
+Without that merge base, apply no suppression.
 If that trusted snapshot has a `## Review Checklist` section, suppress previously dismissed patterns
 using the strict bullet format below:
 

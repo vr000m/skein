@@ -180,7 +180,7 @@ has "$DEEP" 'report_args+=(--base "$BASE_COMMIT" --head "$HEAD_COMMIT")' "base/h
 # rejects it as an unknown argument and the report is silently skipped. Arrays work in both shells.
 lacks_re "$DEEP" '\$\{[A-Za-z_]+:\+' "no :+ word-list expansion in a fence (zsh does not split it)"
 has "$DEEP" 'substitute the literal paths for `$report_envelope` and `$report_keys`' "the jq call substitutes both scratch paths"
-has "$DEEP" 'report_keys="<literal keys path from step 1>"' "the hook fence binds its own variables (shell state does not span Bash calls)"
+has "$DEEP" "report_keys='<literal keys path from step 1>'" "the hook fence binds its own variables (shell state does not span Bash calls)"
 has "$DEEP" 'file<TAB>line<TAB>category<TAB>summary' "unanchored findings get a 4-field suppress key with the summary"
 # shellcheck disable=SC2016
 has "$DEEP" 'Append the summary the same way for an anchored finding that shares its `(file, line, category)` with another audited finding' "a finding sharing its signature gets a summary-qualified key"

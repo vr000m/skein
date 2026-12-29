@@ -8,7 +8,7 @@ For the open stop or the last-round `triaged` or `waived` entry selected for con
 
 Before routing an open stop, Read `references/post-stop-triage.md`. If a row needs to record a stop, first Read the recording rules in `references/root-cause-stop.md`.
 
-Stop mutators and ledger writers share a per-ledger lock at `.root-cause-stop.lock/<ledger-basename>` beside the ledger. The `.root-cause-stop.lock` directory and its contents, and the ledger name `.root-cause-stop.lock.json`, are reserved in every letter case. If either refuses because that lock exists, a stop mutator refuses because `.root-cause-stop.tmp` or `round-N/.triage-report-<12hex>.tmp` exists, or a seam reset refuses because `.seam-tripwire.tmp` exists, the operator confirms that no gauntlet or helper process is running and that the exact path is untracked in the ledger checkout, then removes the stale lock directory and its holder token, or the stale temporary file, and resumes.
+Use Stop Locks and Recovery in `references/target-and-resume.md` for a lock or temporary-file refusal.
 
 | Stop record state | Resume action |
 |---|---|

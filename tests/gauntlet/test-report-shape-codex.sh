@@ -154,8 +154,8 @@ has "$DEEP" 'report_args+=(--base "$BASE_COMMIT" --head "$HEAD_COMMIT")' 'known 
 has "$DEEP" 'report_args+=(--cleanup)' 'safe cleanup is passed to hook'
 has "$DEEP" 'BASE_COMMIT="<literal base commit from Step 0, or empty>"' 'base commit is rebound in the report call'
 has "$DEEP" 'HEAD_COMMIT="<literal head commit from Step 0, or empty>"' 'head commit is rebound in the report call'
-has "$DEEP" 'report_envelope="<exact captured envelope path from Step 3.5>"' 'envelope path is rebound in the report call'
-has "$DEEP" 'report_keys="<exact path printed by mktemp in the preceding step>"' 'keys path is rebound in the report call'
+has "$DEEP" "report_envelope='<exact captured envelope path from Step 3.5>'" 'envelope path is rebound in the report call'
+has "$DEEP" "report_keys='<exact path printed by mktemp in the preceding step>'" 'keys path is rebound in the report call'
 # shellcheck disable=SC2016
 assert_eq "$(count_re "$DEEP" '^[[:space:]]*"\$SKILL_DIR"/scripts/report-hook\.sh')" 1 'one deep-review hook invocation uses Codex anchor'
 # shellcheck disable=SC2016

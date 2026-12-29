@@ -17,12 +17,14 @@ In production the conductor does NOT call runtime tools directly from inside the
 
 1. The conductor computes `plan_id = sha1(abs(plan_path))[:12]` via `_compute_cross_runtime_plan_id`, sets `state["ci_parity_request"]` (with `plan_id` and a `request_written_at_unix` timestamp), `state["ci_parity_request_written_at"]`, initialises `state["ci_parity_missing_resume_count"] = 0`, sets `state["status"] = "awaiting_ci_parity"`, persists state, releases the lock by exiting `with lock:`, and returns `ConductResult(status="awaiting_ci_parity", next_action="dispatch_ci_parity", request=<dict>)`.
 2. The main runtime orchestrator executes `request["ci_cmd"]` directly from `request["repo_root"]`, captures the numeric exit code, duration, and combined output, and derives `status` from the exit code (`0` → `passed`, non-zero/timeout/error → `failed`). An LLM worker may summarize already-captured output, but it must not be the authority for pass/fail.
-3. The orchestrator MUST persist the JSON report to `<repo-root>/.conduct/ci-parity-result-<plan-id>.json` via the conductor-owned `_write_ci_parity_result(path, payload_text)` adapter. The adapter writes to a tmp path then `os.replace` (atomic on POSIX). **Do NOT cite `_safe_write_text` here** — that helper is reserved for state-file writes and skips the adapter's `.conduct/` containment check.
+3. The orchestrator MUST persist the JSON report to `<repo-root>/.conduct/ci-parity-result-<plan-id>.json` via the conductor-owned `_write_ci_parity_result(path, payload_text)` adapter. The report is one fenced ` ```json ` block with these keys: `role` (`"ci-parity"`), `schema_version`, `plan_id`, `request_written_at_unix`, `status` (`"passed"` or `"failed"`) and `command_run`. `schema_version` is `1`. Copy `plan_id` and `request_written_at_unix` from the request, and its `ci_cmd` as `command_run`. The adapter writes to a tmp path then `os.replace` (atomic on POSIX). **Do NOT cite `_safe_write_text` here** — that helper is reserved for state-file writes and skips the adapter's `.conduct/` containment check.
 4. The orchestrator re-invokes `/conduct` with `--resume <plan>`. Preflight observes `awaiting_ci_parity` and runs the five-sub-case branch below.
 
 Conduct itself ensures `.conduct/` exists on the dispatch path (idempotent `mkdir -p`-style) — orchestrators do not have to.
 
 ### Five-sub-case preflight on `--resume`
+
+Use Suggested Conduct Commands in `SKILL.md` for every handback command. Before a handback, Read Step 9b in `references/phase-loop.md` for the summary and the state it saves.
 
 When state status is `awaiting_ci_parity`, preflight computes `result_path = <repo-root>/.conduct/ci-parity-result-<plan-id>.json` and branches:
 

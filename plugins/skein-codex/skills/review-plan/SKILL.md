@@ -68,7 +68,23 @@ A `/review-plan` run costs four high-reasoning judgment lenses (`architecture`, 
 
 ### Step 1: Read the Plan
 
-Read the full plan file. Extract:
+Resolve the repo root and a fresh run ID (a timestamp) once. Copy the live plan byte for byte to `.review-plan/lenses/<run-id>/plan.snapshot.md` before the first render:
+
+```bash
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+LENS_ROOT="$REPO_ROOT/.review-plan/lenses"
+RUN_ID="<run_id>"
+if [[ -L "$REPO_ROOT/.review-plan" || -L "$LENS_ROOT" ]]; then
+  echo "refusing a symlink on the way to $LENS_ROOT" >&2
+  exit 1
+fi
+mkdir -p -- "$LENS_ROOT" && mkdir -- "$LENS_ROOT/$RUN_ID" &&
+  cp -- '<plan file>' "$LENS_ROOT/$RUN_ID/plan.snapshot.md"
+```
+
+Write the plan path as a single-quoted shell literal, using `'\''` for any embedded single quote. Stop if the command fails: a run directory that exists belongs to another run, so take a new run ID. Copy the plan once per run. Keep the snapshot with the run's lens files and reuse it after compaction, on retries and on a `--continue` of the same run ID.
+
+Read the full snapshot. Extract:
 - The objective and requirements
 - The implementation checklist (phases, tasks)
 - Technical specifications (files to modify, interfaces, architecture decisions)
@@ -77,7 +93,7 @@ Read the full plan file. Extract:
 - Review Focus (if present, including any explicit spec or RFC references)
 - Any stated constraints
 
-Supply the plan file to the renderer for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent.
+Supply that snapshot to every renderer call in the run for both the full plan text and the Review Focus section. The renderer uses `None provided.` when that section is absent. Audit, edit and sign the live plan.
 
 Use the checklist input from the dispatch recipe. Keep parent conversation history out of the lens inputs.
 

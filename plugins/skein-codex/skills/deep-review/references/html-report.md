@@ -5,6 +5,8 @@
 Run this step after the normal Step 5 output only when `--report` was passed. Without the flag,
 do not create scratch files or call the hook.
 
+Write each printed path as a single-quoted shell literal, using `'\''` for any embedded single quote.
+
 1. Create a scratch suppress-keys file outside `.deep-review/`. For an anchored finding (non-empty
    `file` and line), add `file<TAB>line<TAB>category`. For an unanchored finding (empty `file` or
    line), add `file<TAB>line<TAB>category<TAB>summary`, using the finding's `summary` (else
@@ -22,7 +24,7 @@ do not create scratch files or call the hook.
    which category the applier fixed:
 
    ```bash
-   report_envelope="<exact captured envelope path>"
+   report_envelope='<exact captured envelope path>'
    report_keys="$(mktemp "${TMPDIR:-/tmp}/skein-report-keys.XXXXXX")"
    jq -r --slurpfile env "$report_envelope" '
      .[] | select(.status == "applied") as $m
@@ -35,7 +37,7 @@ do not create scratch files or call the hook.
      | [(.file // ""), $ln, .category]
        + (if (.file // "") == "" or $ln == "" or $shared then [((.summary // .finding // "") | gsub("[\t\r\n]"; " "))] else [] end)
      | join("\t")
-   ' "<manifest path>" >> "$report_keys"
+   ' '<manifest path>' >> "$report_keys"
    ```
 
    A 3-field key suppresses only an anchored finding. An unanchored finding is suppressed only
@@ -47,8 +49,8 @@ do not create scratch files or call the hook.
    its own validated scratch inputs on every exit path. Keep the call in one shell command:
 
    ```bash
-   report_envelope="<exact captured envelope path from Step 3.5>"
-   report_keys="<exact path printed by mktemp in the preceding step>"
+   report_envelope='<exact captured envelope path from Step 3.5>'
+   report_keys='<exact path printed by mktemp in the preceding step>'
    REPO_ROOT="$(git rev-parse --show-toplevel)"
    BASE_COMMIT="<literal base commit from Step 0, or empty>"
    HEAD_COMMIT="<literal head commit from Step 0, or empty>"

@@ -1,6 +1,6 @@
 # Template subsystem reference
 
-Read at three gated sites only: Step 1b item 4 in `references/step-1-target.md` (a `.release-template.json` is present and passed items 2/3), Audit Step A2's marker-bearing sub-region in `references/audit-classify.md` (a release body carries a template-identity marker), and Audit Step A2.5 in `references/audit-inference.md` when it drafts a proposal. An untemplated `/release <version>` cut never reads this file. It carries no path-anchor line.
+Read at three gated sites only: Step 1b item 4 in `references/step-1-target.md` (a `.release-template.json` is present and passed items 2/3), Audit Step A2 in `references/audit-classify.md` (a single marker-shaped line or a current template that passed the marker-absent fallback's presence and commit gates), and Audit Step A2.5 in `references/audit-inference.md` when it drafts a proposal. An untemplated `/release <version>` cut never reads this file. It carries no path-anchor line.
 
 <!-- skein:ref-template-schema -->
 ### Repo Template Override (`.release-template.json`)

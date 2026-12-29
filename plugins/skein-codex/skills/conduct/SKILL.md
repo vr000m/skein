@@ -40,6 +40,10 @@ This file is the short core of the skill. The detail of each step lives in `refe
 - **Read before you act.** When a step says to Read a reference, read the whole file before the step's first command. Do not work from memory or from the one-line summary here. Paths are relative to `$SKILL_DIR`.
 - **After compaction, read again.** If the conversation was compacted, or you cannot see the text of the step you are on, read `$SKILL_DIR/SKILL.md` and that step's reference again before you act. The run's position is in the state file: load it before you spawn, commit or hand back.
 
+## Suggested Conduct Commands
+
+Build every suggested conduct command from `/conduct`, the action flag when needed, and the plan path. Shell-quote the plan path and option values. For `--resume`, carry the invocation's non-default run options from the CLI table, including `--no-tests`, `--test-cmd` and `--autonomous` when supplied. Apply the same rule for existing state, validation failures, hook edits outside the staged set and CI-parity handbacks. For the missing CI result handback, add `--skip-ci-parity` once. For the missing test command handback, append the suggested action flag from Step 2b when applicable. For `--abort-run`, use only the action and plan path.
+
 ## Delegation Pattern
 
 Delegation depth from this skill is exactly 1: conduct → workers. Workers never spawn further subagents. This skill is invoked directly by the user as a top-level skill, OR inside a Codex session spawned by `/fan-out` that re-baselines depth at the process boundary. It is never invoked as a worker subagent.
@@ -100,7 +104,7 @@ conduct --autonomous <plan-path>
 Before any phase runs, validate:
 
 <!-- BEGIN REFERENCE: references/preflight.md -->
-**Before any phase runs, read [references/preflight.md](references/preflight.md)** and complete its five checks: plan path, review marker, pre-commit health, state file load, phase parsing. Read [references/state-file.md](references/state-file.md) before loading state. A failed check stops the run.
+**Before any phase runs, read [references/preflight.md](references/preflight.md)** and complete its five checks: plan path, review marker, pre-commit health, state file load, phase parsing. Read it at entry for a new run or `--resume`, even when there are no unfinished phases. The state-only commands use State File below. Read [references/state-file.md](references/state-file.md) before loading state. A failed check stops the run.
 <!-- END REFERENCE -->
 
 ## Per-Phase Workflow
@@ -133,7 +137,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 <!-- BEGIN REFERENCE: references/ci-parity.md -->
 ### Dispatch and resume protocol
 
-**When the gate fires, or `--resume` finds `awaiting_ci_parity`, read [references/ci-parity.md](references/ci-parity.md)** for entrypoint detection, the dispatch protocol, the resume sub-cases and the lock rules.
+**When the gate fires, or the stored status is `awaiting_ci_parity` or `ci_failed`, read [references/ci-parity.md](references/ci-parity.md)** for entrypoint detection, the dispatch protocol, the resume, skip and handback rules.
 <!-- END REFERENCE -->
 
 ## Review Gauntlet Auto-Chain

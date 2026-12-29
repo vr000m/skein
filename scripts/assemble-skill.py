@@ -23,6 +23,7 @@ the assembled text would hold a step that the live recipe cannot source.
 
 Blocks do not nest. A BEGIN inside an open block, an END without a BEGIN and a
 block that never ends are errors, because each would drop or keep the wrong text.
+A reference that reaches itself again is an error. Using one twice is not.
 
 Links between the parts are rewritten back to in-page anchors.
 
@@ -107,21 +108,29 @@ def block_end(lines: list[str], begin: int) -> int:
     raise AssembleError(f"unterminated block: {lines[begin]}")
 
 
-def expand(lines: list[str], skill_dir: Path, used: list[str]) -> list[str]:
+def expand(
+    lines: list[str], skill_dir: Path, used: list[str], active: tuple[str, ...] = ()
+) -> list[str]:
+    def referenced(name: str) -> list[str]:
+        if name in active:
+            chain = " -> ".join([*active[active.index(name) :], name])
+            raise AssembleError(f"{skill_dir}: reference cycle: {chain}")
+        used.append(name)
+        body = reference_body(skill_dir / name)
+        return expand(body, skill_dir, used, (*active, name))
+
     out: list[str] = []
     index = 0
     while index < len(lines):
         line = lines[index]
         if match := BEGIN.match(line):
             end = block_end(lines, index)
-            used.append(match[1])
-            out += expand(reference_body(skill_dir / match[1]), skill_dir, used)
+            out += referenced(match[1])
             index = end
         elif line == END:
             raise AssembleError(f"line {index + 1}: {END} without a BEGIN")
         elif match := INCLUDE.match(line):
-            used.append(match[1])
-            out += expand(reference_body(skill_dir / match[1]), skill_dir, used)
+            out += referenced(match[1])
         elif INLINE_MARKER in line:
             indent, step = sourced_step(line, skill_dir)
             out += [

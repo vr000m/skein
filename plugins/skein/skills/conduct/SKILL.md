@@ -38,6 +38,10 @@ This file is the short core of the skill. The detail of each step lives in `refe
 - **After compaction, read again.** Auto-compaction keeps only the first 5,000 tokens of this file and drops the references. If the conversation was compacted, or you cannot see the text of the step you are on, Read `${CLAUDE_PLUGIN_ROOT}/skills/conduct/SKILL.md` and that step's reference again before you act. The run's position is in the state file: load it before you spawn, commit or hand back.
 - **Set the plugin root.** Commands name the plugin directory through the shell variable `CLAUDE_PLUGIN_ROOT`, which the Bash tool does not set. Start every Bash call that uses it with `CLAUDE_PLUGIN_ROOT='${CLAUDE_PLUGIN_ROOT}'` on its own line. The value must be an absolute path. A file opened with Read shows the variable's name there instead: then use the directory two levels above this skill's own directory. If a call stops with `CLAUDE_PLUGIN_ROOT: not set`, nothing in it ran: fix the line and rerun it. In any other tool, or in a brief for a subagent, write that path out instead.
 
+## Suggested Conduct Commands
+
+Build every suggested conduct command from `/conduct`, the action flag when needed, and the plan path. Shell-quote the plan path and option values. For `--resume`, carry the invocation's non-default run options from the CLI table, including `--no-tests`, `--test-cmd` and `--autonomous` when supplied. Apply the same rule for existing state, validation failures and CI-parity handbacks. For the missing CI result handback, add `--skip-ci-parity` once. For the missing test command handback, append the suggested action flag from Step 2b when applicable. For `--abort-run`, use only the action and plan path.
+
 ## Delegation Pattern
 
 Delegation depth from this skill is exactly 1: conduct → workers. Workers never spawn further subagents. This skill is invoked directly by the user as a top-level skill, OR inside a subprocess spawned by `/fan-out` that re-baselines depth at the process boundary. It is never invoked as an `Agent` subagent.
@@ -80,7 +84,7 @@ conduct --abort-run <plan-path>
 Before any phase runs, validate:
 
 <!-- BEGIN REFERENCE: references/preflight.md -->
-**Before any phase runs, Read [references/preflight.md](references/preflight.md)** and complete its five checks: plan path, review marker, pre-commit health, state file load, phase parsing. Read [references/state-file.md](references/state-file.md) before loading state. A failed check stops the run.
+**Before any phase runs, Read [references/preflight.md](references/preflight.md)** and complete its five checks: plan path, review marker, pre-commit health, state file load, phase parsing. Read it at entry for a new run or `--resume`, even when there are no unfinished phases. The state-only commands use State File below. Read [references/state-file.md](references/state-file.md) before loading state. A failed check stops the run.
 <!-- END REFERENCE -->
 
 ## Per-Phase Workflow
@@ -113,7 +117,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 <!-- BEGIN REFERENCE: references/ci-parity.md -->
 ### Dispatch and resume protocol
 
-**When the gate fires, or `--resume` finds `awaiting_ci_parity`, Read [references/ci-parity.md](references/ci-parity.md)** for entrypoint detection, the dispatch protocol, the resume sub-cases and the lock rules.
+**When the gate fires, or the stored status is `awaiting_ci_parity` or `ci_failed`, Read [references/ci-parity.md](references/ci-parity.md)** for entrypoint detection, the dispatch protocol, the resume, skip and handback rules.
 <!-- END REFERENCE -->
 
 ## Review Gauntlet Auto-Chain
@@ -134,7 +138,7 @@ After the CI-parity gate resolves (or is skipped/not activated), at the point wh
 ### Dispatch
 
 - `review-gauntlet` is a conductor in its own right: its multi-spawn gate (`skein:deep-review`) runs at **its own top level**, in its own context, because it fans out its own lens subagents and forbids nesting (`review-gauntlet`'s Delegation Pattern). conduct therefore invokes `review-gauntlet` directly as a top-level skill, the same way a human operator would run it — this is **not** an `Agent`-tool subagent spawn like the implementer/test-writer/reviewer dispatches in Step 3/Step 7, and it is not routed through the CI-parity gate's result-file dispatch protocol either. conduct simply calls the skill and awaits its terminal report before finalizing `status = complete`.
-- If `review-gauntlet` itself hands back a non-clean terminal state (`success_with_quarantine`, hits its loop cap, bails on non-convergence/design-conflict halt, or stops on an `escalated` root-cause stop), conduct surfaces that as its own handback: `status = "awaiting_user"` with the blocker text taken from the gauntlet handback, following the same hard-stop shape as any other blocker (Step 9b in `references/phase-loop.md`). A non-clean gauntlet outcome is never silently folded into `complete`. For an `escalated` root-cause stop, print the resolved ledger path, the full canonical target including any `auto-scope:<sha1>` suffix, and `review-gauntlet --resume --ledger <path> --target <target>` with those values filled in. That standalone entry answers the stop on the selected ledger.
+- If `review-gauntlet` itself hands back a non-clean terminal state (`success_with_quarantine`, hits its loop cap, bails on non-convergence/design-conflict halt, or stops on an `escalated` root-cause stop), conduct surfaces that as its own handback: `status = "awaiting_user"` with the blocker text taken from the gauntlet handback, following the same hard-stop shape as any other blocker. Read Step 9b in `references/phase-loop.md` for it if you do not hold that text: a resume that starts no phase has not loaded it. A non-clean gauntlet outcome is never silently folded into `complete`. For an `escalated` root-cause stop, print the resolved ledger path, the full canonical target including any `auto-scope:<sha1>` suffix, and `review-gauntlet --resume --ledger <path> --target <target>` with those values filled in. That standalone entry answers the stop on the selected ledger.
 
 ### Commit ownership at the terminal seam
 

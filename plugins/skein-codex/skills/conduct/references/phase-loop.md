@@ -43,7 +43,7 @@ Phase <label> has no test command. Choose one way to resume:
 - Explicitly skip tests: /conduct --resume <plan-path> --no-tests
 ```
 
-Use the resume command from Step 9 in all three commands. The handback precedes any `**Validation cmd:**`. When `--no-tests` is set and no command resolves, mark tests `skipped`. After the worker reports, go directly to Step 5b if validation is declared or Step 7 otherwise. Keep the resolution in memory for the phase, including hook retries. Every `--resume` resolves again.
+Use Suggested Conduct Commands in `SKILL.md` for all three commands. The handback precedes any `**Validation cmd:**`. When `--no-tests` is set and no command resolves, mark tests `skipped`. After the worker reports, go directly to Step 5b if validation is declared or Step 7 otherwise. Keep the resolution in memory for the phase, including hook retries. Every `--resume` resolves again.
 
 ### Step 3 — Fill and spawn subagent prompts
 
@@ -131,7 +131,7 @@ Pre-commit hook scope: `scripts/check-prompt-parity.sh` is invoked from `justfil
 
 Step 9 has two branches: the ordinary success transition and hard-stop handback. The ordinary branch is mode-aware; hard-stops hand back regardless of `--autonomous`.
 
-Build every suggested conduct command from `/conduct`, the action flag when needed, and the plan path. Shell-quote the plan path and option values. For `--resume`, carry the invocation's non-default run options from the CLI table, including `--no-tests`, `--test-cmd` and `--autonomous` when supplied. Apply the same rule for existing state, validation failures, hook edits outside the staged set and CI-parity handbacks. For the missing CI result handback, add `--skip-ci-parity` once. For the missing test command handback, append the suggested action flag from Step 2b when applicable. For `--abort-run`, use only the action and plan path.
+Use Suggested Conduct Commands in `SKILL.md` for every handback command.
 
 #### Step 9a — Successful Phase Boundary
 

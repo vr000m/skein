@@ -5,7 +5,7 @@
 **Persist the post-audit annotated envelope before rendering.** Immediately before presenting findings, invoke the bundled persistence script on Step 3's post-audit annotated envelope (the output of sub-step 3's `audit-auto-fix-eligibility.sh`, carrying `auto_fix_status` — not the raw pre-audit `reconcile-findings.sh` output):
 
 ```
-"$SKILL_DIR"/scripts/persist-review-state.sh --harness codex --plan-path "<reviewed-plan>" --plan-hash <git hash-object of the plan file computed immediately before Step 3 sub-step 2, reconciliation pass A> --run-id <timestamp> <path to the Step 3 post-audit annotated envelope, or pipe it on stdin>
+"$SKILL_DIR"/scripts/persist-review-state.sh --harness codex --plan-path "<reviewed-plan>" --plan-hash <git hash-object of the plan snapshot computed immediately before Step 3 sub-step 2, reconciliation pass A> --run-id <timestamp> <path to the Step 3 post-audit annotated envelope, or pipe it on stdin>
 ```
 
 Branch on the script's exit code:
@@ -45,6 +45,8 @@ Present the merged findings to the user. Format them clearly:
 **Next steps**: Review these findings and decide which ones to incorporate into the plan.
 Update the plan with `/dev-plan update` for any accepted changes.
 ```
+
+When writing the report, compare the live plan byte for byte with the run's snapshot. If the live plan differs, include `Plan changed during the review: findings apply to the revision read at dispatch.` below the overall summary.
 
 The `Reconciliation:` summary line is always rendered (zeros for empty input). The `dropped=D` term is appended only when the reconciler's `summary.dropped` is greater than zero, surfacing JSON-Lines parse failures into the rendered header so the user notices without reading stderr. **`**Contradictions**: N` is orchestrator-computed prose, not renderer output** — the orchestrator derives N with `jq '[.findings[] | select(.category == "Contradiction")] | length'` over pass B's post-audit envelope (or pass A's under the fallback) and renders it immediately after `**Reconciliation**:`. It is **always rendered, including `N=0`**, so `--batch`/CI runs — which skip Step 6.4 entirely and never grill anything — still surface that contradictions were detected. The `Lenses:` field replaces the prior `[Lens] / [Category]` prefix and uniformly handles ≥1 source lens — single-source findings show `Lenses: [<one>]`; merged findings show every source lens, sorted alphabetically and deduped. The `Related findings:` subsection is emitted only when the GENERIC block's same-`(file, line)`-different-category cross-reference rule applies; it cites the other category and its severity tier.
 

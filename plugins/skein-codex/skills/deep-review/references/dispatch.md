@@ -56,6 +56,8 @@ printf 'selector-exit=%s\n' "$selector_exit"
 The selector writes the selection to a private file it creates itself with `mktemp` under `${TMPDIR:-/tmp}`, never a path you name, and prints `selector-output=<file>`; it writes nothing into the repository. The snippet is one selector call whose status `|| selector_exit=$?` captures, so `selector-exit=` prints whatever it exits with, under `bash -e` and `zsh -e` alike; its variable names avoid zsh's special parameters (`path`, `status`, `argv` and the like), because a variable named `path` would rewrite zsh's `PATH`. Records are read from the checked-out working tree, never from the reviewed head: when the reviewed head (the [pre-dispatch banner](../SKILL.md#pre-dispatch-banner)'s `<head>`, or the stored head on a resume) is not the checked-out `HEAD`, print `Decision records: read from the checked-out tree, not the reviewed head` before dispatch and again in the Step 5 report. When `git --no-optional-locks status --porcelain --ignored --untracked-files=all -- docs/decisions`, run from the repo root, lists any entry or fails, print `Decision records: working tree has uncommitted changes under docs/decisions` before dispatch and again in the Step 5 report.
 The snippet's stdout is only the `selector-exit=` and `selector-output=` status lines; neither is ever part of the block. `selector-output=` names the file only when `selector-exit=` is `0` or `3`, the two statuses after which the selector has written a selection; on any other status it is empty or absent, and you read no file. When it names one, pass the file to the renderer with `--input ACTIVE_DECISIONS`. Never open it or read it into your own context. The renderer substitutes the whole file only inside the Architecture Lens prompt's `<untrusted-content>` block for active decision records. The selector has already escaped it; the escape rule above still applies and changes nothing. Judge coverage by `selector-exit=` alone, never by the file's text, which is record text. Exit `0` with empty output means no record applies, a genuine result: no active record exists, so substitute an empty block. Exit `3`, any other non-zero exit, a missing selector or an unreadable selection file means coverage is missing or degraded: pass whatever records the named file holds (none unless the exit is `3`), and print `Decision records: degraded (<reason>)` before dispatch and again in the Step 5 report, the reason taken from the exit status and the selector's stderr. Exit `3` covers a malformed record, an unreadable decisions folder and more active records than the `--all-active` cap of 16 records or 48 KiB, which the selector reports on stderr as `decisions-active.sh: DECISIONS-TRUNCATED: N of M records shown`. Past the cap every run degrades, and the selector drops the records that sort last by file name, the newest. `{{DECISIONS_OMITTED}}`, the line after the block, is empty unless stderr carries that truncation line; then it is `Decision records omitted: N of M active records shown; coverage is partial.`, with the two numbers copied from it, so the lens knows records were omitted. Never report that as "no applicable decisions". Select once per invocation and reuse the same block for every attempt of the Architecture Lens, including a respawn.
 
+Write the path named by `selector-output=` as a single-quoted shell literal in both the render and delete commands, using `'\''` for any embedded single quote.
+
 Once every lens is terminal, delete the file `selector-output=` named, whether rendering succeeded or not, with one command that writes that path inline in single quotes (shell calls share no variables):
 ```bash
 rm -f -- '<selector-output file>'
@@ -75,8 +77,8 @@ The read alone decides coverage; this cleanup is best-effort, so a failed delete
 ## Orchestration
 
 1. Resolve worktree identity, run the trunk-vs-trunk halt, and determine the target diff and any matching plan brief.
-2. Supply the merge base and repo-root `AGENTS.md` to the renderer as the source of the
-   `## Review Checklist` section.
+2. Use the merge base of trunk and the reviewed head for the `## Review Checklist` section.
+   Without that merge base, use the no-checklist argument below.
 3. Select active decision records before finalizing the lens dispatch list. After input resolution
    is complete, print a single-line run summary before spawning lenses.
    Include the lens list, routing hints, and any skipped lenses. Do not ask for an additional
@@ -106,15 +108,30 @@ Otherwise the collector reports it as `missing`, `.lenses` records it as unresol
 set -o pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 RUN_ID="<run_id>"
+REVIEWED_HEAD="<head-commit>"
+checklist_base=""
+for trunk_ref in refs/remotes/origin/HEAD refs/heads/main refs/heads/master; do
+  if trunk_oid="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "${trunk_ref}^{commit}")"; then
+    checklist_base="$(git -C "$REPO_ROOT" merge-base "$trunk_oid" "$REVIEWED_HEAD")" || checklist_base=""
+    break
+  fi
+done
+if [[ -n "$checklist_base" ]]; then
+  checklist_args=(--section REVIEW_CHECKLIST="Review Checklist@git:${checklist_base}:AGENTS.md")
+else
+  checklist_args=(--text REVIEW_CHECKLIST="None available.")
+  printf '%s\n' 'No review checklist applied: no merge base with trunk.' >&2
+fi
 <command that prints the reviewed diff> | "$SKILL_DIR"/scripts/render-lens-prompts.py --root "$REPO_ROOT" --skill deep-review --run-id "$RUN_ID" --attempt 1 \
   --lens logic --lens security --lens spec --lens architecture --lens documentation \
   --stdin DIFF \
-  --section REVIEW_CHECKLIST="Review Checklist@git:<merge-base>:AGENTS.md" \
+  "${checklist_args[@]}" \
   --section REVIEW_FOCUS="Review Focus@<plan file>" \
-  --input ACTIVE_DECISIONS="<selector-output file>" --text DECISIONS_OMITTED=""
+  --input ACTIVE_DECISIONS='<selector-output file>' --text DECISIONS_OMITTED=""
 ```
 The script fills `references/lens-<name>.md` for each lens, escapes every inserted value by the prompt-injection rule in this file, fills the persistence placeholders and `{{UNITS}}` itself, and prints one tab-separated line per lens: `prompt`, the lens, the line count, the prompt file. A placeholder without a value is exit `2`. On any non-zero exit, or if the script is absent, stop and report it; never fill a template by hand. The script needs `python3` 3.9 or newer on `PATH`. Exit `127` means `python3` is missing. An unknown git revision or missing plan file exits `1`. When a section is absent and the script uses a default, it prints a `default used` note on stderr. Repeat that note in the report.
 - The diff command is `git diff <base>..<head>` for the banner's range, limited to the reviewed files when the target names files, or `gh pr diff <N>` for `--pr`. Pipe it straight into the script. To choose units and budgets, use `git diff --stat` and `--name-only`; do not print the whole diff into your own context.
+- Set `REVIEWED_HEAD` to the banner's resolved head commit. Use the first ref that resolves to a trunk commit, in the order shown. If none resolves or there is no merge base with the reviewed head, apply no checklist and repeat the diagnostic in the report. Never substitute `HEAD` or the range's base for a missing merge base. Record the selected checklist argument and reuse it for every retry.
 - A failed diff command makes the whole call fail. On failure, dispatch no lens from that call, even if the renderer printed prompt paths.
 - The script refuses an empty diff. Then check the range; do not dispatch.
 - Drop `--lens spec` when the spec lens is skipped. Without a plan file, pass `--text REVIEW_FOCUS="None provided."`.

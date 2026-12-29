@@ -316,6 +316,8 @@ DIVERGENT_POINTERS = {
     # Claude keeps the persist command in report.md, Codex in the core.
     ("deep-review", "references/report.md"),
     ("review-gauntlet", "references/terminal.md"),
+    # Only Codex has the `quick` mode, which stops before the ledger.
+    ("review-gauntlet", "references/round-commands.md"),
 }
 
 
@@ -343,6 +345,22 @@ def test_pointer_blocks_match_across_the_mirrors(name: str) -> None:
     for reference in sorted(claude.keys() & codex.keys()):
         if (name, reference) not in DIVERGENT_POINTERS:
             assert claude[reference] == codex[reference], reference
+
+
+def test_the_conduct_command_rule_differs_only_by_the_codex_hook_handback() -> None:
+    """Only Codex hands back when a hook edits files outside the staged set."""
+    claude, codex = (
+        re.findall(
+            r"^Build every suggested conduct command .*$",
+            _raw(mirror, "conduct/SKILL.md"),
+            re.MULTILINE,
+        )
+        for mirror in ("skein", "skein-codex")
+    )
+    codex_only = ", hook edits outside the staged set and CI-parity handbacks"
+    assert len(claude) == len(codex) == 1
+    assert codex_only in codex[0]
+    assert claude[0] == codex[0].replace(codex_only, " and CI-parity handbacks")
 
 
 # A reference that uses a rule from another one, and what puts that text in front
@@ -375,6 +393,7 @@ PREREQUISITES = {
             "step-1-target": "pointer",
             "step-2-repository": "pointer",
             "step-3-compose": "pointer",
+            "step-5-tag": "pointer",
             "template-subsystem": "self",
         },
         "audit-fix": {"step-3-compose": "pointer"},
@@ -389,7 +408,7 @@ PREREQUISITES = {
             "step-5-tag": "pointer",
             "step-6-publish": "info",
         },
-        "step-4-confirm": {"preflight": "pointer"},
+        "step-4-confirm": {"preflight": "pointer", "step-2-repository": "pointer"},
         "step-5-tag": {"step-2-repository": "read it again if they are no longer"},
         "step-6-publish": {
             "step-2-repository": "read it again if they are no longer",
@@ -425,7 +444,7 @@ PREREQUISITES = {
             "root-cause-stop": "self",
             "target-and-resume": "again when a later step needs",
         },
-        "target-and-resume": {"resume": "self"},
+        "target-and-resume": {"resume": "self", "root-cause-stop": "self"},
         "terminal": {"target-and-resume": "self"},
     },
     "review-plan": {
@@ -446,6 +465,296 @@ MIRROR_PREREQUISITES = {
     # Claude says this in phase-loop.md itself.
     ("skein-codex", "conduct"): {("preflight", "phase-loop"): ["self"]},
 }
+
+
+# What each way into a skill loads: the files, in order, each with the words
+# that send the reader there. The words stand in the core or in a file loaded
+# earlier. A pair of texts is Claude's, then Codex's; None means "not here".
+# A subagent never sees the core, so its row starts from its own prompt.
+Pair = tuple[str | None, str | None]
+Loads = dict[str, str | Pair]
+CONDUCT_START: Loads = {
+    "preflight": "Read it at entry for a new run or `--resume`, even when",
+    "state-file": "before loading state",
+}
+CONDUCT_GATE: Loads = {
+    "ci-parity": "or the stored status is `awaiting_ci_parity` or `ci_failed`",
+    "phase-loop": "Before a handback, ",
+}
+CONDUCT_STATE: Loads = {"state-file": "before you act on `--status`, `--pause-phase`"}
+DEEP_REVIEW: Loads = {
+    "dispatch": ("**Before you spawn a lens, ", "**Before you run a lens, "),
+    "report": ("Before the first checkpoint, Read", "**Before you print the report, "),
+    "reconcile": "**When every lens is terminal, ",
+}
+RELEASE_AUDIT: Loads = {
+    "audit-classify": "**In Audit Mode, ",
+    "step-2-repository": "Before you run its commands, ",
+    "step-1-target": "Before you run its commands, ",
+    "canonical-format": "Before you run its commands, ",
+    "step-3-compose": "Before you run its commands, ",
+    "step-5-tag": "Before staging the audit inputs, ",
+    "template-subsystem": "For a single marker-shaped line or a current template",
+}
+GAUNTLET_ROUND: Loads = {
+    "guardrails": "Before the first applier run, fixer dispatch or quarantine write",
+    "round-commands": "Before you process the first gate output of a run, ",
+    "root-cause-stop": "Before the first `convergence-ledger.sh --append` of a run, ",
+    "terminal": "**When the loop ends, ",
+}
+GAUNTLET_START: Loads = {"target-and-resume": "**Before anything else in a run, "}
+GAUNTLET_STOP: Loads = {
+    "resume": "**On `--resume`, `--repair-triage`, or an auto-chain entry",
+    "post-stop-triage": "**Only when a root-cause stop is open**",
+}
+REVIEW_PLAN: Loads = {
+    "dispatch": "**Before you start a lens, ",
+    "reconcile": "**When every lens is terminal, ",
+    "report": "**Before you persist the envelope or print the report, ",
+    "marker": "finishing any Step 6.4 triage, ",
+}
+ENTRY_POINTS: dict[str, dict[str, Loads]] = {
+    "conduct": {
+        "new run": CONDUCT_START
+        | {"phase-loop": "**At the start of every phase, "}
+        | {"ci-parity": CONDUCT_GATE["ci-parity"]},
+        "--resume with a phase left": CONDUCT_START
+        | {"phase-loop": "**At the start of every phase, "},
+        "--resume in the CI gate": CONDUCT_START | CONDUCT_GATE,
+        "existing state without --resume": CONDUCT_START,
+        "--status, --pause-phase, --abort-run": CONDUCT_STATE,
+    },
+    "deep-review": {
+        "range, --pr or --full": DEEP_REVIEW,
+        "--continue": {"continue": ("**On `--continue`, ", None)} | DEEP_REVIEW,
+        "--report": DEEP_REVIEW | {"html-report": "**Only with `--report`**, "},
+        "--auto-fix": DEEP_REVIEW
+        | {"auto-fix": "**Only with `--auto-fix=trivial`**, "},
+    },
+    "release": {
+        "cut": {
+            "step-1-target": "**Before Step 1's first command, ",
+            "step-2-repository": "**Before Step 1's first command, ",
+            "canonical-format": "**Before Step 1's first command, ",
+            "step-3-compose": "**Before you draft anything, ",
+            "step-5-tag": "**Before you draft anything, ",
+            "step-4-confirm": "[references/step-4-confirm.md]",
+            "step-6-publish": "before any `gh release` write",
+        },
+        "preflight": {
+            name: "**Before you bootstrap, "
+            for name in (
+                "preflight",
+                "step-1-target",
+                "step-2-repository",
+                "step-3-compose",
+                "step-5-tag",
+            )
+        },
+        "audit": RELEASE_AUDIT,
+        "audit fix": RELEASE_AUDIT
+        | {"audit-fix": "before you offer any version to fix, "},
+    },
+    "review-gauntlet": {
+        "standalone": GAUNTLET_START | GAUNTLET_ROUND,
+        "standalone, a stop opens": GAUNTLET_START
+        | GAUNTLET_ROUND
+        | {
+            "post-stop-triage": GAUNTLET_STOP["post-stop-triage"],
+            "resume": "the stop branch check in `references/resume.md` before either",
+        },
+        "auto-chain or --resume": GAUNTLET_START | GAUNTLET_STOP | GAUNTLET_ROUND,
+        "stop answer or repair": GAUNTLET_START
+        | GAUNTLET_STOP
+        | {
+            "root-cause-stop": "If the record exists, Read the stop record contract",
+            "terminal": "For a stop needing input, ",
+            "guardrails": "for the redesign evidence and fixer rules",
+        },
+        "quick": {
+            "quick-mode": (None, "When the marker is `quick`, "),
+            "target-and-resume": (None, "Before preparing the quick round, "),
+        },
+    },
+    "review-plan": {
+        "default": REVIEW_PLAN | {"triage": "**Unless `--batch` was passed, "},
+        "--batch": REVIEW_PLAN,
+        "--auto-fix": REVIEW_PLAN
+        | {"auto-fix": "**Only with `--auto-fix=trivial`**, "},
+    },
+    "update-docs": {
+        "default or --pr": {},
+        "--apply": {"apply-updates": "**When `--apply` was passed or the user"},
+        "promotion": {
+            "decision-promotion": "**When that plan passed the Plan Name Gate, ",
+            "decision-records": "for the format and promotion",
+        },
+        "audit subagent": {"audit-prompt": "It is your complete task: follow it"},
+    },
+}
+SUBAGENTS = {("update-docs", "audit subagent")}
+# Rules that reach past the file that holds them: distinctive words, the one file
+# that holds them ("core" is SKILL.md) and the ways in that apply the rule.
+# "*" is every way in except a subagent's.
+CLOSING_TAG = (
+    "match `<\\s*/\\s*untrusted-content\\b` in any letter case (whitespace or U+FEFF"
+)
+SHARED_RULES: dict[str, list[tuple[str, str | Pair, str | tuple[str, ...]]]] = {
+    "conduct": [
+        ("Build every suggested conduct command from `/conduct`", "core", "*"),
+        (
+            "On any hard-stop:",
+            "phase-loop",
+            ("new run", "--resume with a phase left", "--resume in the CI gate"),
+        ),
+        (
+            "and its `ci_cmd` as `command_run`",
+            "ci-parity",
+            ("new run", "--resume in the CI gate"),
+        ),
+        ("are result-only statuses", "state-file", "*"),
+    ],
+    "deep-review": [
+        ("--review-focus-hash", ("report", "core"), "*"),
+        ("no merge base with the reviewed head, apply no checklist", "dispatch", "*"),
+        ("Pass the same selector file when one was named.", "dispatch", "*"),
+        ("latest-attempt-scoped", "dispatch", "*"),
+        (
+            "Pass `--from-attempt architecture:N` on every collector call",
+            ("continue", "dispatch"),
+            ("--continue",),
+        ),
+        ("**Output uniqueness:**", "reconcile", ("--report", "--auto-fix")),
+    ],
+    "release": [
+        (
+            "**Pinned-executable and source-repository invariant:**",
+            "step-2-repository",
+            "*",
+        ),
+        ("**Remote-URL secrecy invariant:**", "step-2-repository", "*"),
+        (
+            "**Trusted payload-parent, path-identity, and cleanup contract",
+            "step-5-tag",
+            "*",
+        ),
+        (
+            "the single predicate that Audit check (2), Step 3's recovery",
+            "canonical-format",
+            ("cut", "audit", "audit fix"),
+        ),
+        (
+            "These bytes have not passed a single validation gate yet",
+            "template-subsystem",
+            ("audit", "audit fix"),
+        ),
+        (
+            "A user confirmation given before the compaction does not count",
+            "core",
+            "*",
+        ),
+    ],
+    "review-gauntlet": [
+        ("`python3` 3.9 or newer", "target-and-resume", "*"),
+        (
+            "Stop mutators and ledger writers share a per-ledger lock",
+            ("target-and-resume", "core"),
+            "*",
+        ),
+        (CLOSING_TAG, "core", "*"),
+        ("get earlier root causes only from", "core", "*"),
+        (
+            "If the entry has `stop_branch`, require",
+            "resume",
+            (
+                "standalone, a stop opens",
+                "auto-chain or --resume",
+                "stop answer or repair",
+            ),
+        ),
+        (
+            "**Stop record.**",
+            "root-cause-stop",
+            ("standalone", "auto-chain or --resume", "stop answer or repair"),
+        ),
+        (
+            "### Guardrail 8",
+            "guardrails",
+            ("standalone", "auto-chain or --resume", "stop answer or repair"),
+        ),
+    ],
+    "review-plan": [
+        ("Supply that snapshot to every renderer call in the run", "core", "*"),
+        ("Use the same snapshot.", "dispatch", "*"),
+        ("Reuse the selected checklist argument for every retry.", "dispatch", "*"),
+        ("Plan changed during the review: findings apply to the", "report", "*"),
+        ("> Are findings addressed? (`yes` / `waive` / `no`)", "marker", "*"),
+    ],
+    "update-docs": [
+        (CLOSING_TAG, "core", "*"),
+        ("A plan passes the gate only when", "core", "*"),
+        ("This delegated run is read-only", "audit-prompt", ("audit subagent",)),
+    ],
+}
+
+
+def _in_mirror(value: str | Pair, mirror: str) -> str | None:
+    return value if isinstance(value, str) else value[mirror == "skein-codex"]
+
+
+def _sends_to(text: str, words: str, name: str) -> bool:
+    """Whether a line that holds `words` tells the reader to read the file."""
+    file = rf"(?<![\w-]){re.escape(name)}\.md"
+    told = re.compile(
+        rf"(?<!not )\bread\b.*{file}|{file}[^.;]*[.;] read it\b", re.IGNORECASE
+    )
+    words = words.lower()
+    return any(
+        words in line.lower() and told.search(line) for line in text.splitlines()
+    )
+
+
+ENTRIES = [
+    pytest.param(mirror, skill, entry, id=f"{mirror}/{skill}/{entry}")
+    for mirror in ("skein", "skein-codex")
+    for skill, entries in ENTRY_POINTS.items()
+    for entry in entries
+    if (mirror, entry) != ("skein", "quick")
+]
+
+
+@pytest.mark.parametrize(("mirror", "skill", "entry"), ENTRIES)
+def test_each_way_into_a_skill_loads_the_shared_rules_it_applies(
+    mirror: str, skill: str, entry: str
+) -> None:
+    home = ROOT / "plugins" / mirror / "skills" / skill / "SKILL.md"
+    texts = _references(home)
+    loaded = {"core": home.read_text()}
+    lost = []
+    for name, words in ENTRY_POINTS[skill][entry].items():
+        needle = _in_mirror(words, mirror)
+        if needle is None:
+            continue
+        if not any(_sends_to(text, needle, name) for text in loaded.values()):
+            lost.append(f"nothing loaded so far says to read {name}.md: {needle}")
+        loaded[name] = texts[name]
+    if (skill, entry) in SUBAGENTS:
+        del loaded["core"]
+    for rule, place, entries in SHARED_RULES[skill]:
+        if entry in entries or (entries == "*" and (skill, entry) not in SUBAGENTS):
+            holder = _in_mirror(place, mirror)
+            if rule not in loaded.get(holder or "", ""):
+                lost.append(f"not loaded: {rule} ({holder})")
+    assert not lost
+
+
+@pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
+def test_a_shared_rule_has_one_home(skill: Path) -> None:
+    """A second copy would drift, and hides that an entry reads the wrong one."""
+    texts = {"core": skill.read_text()} | _references(skill)
+    for rule, place, _ in SHARED_RULES[skill.parent.name]:
+        holders = [name for name, text in texts.items() if rule in text]
+        assert holders == [_in_mirror(place, skill.parts[-4])], rule
 
 
 def _references(skill: Path) -> dict[str, str]:
@@ -630,6 +939,14 @@ def test_links_out_of_a_step_file_resolve(skill: Path) -> None:
         ),
         ("commit", "review-plan", "references/dispatch.md", "    break"),
         ("commit", "review-plan", "references/dispatch.md", 'merge_base=""\n'),
+        ("checklist", "deep-review", "references/dispatch.md", "    break"),
+        (
+            "checklist",
+            "deep-review",
+            "references/dispatch.md",
+            'merge-base "$trunk_oid" "$REVIEWED_HEAD"',
+        ),
+        ("checklist", "deep-review", "references/dispatch.md", 'checklist_base=""\n'),
     ],
 )
 @BOTH_MIRRORS
@@ -819,12 +1136,6 @@ def test_review_plan_asks_before_it_fixes_and_fixes_before_it_writes(
     + [
         (
             "skein",
-            "review-gauntlet/SKILL.md",
-            "deep-review/references/dispatch.md",
-            "The templates wrap all injected content in `<untrusted-content>` tags",
-        ),
-        (
-            "skein",
             "review-gauntlet/references/round-commands.md",
             "deep-review/references/reconcile.md",
             "**Resolving the bundled pipeline.**",
@@ -936,6 +1247,51 @@ def test_assembler_reads_only_paired_markers(
         assert result.returncode == 1
         assert result.stdout == ""
         assert problem in result.stderr
+
+
+@pytest.mark.parametrize("form", ["include", "block"])
+@pytest.mark.parametrize(
+    ("holds", "cycle"),
+    [
+        ({"x": ["x"]}, "references/x.md -> references/x.md"),
+        (
+            {"x": ["y"], "y": ["x"]},
+            "references/x.md -> references/y.md -> references/x.md",
+        ),
+        # The core is not part of the cycle, and neither is the way into it.
+        (
+            {"x": ["y"], "y": ["z"], "z": ["y"]},
+            "references/y.md -> references/z.md -> references/y.md",
+        ),
+        # Using one file twice is not a cycle.
+        ({"x": ["z", "y"], "y": ["z"]}, None),
+    ],
+)
+def test_assembler_names_a_reference_cycle(
+    tmp_path: Path, form: str, holds: dict[str, list[str]], cycle: str | None
+) -> None:
+    def use(name: str) -> str:
+        if form == "include":
+            return f"{{{{> references/{name}.md}}}}\n"
+        return f"<!-- BEGIN REFERENCE: references/{name}.md -->\n{END}\n"
+
+    (tmp_path / "references").mkdir()
+    for name in ("x", "y", "z"):
+        body = f"{name}\n" + "".join(use(other) for other in holds.get(name, []))
+        path = tmp_path / f"references/{name}.md"
+        path.write_text(f"<!-- reference: {name} -->\n\n{body}")
+    skill = tmp_path / "SKILL.md"
+    skill.write_text(use("x"))
+    result = subprocess.run(
+        [sys.executable, ASSEMBLE, skill], capture_output=True, text=True, check=False
+    )
+    if cycle is None:
+        assert result.stdout.split() == ["x", "z", "y", "z"], result.stderr
+    else:
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert result.stderr.startswith("assemble-skill: ")
+        assert result.stderr.endswith(f"reference cycle: {cycle}\n")
 
 
 CLAUDE_ROOT = '"${CLAUDE_PLUGIN_ROOT}"/skills/s'

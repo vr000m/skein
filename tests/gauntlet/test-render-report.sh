@@ -390,7 +390,7 @@ printf '%s\n' '[{"kind":"docstring_typo","file":"x.py","line":3,"status":"applie
 for applied_md in "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" "$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"; do
 	applied_prog="$(awk '
 		index($0, "jq -r --slurpfile env \"$report_envelope\" '\''") { f = 1; next }
-		f && index($0, "'\'' \"<manifest path>\" >> \"$report_keys\"") { exit }
+		f && index($0, "'\'' '\''<manifest path>'\'' >> \"$report_keys\"") { exit }
 		f { print }
 	' "$applied_md")"
 	applied_label="${applied_md#"$ROOT_DIR"/}"

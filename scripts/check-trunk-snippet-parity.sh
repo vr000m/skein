@@ -2,7 +2,7 @@
 # check-trunk-snippet-parity.sh
 #
 # Verify that each form of the trunk-resolution snippet is byte-identical in
-# every skill file that copies it. There are two forms on purpose:
+# every skill file that copies it. There are three forms on purpose:
 #
 #   branch name   update-docs and deep-review. Five lines from
 #                 `BASE=$(git symbolic-ref refs/remotes/origin/HEAD` to the
@@ -11,6 +11,9 @@
 #   trunk commit  review-plan. The block from `merge_base=""` to the `done` of
 #                 its loop over the trunk refs. It needs only a commit, so it
 #                 never puts a branch name in a shell word.
+#   checklist     deep-review's dispatch recipe. The same loop from
+#                 `checklist_base=""` to its `done`, against the reviewed head
+#                 instead of HEAD.
 #
 # Add more skills to the lists below as a form spreads.
 #
@@ -35,11 +38,21 @@ branch_name_form() {
 }
 
 # Prints nothing when the loop never closes, so a cut-off copy is "not found".
+# shellcheck disable=SC2329  # the forms below call it
+trunk_loop_from() {
+	awk -v first="$1" '$0 == first {found=1; block=""}
+         found {block = block $0 "\n"}
+         found && /^done$/ {printf "%s", block; exit}' "$2"
+}
+
 # shellcheck disable=SC2329  # compare calls it by name
 trunk_commit_form() {
-	awk '/^merge_base=""$/ {found=1; block=""}
-         found {block = block $0 "\n"}
-         found && /^done$/ {printf "%s", block; exit}' "$1"
+	trunk_loop_from 'merge_base=""' "$1"
+}
+
+# shellcheck disable=SC2329  # compare calls it by name
+checklist_form() {
+	trunk_loop_from 'checklist_base=""' "$1"
 }
 
 compare() {
@@ -71,5 +84,6 @@ compare() {
 
 compare branch_name_form update-docs deep-review
 compare trunk_commit_form review-plan
+compare checklist_form deep-review
 
 exit "$drift"

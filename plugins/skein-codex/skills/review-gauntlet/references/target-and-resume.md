@@ -2,6 +2,8 @@
 
 ### Target and Resume Ledger
 
+A review-gauntlet run requires `python3` 3.9 or newer on `PATH` because deep-review's renderer uses it.
+
 **Reviewed-base contract.** The base OID passed to `resolve-plan.sh`, the terminal sink, and `review_scope.base_oid` is the merge base of the reviewed range for PR, bare-branch, and three-dot targets. A two-dot target keeps its literal left endpoint by definition. `resolve-plan.sh` always diffs that resolved base directly against the immutable head as `base..head`; it never recomputes a merge base.
 
 Before entering a standalone/full loop, derive one canonical target string and reuse it for every ledger command in the run:
@@ -16,7 +18,7 @@ The ledger also persists the `--cap`/`--k` values in force when it was created (
 
 Resolve the immutable scope once for a fresh run or quick-mode preparation. On `--resume`, select the ledger first and run the stop routing in `references/resume.md` before resolving the live scope for comparison. A stop-answer path keeps the selected ledger and uses its stored reviewed scope for plan resolution and reporting. For a PR, `baseRefOid` is only the base branch tip. Both PR OIDs must exist as local commit objects, and `git merge-base --end-of-options <baseRefOid> <headRefOid>` must succeed when resolving the live scope. Otherwise leave `resolved_base_oid` empty and stop before ledger initialization or gates. The terminal sink uses that empty base to select the sidecar. A base branch advancing after the PR fork does not change the merge base, so an exact-scope resume remains stable. A moved head or changed merge base mismatches the stored scope. Auto-chain and quick mode select their existing scope-keyed generations, and ordinary explicit resume refuses a mismatch. Never rewrite a ledger's stored scope.
 
-`gc_ledger_path` is a shell function from this skill's authored helpers, so source it before using it in shell snippets. Use the target-derived path below for ordinary standalone entry. For the stop-answer and last-round repair entries, bind the two values directly from the parsed arguments.
+`gc_ledger_path` is a shell function from this skill's authored helpers, so source it before using it in shell snippets. Use the target-derived path below for ordinary standalone entry. For the stop-answer and last-round repair entries, bind the two values directly from the parsed arguments. Write each value as a single-quoted shell literal, using `'\''` for any embedded single quote: a branch name can hold `$` and backticks.
 
 For either direct entry, run this guard before the ledger peek, with the supplied `ledger_path` and `canonical_target` already bound. For ordinary resume and implicit auto-chain resume, run the same guard on the selected existing ledger before routing any stop. Any failure refuses resume before a state write or gate, including for legacy stops. Retain the returned canonical ledger path for every subsequent helper, including `--prepare-round`. The directory identity comparison binds the fixer and gate checkout to the selected ledger without comparing `review_scope`.
 
@@ -28,7 +30,7 @@ checkout_root="${ledger_path%/.gauntlet/*}"
 
 ```bash
 . "$SKILL_DIR"/lib/gauntlet-common.sh
-canonical_target="<pr:N-or-branch:name>"
+canonical_target='<pr:N-or-branch:name>'
 ledger_path="$(gc_ledger_path "$canonical_target" codex)" || exit 1
 checkout_root="${ledger_path%/.gauntlet/*}"
 
@@ -72,7 +74,7 @@ For `--resume`, reuse the selected ledger without initializing it. Use the suppl
 
 If the ledger is missing (exit 4), stop with a clear error instead of silently starting fresh.
 
-After a successful peek (exit 0 or 5), apply the checkout guard above to the selected ledger, including on ordinary and implicit auto-chain resume. Retain its canonical path, then guard and read `$run_dir/root-cause-stop.json` before comparing the ledger's `review_scope` and before any gate. Derive `$run_dir` from the selected ledger as described below. Use `gauntlet_assert_no_symlink` on the stop path before checking for absence. An existing record must be readable, regular and valid for the stop record contract, including the positive integer round rule and the equality of `triage_round` and `stop_round` on closed stops. Use `root-cause-stop.sh --clusters --ledger "$ledger_path"` to enforce the helper's record validator before routing from the guarded record. Surface a refusal or invalid state and stop before any gate. Completed rounds can move HEAD beyond `review_scope.head_oid`. An open stop takes the stop-answer path, which skips the scope comparison. After a stop is triaged or waived through that path, keep the same ledger and full target for the next round and skip the scope comparison there too. The direct last-round repair entry also skips the scope comparison. For an ordinary resume, read the stop recovery rows in `references/resume.md` and use them to select the resume path before applying any scope comparison.
+After a successful peek (exit 0 or 5), apply the checkout guard above to the selected ledger, including on ordinary and implicit auto-chain resume. Retain its canonical path, then guard and read `$run_dir/root-cause-stop.json` before comparing the ledger's `review_scope` and before any gate. Derive `$run_dir` from the selected ledger as described below. Use `gauntlet_assert_no_symlink` on the stop path before checking for absence. If the record exists, read the stop record contract in `references/root-cause-stop.md` before routing it. An existing record must be readable, regular and valid for that contract, including the positive integer round rule and the equality of `triage_round` and `stop_round` on closed stops. Use `root-cause-stop.sh --clusters --ledger "$ledger_path"` to enforce the helper's record validator before routing from the guarded record. Surface a refusal or invalid state and stop before any gate. Completed rounds can move HEAD beyond `review_scope.head_oid`. An open stop takes the stop-answer path, which skips the scope comparison. After a stop is triaged or waived through that path, keep the same ledger and full target for the next round and skip the scope comparison there too. The direct last-round repair entry also skips the scope comparison. For an ordinary resume, read the stop recovery rows in `references/resume.md` and use them to select the resume path before applying any scope comparison.
 
 On a non-terminal `--resume`, rebuild the findings file from completed rounds with `"$SKILL_DIR"/lib/findings-ledger.sh --ledger "$ledger_path"` before preparing the next round. Surface any rebuild error and proceed with the ledger's resume decision. Terminal resume uses the same rebuild as the terminal summary.
 

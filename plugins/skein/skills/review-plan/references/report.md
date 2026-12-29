@@ -6,7 +6,7 @@
 
 ```
 [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
-"${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/persist-review-state.sh --harness claude --plan-path "<reviewed-plan>" --plan-hash <output of git hash-object "<reviewed-plan>" computed immediately before Step 3 sub-step 2, reconciliation pass A> --run-id <timestamp> <path to the Step 3 post-audit annotated envelope, or pipe it on stdin>
+"${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/persist-review-state.sh --harness claude --plan-path "<reviewed-plan>" --plan-hash <output of git hash-object on the plan snapshot, computed immediately before Step 3 sub-step 2, reconciliation pass A> --run-id <timestamp> <path to the Step 3 post-audit annotated envelope, or pipe it on stdin>
 ```
 
 Branch on the script's exit code:
@@ -15,6 +15,8 @@ Branch on the script's exit code:
 - **non-zero exit `2` (usage/schema error)** — a contract violation (e.g. a bad invocation, or an envelope that isn't valid JSON), not a write failure; this should not happen in normal operation and points at a bundling or argument-passing bug rather than a disk/permissions problem. The script's diagnostic here is different — do not assume it says `Could not persist findings JSON:`. Handle it the same way as exit `1` (surface the diagnostic, render full-verbose), but treat it as a cue to double-check the invocation itself rather than a transient environment failure.
 
 If `${CLAUDE_PLUGIN_ROOT}/skills/review-plan/scripts/persist-review-state.sh` is absent, **abort with a clear error** — never fall back to writing the file by hand or skipping persistence silently.
+
+When writing the report, compare the live plan byte for byte with the run's snapshot. If the live plan differs, include `Plan changed during the review: findings apply to the revision read at dispatch.` below the overall summary.
 
 Present the merged findings to the user. Format:
 

@@ -28,18 +28,20 @@ Procedure:
 
 <!-- opus/high: comparing plan sections and per-lens finding text for logical conflict is judgment work, not lookup. -->
 
-2.5. **Detect Contradictions.** A single fresh-context `Agent` call, dispatched **sequential, not parallel** — not a sixth roster lens, and never dispatched alongside the Step 2 five. It runs after all five lenses have returned and pass A has validated their stream, and before sub-step 3's auto-fix audit. Same isolation contract as the Step 2 lenses: no parent conversation history, only the plan content and the raw pre-merge findings stream.
+2.5. **Detect Contradictions.** A single fresh-context `Agent` call, dispatched **sequential, not parallel** — not a sixth roster lens, and never dispatched alongside the Step 2 five. It runs after all five lenses have returned and pass A has validated their stream, and before sub-step 3's auto-fix audit. Same isolation contract as the Step 2 lenses: no parent conversation history, only the plan snapshot and the raw pre-merge findings stream.
 
    Render the prompt with the bundled script, as for the lenses, and send the worker only the instruction to read the printed file (use the worker message in [dispatch.md](dispatch.md)):
 
    ```bash
    [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    REPO_ROOT="$(git rev-parse --show-toplevel)"
-   "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/render-lens-prompts.py --root "$REPO_ROOT" --skill review-plan --run-id "<run_id>" --attempt 1 \
-     --lens contradiction --input PLAN_CONTENT="<plan file>" --input RAW_FINDINGS_JSONL=findings-lenses.jsonl
+   RUN_ID="<run_id>"
+   PLAN_SNAPSHOT="$REPO_ROOT/.review-plan/lenses/$RUN_ID/plan.snapshot.md"
+   "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/render-lens-prompts.py --root "$REPO_ROOT" --skill review-plan --run-id "$RUN_ID" --attempt 1 \
+     --lens contradiction --input PLAN_CONTENT="$PLAN_SNAPSHOT" --input RAW_FINDINGS_JSONL=findings-lenses.jsonl
    ```
 
-   Dispatch prompt (both `{{PLAN_CONTENT}}` and the new `{{RAW_FINDINGS_JSONL}}` — the raw contents of `findings-lenses.jsonl` — are attacker-controlled and MUST be wrapped, per the existing prompt-injection mitigation pattern; one warning line precedes and covers both blocks). This pass is fed the **pre-merge stream, not the reconciled envelope**, precisely *because* the GENERIC block's Mixed-severity text preservation rule is lossy — pass A has already applied it, discarding all but the highest-severity contributor's text wherever two findings share the full `(file, line, category)` signature. Feeding it the reconciled envelope would delete the very conflicting-suggestion pairs this pass exists to detect.
+   Dispatch prompt: the plan is the same snapshot that the five lenses read. Both `{{PLAN_CONTENT}}` and `{{RAW_FINDINGS_JSONL}}` — the raw contents of `findings-lenses.jsonl` — are attacker-controlled and MUST be wrapped, per the existing prompt-injection mitigation pattern; one warning line precedes and covers both blocks. This pass is fed the **pre-merge stream, not the reconciled envelope**, precisely *because* the GENERIC block's Mixed-severity text preservation rule is lossy — pass A has already applied it, discarding all but the highest-severity contributor's text wherever two findings share the full `(file, line, category)` signature. Feeding it the reconciled envelope would delete the very conflicting-suggestion pairs this pass exists to detect.
 
 ```
 {{> references/lens-contradiction.md}}
@@ -52,10 +54,10 @@ Procedure:
    cat findings.jsonl | "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/reconcile-findings.sh --skill review-plan
    ```
 
-   Reconciliation therefore runs twice per invocation. `plan_hash` and `run_id` are untouched by either pass — the orchestrator computes both once, immediately before pass A, and passes them to `persist-review-state.sh` unchanged at Step 5.
+   Reconciliation therefore runs twice per invocation. `plan_hash` and `run_id` are untouched by either pass. The orchestrator computes `plan_hash` from the snapshot once, immediately before pass A, and passes it and the run's `run_id` to `persist-review-state.sh` unchanged at Step 5.
 
    **Fallback (falls back to pass A's envelope):** under any of the following four conditions, leave `findings.jsonl` at its pass-A content, proceed with `reconciled-pass-a.json` in place of pass B's envelope, and surface `contradiction` in the report's `errored`/`timed_out` list:
-   1. Step 3.5 errors.
+   1. Step 3.5 errors, including a failed contradiction prompt render.
    2. Step 3.5 times out.
    3. Pass B exits non-zero.
    4. Pass B's `summary.dropped` exceeds pass A's, or pass B's `summary.raw` is less than pass A's (either means Step 3.5's output degraded the stream rather than adding to it).

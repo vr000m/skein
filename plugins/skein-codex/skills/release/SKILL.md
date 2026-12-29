@@ -61,7 +61,7 @@ Every release has the title `<repo> vX.Y.Z — <highlight>` and a fixed body ord
 <!-- BEGIN REFERENCE: references/step-4-confirm.md -->
 ### Step 4: Confirm Before Mutating
 
-**read [references/step-4-confirm.md](references/step-4-confirm.md).** For the ordinary live-tip New-tag manifest check, also read the manifest discovery rule in [references/preflight.md](references/preflight.md) before the check. Show the exact plan and wait for the user's explicit yes. No tag push and no release write happens before it. A confirmation lost to compaction does not count: ask again.
+**read [references/step-4-confirm.md](references/step-4-confirm.md).** Read [references/step-2-repository.md](references/step-2-repository.md) again if its executable and destination rules are no longer visible. For the ordinary live-tip New-tag manifest check, also read the manifest discovery rule in [references/preflight.md](references/preflight.md) before the check. Show the exact plan and wait for the user's explicit yes. No tag push and no release write happens before it. A confirmation lost to compaction does not count: ask again.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/step-5-tag.md -->
@@ -93,12 +93,14 @@ Audit Mode inherits both data boundaries even though it runs standalone: every h
 ### Steps A1, A2, A2.5 and A3: Inventory, Classify, Infer, Report
 
 **In Audit Mode, read [references/audit-classify.md](references/audit-classify.md).** Before you run its commands, read [references/step-2-repository.md](references/step-2-repository.md) for the pinned executables and closed environments, [references/step-1-target.md](references/step-1-target.md) for the template rules, [references/canonical-format.md](references/canonical-format.md) for the title and body rules, and [references/step-3-compose.md](references/step-3-compose.md) for Step A2's recovery and exclusion rules.
+Before staging the audit inputs, read [references/step-5-tag.md](references/step-5-tag.md) for its TMPDIR and scratch-file contract only. Run no Step 5 command.
 <!-- END REFERENCE -->
 
 <!-- BEGIN REFERENCE: references/audit-fix.md -->
 ### Step A4: Fix (Opt-In, One Version at a Time)
 
 **After the audit report and before you offer any version to fix, read [references/audit-fix.md](references/audit-fix.md) and [references/step-3-compose.md](references/step-3-compose.md).** The check that decides which rows to offer runs Step 3's calls. The audit itself changes nothing.
+If the Step 2 executable and repository rules or the Step 5 scratch-file contract are no longer visible, read their references again before running those calls.
 <!-- END REFERENCE -->
 
 <!-- skein:preflight-mode -->
