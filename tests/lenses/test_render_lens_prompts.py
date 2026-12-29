@@ -282,6 +282,57 @@ def test_a_missing_preamble_is_an_error(tmp_path: Path) -> None:
     assert "lens-preamble.md" in result.stderr
 
 
+HEADER = "<!-- reference: x -->"
+
+
+@pytest.mark.parametrize("name", ["lens-logic.md", "lens-preamble.md"])
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (HEADER, "empty body"),
+        (f"{HEADER}\n", "empty body"),
+        (f"{HEADER}\n\n", "empty body"),
+        (f"{HEADER}\n\n \n\t\n", "empty body"),
+        # The first paragraph would vanish with the header.
+        (f"{HEADER}\nrules\n\n{{{{DIFF}}}}\n", "blank line"),
+        ("rules\n\n{{DIFF}}\n", "header"),
+    ],
+)
+def test_a_template_file_without_a_header_and_a_body_is_an_error(
+    tmp_path: Path, name: str, text: str, problem: str
+) -> None:
+    home = tmp_path / "deep-review"
+    shutil.copytree(ROOT / "plugins/skein-codex/skills/deep-review", home)
+    if name == "lens-logic.md":
+        text = text.replace("reference: x", "reference: x, opens with lens-preamble.md")
+    (home / "references" / name).write_text(text)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run = Run(repo, "skein-codex", "deep-review")
+    run.home = home
+    result = run("--stdin", "DIFF", lens="logic", stdin="+x\n")
+    assert result.returncode == 1
+    assert name in result.stderr and problem in result.stderr
+    assert not list(run.directory.glob("*.prompt.md"))
+
+
+@pytest.mark.parametrize("asked", ["deep-review", "review-plan"])
+def test_a_copy_renders_only_for_the_skill_that_holds_it(run: Run, asked: str) -> None:
+    own, run.skill = run.skill, asked
+    lens = run.lenses[0]
+    args = [p for n in run.placeholders(lens) for p in ("--text", f"{n}=x")]
+    args += ["--units-file", str(run.directory / "expected.json")]
+    result = run(*args, lens=lens)
+    prompts = list(run.repo.rglob("*.prompt.md"))
+    if asked == own:
+        assert result.returncode == 0, result.stderr
+        assert [path.parent for path in prompts] == [run.directory]
+    else:
+        assert result.returncode == 2
+        assert f"--skill {asked}" in result.stderr and own in result.stderr
+        assert not prompts and not (run.repo / f".{asked}").exists()
+
+
 @pytest.mark.parametrize("bad", ["../x", "a/b", ""])
 def test_a_lens_name_cannot_leave_the_run_directory(run: Run, bad: str) -> None:
     assert run("--lens", bad).returncode == 2

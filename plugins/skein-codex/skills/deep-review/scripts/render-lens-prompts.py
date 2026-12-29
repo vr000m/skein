@@ -31,7 +31,9 @@ PERSIST_CMD, RUN_ID, ATTEMPT and UNITS are filled by the script. A placeholder
 with no value is an error, never an empty string. So is a value that none of the
 skill's templates has a placeholder for, except REVIEW_CHECKLIST, which is
 appended when a template has no slot for it. A template whose header names
-lens-preamble.md opens with that file. Needs Python 3.9 or newer.
+lens-preamble.md opens with that file. A template or preamble with no text after
+its header is an error. --skill must name the skill that holds this copy of the
+script, because the templates come from that skill. Needs Python 3.9 or newer.
 
 Output: <root>/.<skill>/lenses/<run-id>/<lens>.<attempt>.prompt.md, and one
 stdout line per lens: prompt<TAB><lens><TAB><lines><TAB><path>
@@ -180,14 +182,23 @@ def units_for(source: Path, lens: str) -> str:
     return escape(json.dumps(units, ensure_ascii=False))
 
 
-def template_for(lens: str) -> str:
-    references = SKILL_DIR / "references"
-    text = read_file(str(references / f"lens-{lens}.md"))
+def reference_parts(name: str) -> tuple[str, str]:
+    """Return the one-line header and the body of a file in references/."""
+    text = read_file(str(SKILL_DIR / "references" / name))
     header, _, body = text.partition("\n\n")
     if not header.startswith("<!-- reference:"):
-        raise RenderError(f"lens-{lens}.md: missing its reference header")
+        raise RenderError(f"{name}: missing its reference header")
+    if "\n" in header.strip():
+        raise RenderError(f"{name}: expected a blank line after the header")
+    if not body.strip():
+        raise RenderError(f"{name}: empty body")
+    return header, body
+
+
+def template_for(lens: str) -> str:
+    header, body = reference_parts(f"lens-{lens}.md")
     if PREAMBLE in header:
-        body = read_file(str(references / PREAMBLE)).partition("\n\n")[2] + "\n" + body
+        body = reference_parts(PREAMBLE)[1] + "\n" + body
     return body
 
 
@@ -284,6 +295,11 @@ def main(argv: list[str]) -> int:
             raise UsageError("invalid --run-id or --attempt")
         if not all(LENS_ID.fullmatch(lens) for lens in options.lens):
             raise UsageError("invalid --lens")
+        if options.skill != SKILL_DIR.name:
+            raise UsageError(
+                f"--skill {options.skill}: this copy of the script renders only the "
+                f"templates of {SKILL_DIR.name}"
+            )
         root = Path(options.root)
         if not root.is_absolute() or not root.is_dir():
             raise UsageError("--root must be an absolute directory")
