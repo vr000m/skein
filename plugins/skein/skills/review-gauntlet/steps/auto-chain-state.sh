@@ -30,5 +30,8 @@ prepare_auto_chain_full_state() {
 		auto_chain_ledger_rc=0
 	elif [[ "$auto_chain_ledger_rc" -ne 0 && "$auto_chain_ledger_rc" -ne 5 ]]; then
 		return 1
+	elif ! jq -e --argjson scope "$scope_json" '.review_scope == $scope' "$ledger_path" >/dev/null 2>&1; then
+		printf 'review-gauntlet: the scope-keyed ledger holds a different review scope: %s\n' "$ledger_path" >&2
+		return 1
 	fi
 }

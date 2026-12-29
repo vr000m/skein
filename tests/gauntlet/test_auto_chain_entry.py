@@ -2,7 +2,7 @@
 
 The fence selects the ledger for the resolved scope. The cases cover every state
 of the target-keyed ledger and, when that one belongs to another scope, every
-state of the scope-keyed one.
+state of the scope-keyed one, whose stored scope can also be wrong.
 """
 
 from __future__ import annotations
@@ -169,6 +169,35 @@ def test_a_ledger_at_another_scope_is_never_selected(
     chain.write(target, chain.new, scoped)
     chain.check(target, scoped)
     assert chain.ledger(TARGET).read_bytes() == before
+
+
+@pytest.mark.parametrize("state", ["nonterminal", "terminal"])
+@pytest.mark.parametrize("field", ["base_oid", "head_oid", "branch", "no scope"])
+def test_a_scope_keyed_ledger_with_another_scope_is_refused(
+    chain: Chain, field: str, state: str
+) -> None:
+    """The file name holds the scope's hash, but only the stored scope proves it."""
+    chain.write(TARGET, chain.old, "terminal")
+    target = chain.scoped_target()
+    chain.write(target, chain.new, state, legacy=field == "no scope")
+    ledger = chain.ledger(target)
+    if field != "no scope":
+        data = json.loads(ledger.read_text())
+        data["review_scope"][field] = "other" if field == "branch" else chain.old
+        ledger.write_text(json.dumps(data))
+    # The ledger is valid by itself, so the exit code alone does not refuse it.
+    peek = chain.convergence("--last-decision", "--ledger", ledger, "--target", target)
+    assert peek.returncode == RESULT[state]
+    folder = chain.repo / ".gauntlet"
+    before = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    done = chain.enter()
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr.splitlines()[-1] == (
+        "review-gauntlet: the scope-keyed ledger holds a different review scope: "
+        f"{ledger}"
+    )
+    after = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    assert after == before
 
 
 def test_a_refused_ledger_write_stops_the_call(chain: Chain) -> None:
