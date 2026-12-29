@@ -1,7 +1,7 @@
 # Task: split the six largest skills into a short core plus step files
 
 **Status**: In Progress
-**Component**: conduct, deep-review, release, review-gauntlet, review-plan, update-docs
+**Component**: review-skills, conduct, deep-review, release, review-gauntlet, review-plan, update-docs
 **Plan format**: 2
 **Assigned to**: Claude (Claude mirror, scripts, tests, docs); Codex (Codex mirror fixes from the review)
 **Priority**: Medium
@@ -12,7 +12,7 @@
 
 ## Objective
 
-Each of the six largest skills loads a short core and reads the detail of a step when it reaches that step. The rules themselves do not change.
+Each of the six largest skills loads a short core and reads the detail of a step when it reaches that step. The split moves the rules without rewriting them. Decisions 3 and 5 to 10 list the behaviour that does change.
 
 ## Context
 
@@ -23,12 +23,15 @@ The six skills loaded 10,000 to 61,000 tokens per invocation. After auto-compact
 ### Decisions
 
 1. **Move, do not rewrite.** `scripts/assemble-skill.py` puts a split skill back together, and the contract tests read that text.
-2. **Render lens prompts with a script.** `scripts/render-lens-prompts.py` is the only owner of escaping and placeholder substitution. The orchestrator supplies inputs only.
+2. **Render lens prompts with a script.** `scripts/render-lens-prompts.py` is the only owner of escaping and placeholder substitution. The orchestrator supplies inputs only. `deep-review`, `review-plan` and `review-gauntlet` (Claude and Codex) therefore need `python3` 3.9 or newer.
 3. **Fail on a wrong input.** The renderer refuses an unknown revision, a missing plan file, an unused value and a missing preamble. An absent section gives the documented default and a stderr note.
 4. **Check the pointer text itself.** The assembler drops it, so `tests/parity/test_split_skills.py` pins its safety rules and compares the two mirrors.
 5. **Guard on a directory, not on a non-empty value.** A core read again with the Read tool shows the literal `${CLAUDE_PLUGIN_ROOT}`. A copied literal is not empty, so a `:?` guard let it through.
 6. **Refuse unsafe plan paths once.** `deep-review` and `review-plan` check the path before any command, so every double-quoted use is safe.
 7. **Pi is not split.** Its skills are short. It takes only the corrected closing-tag rule.
+8. **Read the Review Checklist at the merge base.** `review-plan` now does this, as `deep-review` did, so a branch cannot dismiss findings about its own plan.
+9. **Name the `/code-review` level.** Claude can start `/code-review` in current versions, so the skills no longer say it cannot. It is still not a gauntlet gate. The default level is `high`.
+10. **Correct the Agent tool's `effort` claim.** `fan-out` (Claude) no longer says that the tool has no per-call `effort`.
 
 ### Constraints
 
