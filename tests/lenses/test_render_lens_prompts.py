@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import shutil
@@ -261,6 +262,75 @@ def test_a_nested_or_mixed_fence_does_not_move_the_section_end(
     assert "last rule" in text and "other text" not in text
 
 
+INDENTS = {"": True, " ": True, "   ": True, "    ": False, "\t": False, " \t": False}
+AFTER_HASHES = {" ": True, "\t": True, " \t ": True, "": False, "\u00a0": False}
+CLOSINGS = {"": True, " ##": True, "\t#": True, " ####  ": True, "##": False}
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_a_section_starts_and_ends_at_the_same_kind_of_heading(
+    tmp_path: Path, end: str
+) -> None:
+    """Every form of an ATX heading counts at both edges, and nothing else does."""
+    # In process, because the table is too large for one interpreter per cell.
+    script = ROOT / "scripts/render-lens-prompts.py"
+    spec = importlib.util.spec_from_file_location("render_lens_prompts", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    guide = tmp_path / "guide.md"
+
+    def section(*lines: str) -> str | None:
+        guide.write_bytes(end.join(lines).encode())
+        return module.read_section(tmp_path, f"Review Checklist@{guide}")
+
+    forms = [
+        (f"{indent}{{0}}{space}{{1}}{closing}", all(good))
+        for indent, first in INDENTS.items()
+        for space, second in AFTER_HASHES.items()
+        for closing, third in CLOSINGS.items()
+        for good in [(first, second, third)]
+        # One odd part at a time, plus every pair of good ones.
+        if sum(good) >= 2
+    ]
+    for form, is_heading in forms:
+        start = form.format("##", "Review Checklist")
+        found = section(start, "", "own rule", "", "## Next", "", "other text")
+        assert (found is not None) == is_heading, repr(start)
+        assert not found or ("own rule" in found and "other text" not in found)
+        if form.endswith("{1}##"):
+            continue  # Hashes joined to the last word are text, so this still ends it.
+        for level in range(1, 8):
+            stop = form.format("#" * level, "Next")
+            found = section("## Review Checklist", "own rule", stop, "other text")
+            ends = is_heading and level <= 2
+            assert found and ("other text" in found) != ends, repr(stop)
+
+
+@pytest.mark.parametrize(
+    ("line", "ends"),
+    [
+        ("##", True),
+        ("#", True),
+        ("## ##", True),
+        ("##Next", False),
+        ("#hashtag", False),
+        ("Next\n----", False),
+        ("Next\n====", False),
+        ("a\x0c## Next", False),
+        ("a\u2028## Next", False),
+    ],
+)
+def test_only_an_atx_heading_ends_a_section(run: Run, line: str, ends: bool) -> None:
+    guide = run.repo / "guide.md"
+    guide.write_text(f"## Review Checklist\n\nown rule\n{line}\n\nother text\n")
+    result = render_checklist(run, str(guide))
+    assert result.returncode == 0, result.stderr
+    text = (run.directory / f"{run.lenses[0]}.1.prompt.md").read_text()
+    assert "own rule" in text
+    assert ("other text" in text) != ends
+
+
 def test_a_value_no_template_can_show_is_refused(run: Run) -> None:
     lens = run.lenses[0]
     args = [p for n in run.placeholders(lens) for p in ("--text", f"{n}=x")]
@@ -269,50 +339,117 @@ def test_a_value_no_template_can_show_is_refused(run: Run) -> None:
     assert "no template has a placeholder for NO_SUCH_SLOT" in result.stderr
 
 
-def test_a_missing_preamble_is_an_error(tmp_path: Path) -> None:
+def copied_skill(tmp_path: Path) -> Run:
+    """A run on a copy of the skill whose templates have a preamble."""
     home = tmp_path / "deep-review"
     shutil.copytree(ROOT / "plugins/skein-codex/skills/deep-review", home)
-    (home / "references/lens-preamble.md").unlink()
     repo = tmp_path / "repo"
     repo.mkdir()
     run = Run(repo, "skein-codex", "deep-review")
     run.home = home
+    return run
+
+
+HEADER = "<!-- reference: x -->"
+TEMPLATE_FORMS = [
+    (f"{HEADER}\n\n{{{{DIFF}}}}\n", None),
+    (f"{HEADER}\n\n\n{{{{DIFF}}}}", None),
+    (HEADER, "empty body"),
+    (f"{HEADER}\n", "empty body"),
+    (f"{HEADER}\n\n", "empty body"),
+    (f"{HEADER}\n\n \n\t\n", "empty body"),
+    # The first paragraph would vanish with the header.
+    (f"{HEADER}\nrules\n\n{{{{DIFF}}}}\n", "blank line"),
+    (f"{HEADER}\n \n{{{{DIFF}}}}\n", "blank line"),
+    ("rules\n\n{{DIFF}}\n", "header"),
+    ("\n{{DIFF}}\n", "header"),
+    ("", "header"),
+    ("<!-- reference: x\n-->\n\n{{DIFF}}\n", "header"),
+    ("<!-- reference: x --> rules\n\n{{DIFF}}\n", "header"),
+    ("<!-- reference: -->\n\n{{DIFF}}\n", "header"),
+]
+
+
+def test_a_missing_preamble_is_an_error(tmp_path: Path) -> None:
+    run = copied_skill(tmp_path)
+    (run.home / "references/lens-preamble.md").unlink()
     result = run("--stdin", "DIFF", lens="logic", stdin="+x\n")
     assert result.returncode == 1
     assert "lens-preamble.md" in result.stderr
 
 
-HEADER = "<!-- reference: x -->"
-
-
+@pytest.mark.parametrize("end", ["\n", "\r\n"], ids=["lf", "crlf"])
 @pytest.mark.parametrize("name", ["lens-logic.md", "lens-preamble.md"])
-@pytest.mark.parametrize(
-    ("text", "problem"),
-    [
-        (HEADER, "empty body"),
-        (f"{HEADER}\n", "empty body"),
-        (f"{HEADER}\n\n", "empty body"),
-        (f"{HEADER}\n\n \n\t\n", "empty body"),
-        # The first paragraph would vanish with the header.
-        (f"{HEADER}\nrules\n\n{{{{DIFF}}}}\n", "blank line"),
-        ("rules\n\n{{DIFF}}\n", "header"),
-    ],
-)
-def test_a_template_file_without_a_header_and_a_body_is_an_error(
-    tmp_path: Path, name: str, text: str, problem: str
+@pytest.mark.parametrize(("text", "problem"), TEMPLATE_FORMS)
+def test_the_form_of_a_template_file(
+    tmp_path: Path, name: str, text: str, problem: str | None, end: str
 ) -> None:
-    home = tmp_path / "deep-review"
-    shutil.copytree(ROOT / "plugins/skein-codex/skills/deep-review", home)
+    run = copied_skill(tmp_path)
     if name == "lens-logic.md":
         text = text.replace("reference: x", "reference: x, opens with lens-preamble.md")
-    (home / "references" / name).write_text(text)
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    run = Run(repo, "skein-codex", "deep-review")
-    run.home = home
-    result = run("--stdin", "DIFF", lens="logic", stdin="+x\n")
-    assert result.returncode == 1
-    assert name in result.stderr and problem in result.stderr
+    (run.home / "references" / name).write_bytes(text.replace("\n", end).encode())
+    slots = run.placeholders("logic") - {"DIFF"}
+    more = [part for name in slots for part in ("--text", f"{name}=x")]
+    result = run("--stdin", "DIFF", *more, lens="logic", stdin="+x\n")
+    prompts = list(run.directory.glob("*.prompt.md"))
+    if problem is None:
+        assert result.returncode == 0, result.stderr
+        assert "+x\n" in prompts[0].read_text()
+    else:
+        assert result.returncode == 1
+        assert name in result.stderr and problem in result.stderr
+        assert not prompts
+
+
+def test_line_endings_do_not_change_a_prompt(tmp_path: Path) -> None:
+    run = copied_skill(tmp_path)
+
+    def prompts() -> dict[str, bytes]:
+        slots = set().union(*(run.placeholders(lens) for lens in run.lenses))
+        more = [p for n in slots - {"DIFF"} for p in ("--text", f"{n}=x")]
+        result = run("--stdin", "DIFF", *more, stdin="+x\r\n")
+        assert result.returncode == 0, result.stderr
+        return {path.name: path.read_bytes() for path in run.directory.glob("*.md")}
+
+    before = prompts()
+    assert len(before) == 5
+    for path in (run.home / "references").glob("lens-*.md"):
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    assert prompts() == before
+    # The reviewed change keeps its own line endings.
+    assert all(b"+x\r\n" in text for text in before.values())
+
+
+@pytest.mark.parametrize("mirror_skill", SKILLS, ids="/".join)
+def test_every_shipped_template_is_a_lens_or_a_preamble(
+    tmp_path: Path, mirror_skill: tuple[str, str]
+) -> None:
+    run = Run(tmp_path, *mirror_skill)
+    lenses = [*run.lenses, "contradiction"] if run.skill == "review-plan" else None
+    run.units({lens: ["src/a.py"] for lens in lenses or run.lenses})
+    for lens in lenses or run.lenses:
+        run.fill(lens, "x")
+    shipped = {path.name for path in (run.home / "references").glob("lens-*.md")}
+    rest = shipped - {f"lens-{lens}.md" for lens in lenses or run.lenses}
+    assert rest <= {"lens-preamble.md"}
+
+
+@pytest.mark.parametrize("extra", [[], ["logic"]], ids=["alone", "with a real lens"])
+@pytest.mark.parametrize("lens", ["preamble", "opening", "Logic", "gone"])
+def test_a_name_that_is_not_a_lens_is_a_usage_error(
+    tmp_path: Path, lens: str, extra: list[str]
+) -> None:
+    run = copied_skill(tmp_path)
+    references = run.home / "references"
+    # Any named file is a preamble, not only the one the skill ships.
+    (references / "lens-opening.md").write_text(f"{HEADER}\n\nopening\n")
+    spec = references / "lens-spec.md"
+    spec.write_text(spec.read_text().replace("lens-preamble.md", "lens-opening.md", 1))
+    more = [part for name in extra for part in ("--lens", name)]
+    result = run("--stdin", "DIFF", *more, lens=lens, stdin="+x\n")
+    assert result.returncode == 2
+    assert f"--lens {lens}: not a lens of deep-review" in result.stderr
+    assert result.stdout == ""
     assert not list(run.directory.glob("*.prompt.md"))
 
 

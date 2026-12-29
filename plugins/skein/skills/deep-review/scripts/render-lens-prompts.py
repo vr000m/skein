@@ -22,7 +22,11 @@ Usage:
                       git:<rev>:<path>. An unknown revision or a missing plain
                       file is an error. An absent section, or a path the
                       revision does not hold, gives the documented default for
-                      REVIEW_FOCUS and REVIEW_CHECKLIST and a stderr note
+                      REVIEW_FOCUS and REVIEW_CHECKLIST and a stderr note.
+                      Headings are CommonMark ATX headings outside a fence. The
+                      section ends at the next one of level one or two. An
+                      underlined (setext) heading is ordinary text here, because
+                      its underline looks like a rule or a table row
   --text NAME=VALUE   take a literal, for fixed strings only
   --units-file FILE   default: the run's expected.json. Either an object keyed by
                       lens or, for a narrowed retry, one array of strings
@@ -30,10 +34,14 @@ Usage:
 PERSIST_CMD, RUN_ID, ATTEMPT and UNITS are filled by the script. A placeholder
 with no value is an error, never an empty string. So is a value that none of the
 skill's templates has a placeholder for, except REVIEW_CHECKLIST, which is
-appended when a template has no slot for it. A template whose header names
-lens-preamble.md opens with that file. A template or preamble with no text after
-its header is an error. --skill must name the skill that holds this copy of the
-script, because the templates come from that skill. Needs Python 3.9 or newer.
+appended when a template has no slot for it. --skill must name the skill that
+holds this copy of the script, because the templates come from that skill. Needs
+Python 3.9 or newer.
+
+A template is references/lens-<name>.md: one header line "<!-- reference: ... -->",
+a blank line, then a body that is not empty. Lines end in LF or CRLF, and both
+give the same prompt. A header that says "opens with <file>" puts that file, which
+has the same form, in front of the body. The file it names is not a lens itself.
 
 Output: <root>/.<skill>/lenses/<run-id>/<lens>.<attempt>.prompt.md, and one
 stdout line per lens: prompt<TAB><lens><TAB><lines><TAB><path>
@@ -61,7 +69,10 @@ CLOSING_TAG = re.compile(
     r"(<[\s\ufeff]*)(/[\s\ufeff]*untrusted-content\b)", re.IGNORECASE
 )
 FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
-PREAMBLE = "lens-preamble.md"
+HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?")
+LINE_END = re.compile(r"\r\n|\n|\r")
+REFERENCE_HEADER = re.compile(r"<!-- reference: .*\S.* -->")
+OPENS_WITH = re.compile(r"\bopens with (lens-[A-Za-z0-9._-]+\.md)\b")
 LENS_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 SECTION_DEFAULTS = {
@@ -128,6 +139,15 @@ def git_show(root: Path, spec: str) -> str | None:
     return decode(shown.stdout)
 
 
+def atx_heading(line: str) -> tuple[int, str] | None:
+    """Return the level and text of a CommonMark ATX heading, or None."""
+    match = HEADING.fullmatch(line)
+    if not match:
+        return None
+    text = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", match[2] or "")
+    return len(match[1]), text.strip(" \t")
+
+
 def read_section(root: Path, spec: str) -> str | None:
     """Return the body of one level-two section, or None when it is absent."""
     heading, separator, source = spec.partition("@")
@@ -141,7 +161,7 @@ def read_section(root: Path, spec: str) -> str | None:
     body: list[str] = []
     inside = False
     opened = ""
-    for line in text.splitlines():
+    for line in LINE_END.split(text):
         fence = FENCE.match(line)
         if opened:
             # Only a bare run of the same character, at least as long, closes it.
@@ -149,10 +169,10 @@ def read_section(root: Path, spec: str) -> str | None:
                 opened = ""
         elif fence:
             opened = fence[1]
-        elif re.match(r"#{1,2} ", line):
+        elif (found := atx_heading(line)) and found[0] <= 2:
             if inside:
                 break
-            inside = line.strip() == f"## {heading}"
+            inside = found == (2, heading.strip())
             continue
         if inside:
             body.append(line)
@@ -184,30 +204,41 @@ def units_for(source: Path, lens: str) -> str:
 
 def reference_parts(name: str) -> tuple[str, str]:
     """Return the one-line header and the body of a file in references/."""
-    text = read_file(str(SKILL_DIR / "references" / name))
-    header, _, body = text.partition("\n\n")
-    if not header.startswith("<!-- reference:"):
+    text = read_file(str(SKILL_DIR / "references" / name)).replace("\r\n", "\n")
+    header, _, rest = text.partition("\n")
+    if not REFERENCE_HEADER.fullmatch(header):
         raise RenderError(f"{name}: missing its reference header")
-    if "\n" in header.strip():
-        raise RenderError(f"{name}: expected a blank line after the header")
-    if not body.strip():
+    if not rest.strip():
         raise RenderError(f"{name}: empty body")
-    return header, body
+    if not rest.startswith("\n"):
+        raise RenderError(f"{name}: expected a blank line after the header")
+    return header, rest[1:]
+
+
+def preamble_of(header: str) -> str | None:
+    named = OPENS_WITH.search(header)
+    return named[1] if named else None
+
+
+def lens_names() -> set[str]:
+    """Return every lens: a template that no other template opens with."""
+    names = {path.name for path in (SKILL_DIR / "references").glob("lens-*.md")}
+    opened = {preamble_of(reference_parts(name)[0]) for name in names}
+    return {name[len("lens-") : -len(".md")] for name in names - opened}
 
 
 def template_for(lens: str) -> str:
     header, body = reference_parts(f"lens-{lens}.md")
-    if PREAMBLE in header:
-        body = reference_parts(PREAMBLE)[1] + "\n" + body
+    if preamble := preamble_of(header):
+        body = reference_parts(preamble)[1] + "\n" + body
     return body
 
 
-def refuse_unused(values: dict[str, str]) -> None:
+def refuse_unused(values: dict[str, str], lenses: set[str]) -> None:
     """Refuse a value no template can show, such as a diff without its slot."""
     known = {"REVIEW_CHECKLIST"}
-    for path in (SKILL_DIR / "references").glob("lens-*.md"):
-        if path.name != PREAMBLE:
-            known.update(PLACEHOLDER.findall(template_for(path.stem[len("lens-") :])))
+    for lens in lenses:
+        known.update(PLACEHOLDER.findall(template_for(lens)))
     unused = sorted(values.keys() - known)
     if unused:
         raise UsageError(f"no template has a placeholder for {', '.join(unused)}")
@@ -303,8 +334,14 @@ def main(argv: list[str]) -> int:
         root = Path(options.root)
         if not root.is_absolute() or not root.is_dir():
             raise UsageError("--root must be an absolute directory")
+        lenses = lens_names()
+        # Compared by exact name: a case-insensitive disk would open the file.
+        if unknown := sorted(set(options.lens) - lenses):
+            raise UsageError(
+                f"--lens {', '.join(unknown)}: not a lens of {SKILL_DIR.name}"
+            )
         values = collect_values(options, root)
-        refuse_unused(values)
+        refuse_unused(values, lenses)
         directory = run_directory(root, options.skill, options.run_id)
         units_file = Path(options.units_file or directory / "expected.json")
         persist = SKILL_DIR / "scripts" / "persist-lens-result.sh"
