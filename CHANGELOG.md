@@ -15,7 +15,8 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `review-plan` (Claude and Codex): the Review Checklist is read from `AGENTS.md` at the merge base, as `deep-review` does, so a branch cannot dismiss findings about its own plan.
 
 ### Fixed
-- `review-gauntlet`, `conduct`, `dev-plan` and the docs no longer say that Claude cannot start `/code-review`. It is still not a gauntlet gate.
+- `review-gauntlet`, `conduct`, `dev-plan` and the docs no longer say that Claude cannot start `/code-review`. It is still not a gauntlet gate. They now say to name the review level: `high` by default, `xhigh` for complex or risky changes.
+- `review-plan`, `deep-review` and `fan-out` (Claude and Codex): the written rule for escaping a closing `</untrusted-content>` tag matched on to the next `>`, so an unclosed tag in a diff or plan could remove the lines after it from a reviewer's prompt. The rule and the new renderer now add a backslash before the tag's slash and keep all other text.
 - `fan-out` (Claude) no longer says that the Agent tool has no per-call `effort`; Claude Code has had one since 2.1.292.
 
 ## [0.18.0] - 2026-12-27

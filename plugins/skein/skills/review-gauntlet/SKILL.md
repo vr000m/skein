@@ -10,7 +10,7 @@ Run the full manual review-and-fix cycle — adversarial review, deep review, se
 
 This skill is a **conductor**, in the mold of `skein:conduct`, but with a deliberate split (Option A, see [Delegation Pattern](#delegation-pattern-option-a-split-delegation)): the review gates run at the conductor's own top level; only the fixer runs as an isolated clean-context subagent.
 
-**`/code-review` is not a gate here.** This loop was built when Claude Code did not let Claude start `/code-review`. Current versions do, but the loop has not been tested with it as a gate, so do not add it to a round. Run `/code-review xhigh --fix` yourself, outside this skill, when you want that pass. (The Codex-side mirror has its own code-review gate, `native-codex-review` via `codex exec review`.)
+**`/code-review` is not a gate here.** This loop was built when Claude Code did not let Claude start `/code-review`. Current versions do, but the loop has not been tested with it as a gate, so do not add it to a round. Run it as a separate step before this skill, and always name the level: `/code-review high --fix` by default, `xhigh` for complex or risky changes, `medium` for small low-risk ones. Use `max` only when the user asks. Only the user starts `ultra`. (The Codex-side mirror has its own code-review gate, `native-codex-review` via `codex exec review`.)
 
 ## How to Use This File
 

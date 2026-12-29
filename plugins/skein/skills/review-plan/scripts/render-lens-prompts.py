@@ -6,7 +6,7 @@ which re-typed the same content five times as model output. This script fills
 the templates instead, so the orchestrator sends each lens only a file path.
 
 Every inserted value is untrusted. A closing </untrusted-content> tag inside one
-is escaped, and values are inserted in a single pass, so a {{NAME}} inside a
+is escaped by a backslash before its slash, with no other character changed, and values are inserted in a single pass, so a {{NAME}} inside a
 value is never expanded.
 
 Usage:
@@ -47,7 +47,11 @@ from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
-CLOSING_TAG = re.compile(r"<\s*/\s*untrusted-content\b[^>]*>", re.IGNORECASE)
+# Matches only the opening of the tag. Matching on to the next ">" would delete
+# the text in between when the tag is unclosed.
+CLOSING_TAG = re.compile(
+    r"(<[\s\ufeff]*)(/[\s\ufeff]*untrusted-content\b)", re.IGNORECASE
+)
 LENS_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 SECTION_DEFAULTS = {
@@ -76,7 +80,7 @@ def pair(value: str) -> tuple[str, str]:
 
 
 def escape(value: str) -> str:
-    return CLOSING_TAG.sub(r"<\\/untrusted-content>", value)
+    return CLOSING_TAG.sub(r"\1\\\2", value)
 
 
 def decode(raw: bytes) -> str:
