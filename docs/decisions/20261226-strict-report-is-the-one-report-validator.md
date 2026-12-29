@@ -2,7 +2,8 @@
 
 **Status**: active
 **Date**: 2026-12-26
-**Applies to**: plugins/skein/skills/review-gauntlet/SKILL.md, plugins/skein-codex/skills/review-gauntlet/SKILL.md, plugins/skein/skills/review-gauntlet/lib/strict-report.jq, plugins/skein-codex/skills/review-gauntlet/lib/strict-report.jq, plugins/skein/skills/review-gauntlet/lib/publish-fixer-report.sh, plugins/skein-codex/skills/review-gauntlet/lib/publish-fixer-report.sh
+**Revised**: 2026-12-28: `Applies to` also names the step files (`references/`, `steps/`) that now hold the rules, after the split of the largest skills. The decision is unchanged.
+**Applies to**: plugins/skein/skills/review-gauntlet/SKILL.md, plugins/skein-codex/skills/review-gauntlet/SKILL.md, plugins/skein/skills/review-gauntlet/lib/strict-report.jq, plugins/skein-codex/skills/review-gauntlet/lib/strict-report.jq, plugins/skein/skills/review-gauntlet/lib/publish-fixer-report.sh, plugins/skein-codex/skills/review-gauntlet/lib/publish-fixer-report.sh, plugins/skein/skills/review-gauntlet/references/*, plugins/skein/skills/review-gauntlet/steps/*, plugins/skein-codex/skills/review-gauntlet/references/*, plugins/skein-codex/skills/review-gauntlet/steps/*
 **Supersedes**: none
 **Superseded by**: none
 **Source plan**: docs/dev_plans/20261220-feature-root-cause-stop-rule.md
