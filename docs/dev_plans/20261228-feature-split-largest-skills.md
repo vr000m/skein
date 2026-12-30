@@ -55,7 +55,7 @@ The six skills loaded 10,000 to 61,000 tokens per invocation. After auto-compact
 - [x] Split the six skills in the Claude and Codex mirrors
 - [x] Add the assembler, the renderer and their tests
 - [x] Fix the findings of the PR #91 deep review
-- [x] Fix the findings of `review-gauntlet` rounds 1 to 3
+- [x] Fix the findings of `review-gauntlet` rounds 1 to 5
 - [ ] One live `review-gauntlet` run
 
 ## Review Focus
