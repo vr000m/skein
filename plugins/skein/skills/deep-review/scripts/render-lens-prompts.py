@@ -26,14 +26,13 @@ Usage:
                       and one stderr line with "default used" and the reason. For
                       any other name it is an error. See Sections below
   --text NAME=VALUE   take a literal, for fixed strings only
-  --units-file FILE   default: the run's expected.json. An object keyed by lens.
-                      A narrowed retry may name a file that holds one array of
-                      strings instead: only with this option, --attempt 2 or
-                      later and exactly one --lens. The script refuses every
-                      other file that collect-lens-results.sh
-                      refuses: a symlink inside the repository, a repeated key, an
-                      invalid lens name, an empty unit or one with a NUL. It also
-                      refuses text that is not UTF-8
+  --units-file FILE   default: the run's expected.json. An object keyed by lens,
+                      each value an array of strings. A narrowed retry names a
+                      file with that lens as its only key. The script refuses
+                      every file that collect-lens-results.sh refuses: another
+                      top-level value, a symlink inside the repository, a
+                      repeated key, an invalid lens name, an empty unit or one
+                      with a NUL. It also refuses text that is not UTF-8
 
 PERSIST_CMD, RUN_ID, ATTEMPT and UNITS are filled by the script. A placeholder
 with no value is an error, never an empty string. So is a value that none of the
@@ -64,9 +63,11 @@ give the same prompt. A header that says "opens with <file>" puts that file, whi
 has the same form, in front of the body. The file it names is not a lens itself.
 
 Output: <root>/.<skill>/lenses/<run-id>/<lens>.<attempt>.prompt.md, and one
-stdout line per lens: prompt<TAB><lens><TAB><lines><TAB><path>. Every prompt is
-ready before the first one is written or the run directory is made, and a failed
-write leaves no temporary file.
+stdout line per lens: prompt<TAB><lens><TAB><lines><TAB><path>. A path with a
+control character would break that line, so it is refused. Every prompt is ready
+before the first one is written or the run directory is made, and a failed write
+leaves no temporary file. Each message on stderr is one line, with a control
+character shown as its escape.
 
 Exit: 0 rendered; 1 refused path or unreadable input; 2 usage.
 """
@@ -96,6 +97,7 @@ HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?")
 COMMENT = re.compile(r" {0,3}<!--")
 BLANK = " \t"
 LINE_END = re.compile(r"\r\n|\n|\r")
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 REFERENCE_HEADER = re.compile(r"<!-- reference: .*\S.* -->")
 OPENS_WITH = re.compile(r"\bopens with (lens-[A-Za-z0-9._-]+\.md)\b")
 LENS_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -123,6 +125,11 @@ def pair(value: str) -> tuple[str, str]:
     if not separator or not re.fullmatch(r"[A-Z_]+", name):
         raise UsageError(f"expected NAME=VALUE, got: {value}")
     return name, rest
+
+
+def report(message: object) -> None:
+    text = CONTROL.sub(lambda found: repr(found[0])[1:-1], str(message))
+    print(f"render-lens-prompts: {text}", file=sys.stderr)
 
 
 def escape(value: str) -> str:
@@ -265,6 +272,8 @@ def is_inside(directory: Path, root: Path) -> bool:
 def run_directory(root: Path, skill: str, run_id: str) -> Path:
     """Return the run's lens directory, as persist_lens_run_dir names it."""
     path = root / f".{skill}" / "lenses" / run_id
+    if CONTROL.search(str(path)):
+        raise RenderError(f"refusing a path with a control character: {str(path)!r}")
     refuse_symlink(path, root)
     return path
 
@@ -283,7 +292,7 @@ def is_unit_list(value: object) -> bool:
     )
 
 
-def read_units(source: Path, root: Path) -> dict[str, list[str]] | list[str]:
+def read_units(source: Path, root: Path) -> dict[str, list[str]]:
     refuse_symlink(source, root)
     if not source.is_file():
         raise RenderError(f"not a readable file: {source}")
@@ -294,34 +303,19 @@ def read_units(source: Path, root: Path) -> dict[str, list[str]] | list[str]:
         json.dumps(units, ensure_ascii=False).encode("utf-8")
     except (ValueError, RecursionError) as error:
         raise RenderError(f"{source}: not usable JSON: {error}") from error
-    if isinstance(units, dict):
-        if bad := [name for name in units if not LENS_ID.fullmatch(name)]:
-            raise RenderError(f"{source}: invalid lens name: {bad[0]!r}")
-        lists = list(units.values())
-    else:
-        lists = [units]
-    if not all(is_unit_list(value) for value in lists):
+    if not isinstance(units, dict):
+        raise RenderError(f"{source}: expected an object keyed by lens")
+    if bad := [name for name in units if not LENS_ID.fullmatch(name)]:
+        raise RenderError(f"{source}: invalid lens name: {bad[0]!r}")
+    if not all(is_unit_list(value) for value in units.values()):
         raise RenderError(f"{source}: expected arrays of non-empty strings without NUL")
     return units
 
 
-def refuse_array(options: argparse.Namespace, source: Path) -> None:
-    """Refuse one array of units outside a narrowed retry of one lens."""
-    if not options.units_file:
-        raise RenderError(f"{source}: expected an object keyed by lens, got an array")
-    if options.attempt < 2 or len(options.lens) != 1:
-        raise UsageError(
-            f"--units-file {source}: an array of units needs --attempt 2 or later "
-            "and exactly one --lens"
-        )
-
-
-def units_for(units: dict[str, list[str]] | list[str], lens: str) -> str:
-    if isinstance(units, dict):
-        if lens not in units:
-            raise RenderError(f"the units file has no entry for lens {lens}")
-        units = units[lens]
-    return escape(json.dumps(units, ensure_ascii=False))
+def units_for(units: dict[str, list[str]], lens: str) -> str:
+    if lens not in units:
+        raise RenderError(f"the units file has no entry for lens {lens}")
+    return escape(json.dumps(units[lens], ensure_ascii=False))
 
 
 def reference_parts(name: str) -> tuple[str, str]:
@@ -420,14 +414,11 @@ def collect_values(options: argparse.Namespace, root: Path) -> dict[str, str]:
         name, spec = pair(item)
         body, problem = read_section(root, spec)
         if body is None:
-            problem += f": {LINE_END.sub(' ', spec)}"
+            problem += f": {spec}"
             if name not in SECTION_DEFAULTS:
                 raise RenderError(f"{name}: {problem}")
             body = SECTION_DEFAULTS[name]
-            print(
-                f"render-lens-prompts: {name}: default used, {problem}",
-                file=sys.stderr,
-            )
+            report(f"{name}: default used, {problem}")
         add(name, body)
     for item in options.text:
         add(*pair(item))
@@ -484,7 +475,7 @@ def main(argv: list[str]) -> int:
         directory = run_directory(root, options.skill, options.run_id)
         units_file = Path(options.units_file or directory / "expected.json")
         persist = SKILL_DIR / "scripts" / "persist-lens-result.sh"
-        units: dict[str, list[str]] | list[str] | None = None
+        units: dict[str, list[str]] | None = None
         rendered: list[tuple[str, Path, bytes]] = []
         for lens in options.lens:
             template = template_for(lens)
@@ -492,8 +483,6 @@ def main(argv: list[str]) -> int:
             if "{{UNITS}}" in template:
                 if units is None:
                     units = read_units(units_file, root)
-                    if isinstance(units, list):
-                        refuse_array(options, units_file)
                 own["UNITS"] = units_for(units, lens)
                 command = [persist, "--root", root, "--skill", options.skill]
                 command += ["--run-id", options.run_id, "--lens", lens]
@@ -509,10 +498,10 @@ def main(argv: list[str]) -> int:
             write_prompt(target, content)
             print("prompt", lens, content.count(b"\n"), target, sep="\t")
     except UsageError as error:
-        print(f"render-lens-prompts: {error}", file=sys.stderr)
+        report(error)
         return 2
     except (RenderError, OSError) as error:
-        print(f"render-lens-prompts: {error}", file=sys.stderr)
+        report(error)
         return 1
     return 0
 
