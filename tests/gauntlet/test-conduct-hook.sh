@@ -130,6 +130,42 @@ assert_grep "$SKILL_MD" '(not|without).*rewrit(e|ing).*commit_sha|commit_sha.*(n
 assert_grep "$SKILL_MD" 'review-gauntlet' \
 	"SKILL.md's handback/terminal prose references \`review-gauntlet\` (automated path)"
 
+# --- App Check: opt-in, runs before the gauntlet, never passes unproven ----
+
+for ac_mirror in skein skein-codex; do
+	ac_md="$SKILL_VIEW/plugins/$ac_mirror/skills/conduct/SKILL.md"
+	# shellcheck disable=SC2016  # backticks are literal skill text
+	for ac_pin in \
+		'`**App Check:**` header field (values `none | required`, default `none`)' \
+		'- **Absent field or `none`**: skip the check. Nothing changes.' \
+		'is never folded into `complete`' \
+		'run the check once more on the new HEAD' \
+		'This is never a pass.' \
+		'record the pass only after the gauntlet returns clean' \
+		'The App Check also runs commands from the checkout' \
+		'could not run: uncommitted changes in <files>' \
+		'The list needs at least one behaviour.' \
+		'An instance that was already running may hold old code' \
+		'evidence under `.conduct/app-check/`' \
+		'Never use production, real user data'; do
+		if grep -qF -- "$ac_pin" "$ac_md"; then
+			pass "$ac_mirror conduct app check: $ac_pin"
+		else
+			fail "$ac_mirror conduct app check lacks: $ac_pin"
+		fi
+	done
+	ac_order="$(grep -E '^## (CI Parity Gate|App Check|Review Gauntlet Auto-Chain)$' "$ac_md" | tr '\n' '|')"
+	if [[ "$ac_order" == '## CI Parity Gate|## App Check|## Review Gauntlet Auto-Chain|' ]]; then
+		pass "$ac_mirror conduct runs the app check between CI parity and the gauntlet"
+	else
+		fail "$ac_mirror conduct section order is wrong: $ac_order"
+	fi
+	for ac_file in SKILL.md template.md; do
+		assert_grep "$ROOT_DIR/plugins/$ac_mirror/skills/dev-plan/$ac_file" 'App Check.*none \| required' \
+			"$ac_mirror dev-plan $ac_file documents the App Check field"
+	done
+done
+
 # --- /update-docs pointer: healthy terminal handback only ---------------
 
 # section FILE HEADING — the exact heading line through the line before the

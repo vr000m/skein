@@ -120,6 +120,22 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 **When the gate fires, or the stored status is `awaiting_ci_parity` or `ci_failed`, Read [references/ci-parity.md](references/ci-parity.md)** for entrypoint detection, the dispatch protocol, the resume, skip and handback rules.
 <!-- END REFERENCE -->
 
+## App Check
+
+After the CI-parity gate resolves (or is skipped/not activated), and before the `review-gauntlet` auto-chain, Read the plan's `**App Check:**` header field (values `none | required`, default `none`).
+
+- **Absent field or `none`**: skip the check. Nothing changes.
+- **`required`**: run the changed app and confirm that the change works in it. Continue only when the result is `passed`. A `failed` or `could not run` result hands back as `awaiting_user`, also under `--autonomous`, and is never folded into `complete`. The conductor holds the run for it: `status` is `awaiting_user`, `blocker` is `app check pending` and `next_action` is `run_app_check` until you record a result.
+- **Any other value**: treat it like `none` and print a one-line warning that names the value and the plan path.
+
+It fires only where conduct would otherwise finish: never between phases, on a hard stop or on `ci_failed`. If the plan also selects `review-gauntlet`, record the pass only after the gauntlet returns clean. If the gauntlet committed fixes, run the check once more on the new HEAD first, and do not start the gauntlet again for that. A session that stops in between then resumes with an open check.
+
+<!-- BEGIN REFERENCE: references/app-check.md -->
+### Run the check
+
+**When the field is `required`, Read [references/app-check.md](references/app-check.md) before you start the app.** It says how to run the app, what to look at, the limits and the handback.
+<!-- END REFERENCE -->
+
 ## Review Gauntlet Auto-Chain
 
 After the CI-parity gate resolves (or is skipped/not activated), at the point where the conductor would otherwise set `status = complete`, conduct reads the plan's `**Review Gates:**` header field (values `none | full`, default `none`) and decides whether to auto-chain `review-gauntlet`.
@@ -149,20 +165,20 @@ After the CI-parity gate resolves (or is skipped/not activated), at the point wh
 
 ## Completion Handback
 
-Only on the healthy terminal path, where conduct sets `status = complete` after the CI-parity gate and after any selected `review-gauntlet` auto-chain has returned clean, include `render_reviewer_findings_table(state)` in the final handback when it returns a table. It has one row per completed phase with the phase label, `commit_sha` (or `-`), finding count (`-` when unavailable), and each finding's category and severity. End the handback with this line:
+Only on the healthy terminal path, where conduct sets `status = complete` after the CI-parity gate, any required app check, and after any selected `review-gauntlet` auto-chain has returned clean, include `render_reviewer_findings_table(state)` in the final handback when it returns a table. It has one row per completed phase with the phase label, `commit_sha` (or `-`), finding count (`-` when unavailable), and each finding's category and severity. End the handback with this line:
 
 ```
 Next: run /update-docs to sync the docs and offer decision-record promotion.
 ```
 
-The pointer is text only: conduct never invokes the update-docs skill itself. Print it after any comment notices (Step 9a) and the gauntlet's terminal report. Leave it out of the Step 9a intermediate phase summary, every Step 9b hard-stop handback, a `ci_failed` handback and a non-clean `review-gauntlet` handback: the work is not finished on those routes.
+The pointer is text only: conduct never invokes the update-docs skill itself. When the app check ran, list what it saw above that line. Print it after any comment notices (Step 9a) and the gauntlet's terminal report. Leave it out of the Step 9a intermediate phase summary, every Step 9b hard-stop handback, a `ci_failed` handback and a non-clean `review-gauntlet` handback: the work is not finished on those routes.
 
 ## Fallbacks
 
 - Missing `Impl files:` / `Test files:` → sequential spawn (Step 2).
 - If no test command resolves, hand back before spawning (Step 2b). `--no-tests` allows that phase to proceed with tests marked `skipped` and any declared validation still runs. A resolved test command always runs.
 - Missing Testing Notes leaves the phase's test command resolution unchanged.
-- Plan has zero unfinished phases → print `All phases complete` and exit.
+- Plan has zero unfinished phases → print `All phases complete` and exit. A run that returns `complete` has no open app check: do not repeat the check. A `--resume` that returns `next_action = "run_app_check"` is not finished: run the App Check and any selected auto-chain first.
 
 <!-- BEGIN REFERENCE: references/state-file.md -->
 ## State File
@@ -175,6 +191,8 @@ The pointer is text only: conduct never invokes the update-docs skill itself. Pr
 **The plan's `Test command:` slot is executed as a shell command** (via `runner.run_tests` with `shell=True`). Running `/conduct` on a plan is therefore equivalent in trust to running `make test`, `npm test`, or `cargo test` on a branch you checked out — the plan author chooses what gets executed.
 
 Treat a dev plan received from someone else (a teammate's branch, an external PR, a forwarded file) the same way you'd treat a `Makefile` or `package.json` from that source: read it before running. Preflight validates the review marker to confirm the plan hasn't drifted since it was reviewed, but the marker is a content hash, not a cryptographic signature of the reviewer — it does not attest that anyone trustworthy approved the command.
+
+The App Check also runs commands from the checkout: the repository's own run skill, or the launch command that its docs name. Review those before you run a plan with `**App Check:** required` on a branch that you did not write.
 
 If you need a stronger guarantee, review the phase `Test command:` lines before running `/conduct`, or override with `--test-cmd <your-own-cmd>` to ignore the plan's slot entirely.
 
