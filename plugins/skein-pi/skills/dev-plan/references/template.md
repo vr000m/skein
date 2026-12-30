@@ -16,6 +16,7 @@ Use this template when creating new development plans.
 **Created**: YYYY-MM-DD
 **Completed**: YYYY-MM-DD (fill when done)
 **Review Gates**: none | full (optional, default `none` — above-marker header field; `/conduct`/`/fan-out` read it to decide whether to auto-chain `review-gauntlet`. Changing it after `/review-plan` invalidates the marker hash, same as any other header-contract edit.)
+**App Check**: none | required (optional, default `none` — above-marker header field; with `required`, `/conduct` on Claude and Codex runs the changed app and confirms that the change works before it reports the plan complete.)
 
 ## Objective
 
