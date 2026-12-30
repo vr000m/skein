@@ -1663,7 +1663,8 @@ def test_every_step_file_opens_with_its_own_guard_and_no_other_code() -> None:
         before, marker, body = step.read_text().partition(f"\n{MARKER}\n")
         assert marker and MARKER not in body, step
         code = [line for line in before.splitlines() if line and line[0] != "#"]
-        name = "CLAUDE_PLUGIN_ROOT" if "/skein/" in str(step) else "SKILL_DIR"
+        mirror = step.relative_to(ROOT).parts[1]
+        name = "SKILL_DIR" if mirror == "skein-codex" else "CLAUDE_PLUGIN_ROOT"
         assert len(code) == 1 and code[0].startswith(f': "${{{name}:?'), step
 
 
