@@ -1866,6 +1866,39 @@ def test_the_end_oid_step_records_only_a_committed_clean_round(
 
 
 @BOTH_MIRRORS
+@pytest.mark.parametrize("skill", ["deep-review", "review-plan"])
+def test_the_salvage_step_shows_the_records_the_lenses_write(
+    mirror: str, skill: str
+) -> None:
+    """The core forbids reading the templates, and a wrong key is stored empty."""
+
+    def records(text: str) -> dict[str, dict[str, str]]:
+        shapes = re.findall(r'\{"type":"(?:finding|done)"[^{}]*\}', text)
+        return {record["type"]: record for record in map(json.loads, shapes)}
+
+    folder = ROOT / "plugins" / mirror / "skills" / skill / "references"
+    (step,) = [
+        line
+        for line in (folder / "dispatch.md").read_text().splitlines()
+        if "being salvaged" in line
+    ]
+    assert "--json-stdin" in step
+    assert set(records(step)) == {"finding", "done"}
+    templates = [
+        records(path.read_text())
+        for path in folder.glob("lens-*.md")
+        if '{"type":"finding"' in path.read_text()
+    ]
+    assert templates
+    for template in templates:
+        for kind, record in records(step).items():
+            assert list(record) == list(template[kind])
+    # The documentation lens names a file only; the others name a line too.
+    places = {template["finding"]["location"] for template in templates}
+    assert records(step)["finding"]["location"] in places
+
+
+@BOTH_MIRRORS
 def test_triage_shows_how_to_find_the_plan(checkout: Path, mirror: str) -> None:
     text = _raw(mirror, "review-gauntlet/references/post-stop-triage.md")
     (step,) = re.findall(r"^2\. .*?(?=^3\. )", text, re.MULTILINE | re.DOTALL)
