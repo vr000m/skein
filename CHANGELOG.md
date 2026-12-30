@@ -6,6 +6,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ### Added
 - `just ci-parallel [GROUP...]`: runs the CI groups side by side on one machine, each with its own log and `TMPDIR`. With no arguments it covers the same recipes as `just ci`.
+- `conduct` and `dev-plan` (Claude and Codex): an optional `**App Check:** none | required` plan header field. With `required`, `conduct` runs the changed app after the CI-parity gate, confirms that each user-visible behaviour works, and hands back when one does not or when the app cannot run. It repeats the check when `review-gauntlet` commits fixes. The result is kept in a new optional state field, `app_check`, so a run cannot become `complete` without a recorded pass. A `--resume` after a fix runs the CI-parity gate again if it had passed. Plans without the field behave as before. `fan-out` does not read it, and Pi `conduct` only reports that the check was not run.
 
 ### Changed
 - CI: `scripts/ci-select.sh` maps skills to the two slowest groups. A change that cannot affect `parity-release` (the `release` suites) or `gauntlet-c` (the `review-gauntlet` stop-rule suite) skips it, on pull requests, on pushes to `main` and in `just ci-normal`. Shared scripts and paths with no rule still select every group.
