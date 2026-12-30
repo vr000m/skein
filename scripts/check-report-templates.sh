@@ -34,6 +34,8 @@ set -euo pipefail
 unset CDPATH
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 
 fail_count=0
 
@@ -69,10 +71,10 @@ reject_pattern() {
 # 1 & 3 & 4: SKILL.md files
 # ---------------------------------------------------------------------------
 
-DEEP_REVIEW_CLAUDE="$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
-DEEP_REVIEW_CODEX="$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
-REVIEW_PLAN_CLAUDE="$ROOT_DIR/plugins/skein/skills/review-plan/SKILL.md"
-REVIEW_PLAN_CODEX="$ROOT_DIR/plugins/skein-codex/skills/review-plan/SKILL.md"
+DEEP_REVIEW_CLAUDE="$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+DEEP_REVIEW_CODEX="$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
+REVIEW_PLAN_CLAUDE="$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md"
+REVIEW_PLAN_CODEX="$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md"
 
 for skill_md in "$DEEP_REVIEW_CLAUDE" "$DEEP_REVIEW_CODEX" "$REVIEW_PLAN_CLAUDE" "$REVIEW_PLAN_CODEX"; do
 	if ! require_file "$skill_md"; then

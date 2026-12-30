@@ -44,8 +44,10 @@ BUNDLE_SHARED=(
 # only the parser also ships to update-docs.
 # shellcheck disable=SC2034  # consumed by sourcing scripts
 BUNDLE_DECISIONS=(decisions-active.sh lib/decisions-common.sh)
+# render-lens-prompts.py fills the skills' references/lens-*.md templates, so an
+# orchestrator never re-types a diff or plan into five prompts.
 # shellcheck disable=SC2034  # consumed by sourcing scripts
-BUNDLE_LENS=(lib/persist-common.sh lib/lens-common.sh persist-lens-result.sh collect-lens-results.sh "${BUNDLE_DECISIONS[@]}")
+BUNDLE_LENS=(render-lens-prompts.py lib/persist-common.sh lib/lens-common.sh persist-lens-result.sh collect-lens-results.sh "${BUNDLE_DECISIONS[@]}")
 
 # The opt-in HTML report pair, bundled into exactly the two skills whose
 # SKILL.md invokes the report hook (review-gauntlet and deep-review). It is a
@@ -61,8 +63,10 @@ BUNDLE_REPORT=(render-report.py report-hook.sh)
 # scripts/bundle-appliers.sh (filters the staged tree before the Pi rsync) and
 # tests/parity/test-applier-bundle-parity.sh (asserts Pi holds none of these
 # and equals canonical minus this list), so membership has one source of truth.
+# render-lens-prompts.py is excluded too: Pi's skills are not split and have no
+# lens templates.
 # shellcheck disable=SC2034  # consumed by sourcing scripts
-BUNDLE_PI_EXCLUDE=("${BUNDLE_REPORT[@]}")
+BUNDLE_PI_EXCLUDE=("${BUNDLE_REPORT[@]}" render-lens-prompts.py)
 
 # Skills that receive a bundled pipeline.
 # shellcheck disable=SC2034  # consumed by sourcing scripts

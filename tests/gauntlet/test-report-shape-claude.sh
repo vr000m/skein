@@ -13,8 +13,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
-GAUNTLET="$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md"
-DEEP="$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+GAUNTLET="$SKILL_VIEW/plugins/skein/skills/review-gauntlet/SKILL.md"
+DEEP="$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
 
 pass_count=0
 fail_count=0
@@ -178,7 +180,7 @@ has "$DEEP" 'report_args+=(--base "$BASE_COMMIT" --head "$HEAD_COMMIT")' "base/h
 # rejects it as an unknown argument and the report is silently skipped. Arrays work in both shells.
 lacks_re "$DEEP" '\$\{[A-Za-z_]+:\+' "no :+ word-list expansion in a fence (zsh does not split it)"
 has "$DEEP" 'substitute the literal paths for `$report_envelope` and `$report_keys`' "the jq call substitutes both scratch paths"
-has "$DEEP" 'report_keys="<literal keys path from step 1>"' "the hook fence binds its own variables (shell state does not span Bash calls)"
+has "$DEEP" "report_keys='<literal keys path from step 1>'" "the hook fence binds its own variables (shell state does not span Bash calls)"
 has "$DEEP" 'file<TAB>line<TAB>category<TAB>summary' "unanchored findings get a 4-field suppress key with the summary"
 # shellcheck disable=SC2016
 has "$DEEP" 'Append the summary the same way for an anchored finding that shares its `(file, line, category)` with another audited finding' "a finding sharing its signature gets a summary-qualified key"
@@ -226,7 +228,7 @@ echo '== review-gauntlet: per-finding table, round files and resume rebuild =='
 # One round-file writer paragraph per file, each guarded by the state-path guard.
 has "$GAUNTLET" 'Immediately after `--prepare-round` succeeds, capture `start_oid`' 'oids.json start_oid is written right after --prepare-round'
 has "$GAUNTLET" '$run_dir/round-$round_n/oids.json' 'the start_oid write targets round-N/oids.json'
-has "$GAUNTLET" 'add `end_oid` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
+has "$GAUNTLET" 'update `oids.json` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
 has "$GAUNTLET" 'oids.tmp.tool-out.json' 'oids.json is written through a same-directory temp and rename'
 has "$GAUNTLET" 'gauntlet_state_path_writable "<path>" round-oids' 'oids.json and its temp pass the one safe-to-write predicate, trackedness included'
 has "$GAUNTLET" 'gauntlet_state_path_writable "$gate_out_dir/fixer-report.json" fixer-report' 'fixer-report.json passes the one safe-to-write predicate'

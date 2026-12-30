@@ -21,8 +21,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
-SKILLS_DIR="$ROOT_DIR/plugins/skein/skills"
-CODEX_SKILLS_DIR="$ROOT_DIR/plugins/skein-codex/skills"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+SKILLS_DIR="$SKILL_VIEW/plugins/skein/skills"
+CODEX_SKILLS_DIR="$SKILL_VIEW/plugins/skein-codex/skills"
 
 pass_count=0
 fail_count=0

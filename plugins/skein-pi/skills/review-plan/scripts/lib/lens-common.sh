@@ -135,23 +135,24 @@ unset _LENS_COMMON_DIR
 # This helper itself never consults cwd: it takes <root> as an argument, so
 # the fallback policy stays with each consumer.
 #
-# SKILL->STATE-DIR MAPPING (4 sites). The same skill -> state-directory mapping
+# SKILL->STATE-DIR MAPPING (5 sites). The same skill -> state-directory mapping
 # (.deep-review for deep-review, .review-plan for review-plan) is spelled out in
-# FOUR places, deliberately NOT consolidated: they differ in root source
+# FIVE places, deliberately NOT consolidated: they differ in root source
 # ($AF_COMMON_ROOT vs an explicit argument) and in failure exit code (2 vs
-# 1), so merging them would be a behaviour change at four call sites for no
-# functional gain. A NEW SKILL must therefore be registered in all four:
+# 1), and the renderer is Python and cannot source a shell library. A NEW SKILL
+# must therefore be registered in all five:
 #   scripts/lib/lens-common.sh         persist_lens_state_dir  (per-run lens attempt dirs)
 #   scripts/lib/auto-fix-common.sh     af_manifest_dir         (auto-fix manifests)
 #   scripts/persist-deep-review-state.sh  OUT_DIR
 #   scripts/persist-review-state.sh       OUT_DIR
+#   scripts/render-lens-prompts.py        --skill choices, run_directory
 #
 # "Deliberately not consolidated" is not the same as "unguarded" (R11/F13).
-# Nothing used to fail when a new skill was added to three of the four, so
+# Nothing used to fail when a new skill was added to only some of them, so
 # the decision above was paid for with a silent partial-registration risk.
-# tests/parity/test-state-dir-registration.sh now asserts the four sites list
+# tests/parity/test-state-dir-registration.sh now asserts the five sites list
 # an IDENTICAL skill set, which closes that gap without unwinding the
-# decision. Adding a skill means editing all four sites AND watching that
+# decision. Adding a skill means editing all five sites AND watching that
 # test go green.
 persist_lens_state_dir() {
 	local root="$1" skill="$2"
@@ -165,8 +166,10 @@ persist_lens_state_dir() {
 	esac
 }
 
-# Every PER-RUN lens artefact lives under one directory, and this is the only
-# place that derives it. Round 4 (F2) folded the orchestrator-written units
+# Every PER-RUN lens artefact lives under one directory. This is the only place
+# in the SHELL scripts that derives it. run_directory in
+# scripts/render-lens-prompts.py derives it again, and
+# tests/lenses/test_render_lens_prompts.py proves that the two agree. Round 4 (F2) folded the orchestrator-written units
 # file (`collect-lens-results.sh --expected-file`) in here too: it had been
 # given a path literal invented in SKILL.md prose
 # (`<repo-root>/.skein/lens-runs/<run-id>/expected.json`), a THIRD state root
@@ -175,7 +178,9 @@ persist_lens_state_dir() {
 # gitignored, so moving it here needed no .gitignore change.
 #
 # No collision with attempt discovery: collect-lens-results.sh matches
-# `<lens>.<attempt>.jsonl` basenames only, and `expected.json` is neither.
+# `<lens>.<attempt>.jsonl` basenames only. `expected.json`, the rendered
+# `<lens>.<attempt>.prompt.md` files and review-plan's `plan.snapshot.md` do not
+# end in `.jsonl`.
 persist_lens_run_dir() {
 	local root="$1" skill="$2" run_id="$3"
 	local lenses_dir

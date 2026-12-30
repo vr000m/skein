@@ -235,7 +235,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# (C13) The skill -> state-dir mapping lives in FOUR places; each must
+# (C13) The skill -> state-dir mapping lives in FIVE places; each must
 # cross-reference the others.
 #
 # r2 finding #13: `persist_lens_state_dir` duplicates `af_manifest_dir`'s
@@ -244,10 +244,11 @@ fi
 # so merging them is a behaviour change at four call sites for no functional
 # gain. The residual risk is silent divergence: someone adding a third skill
 # updates one arm and not the others. Guard the discoverability instead --
-# every site names the shared marker and carries BOTH arms.
+# every shell site names the shared marker and carries BOTH arms, and names the
+# renderer, whose own list test-state-dir-registration.sh reads.
 # ---------------------------------------------------------------------------
 
-C13_MARKER='SKILL->STATE-DIR MAPPING (4 sites)'
+C13_MARKER='SKILL->STATE-DIR MAPPING (5 sites)'
 c13_sites=(
 	"$REPO_ROOT/scripts/lib/lens-common.sh"
 	"$REPO_ROOT/scripts/lib/auto-fix-common.sh"
@@ -265,6 +266,10 @@ for c13_site in "${c13_sites[@]}"; do
 	elif ! grep -q '\.deep-review' "$c13_site" || ! grep -q '\.review-plan' "$c13_site"; then
 		fail "(C13) $c13_name is missing one arm of the mapping (.deep-review / .review-plan)"
 	else
+		if ! grep -qF 'scripts/render-lens-prompts.py        --skill choices' "$c13_site"; then
+			fail "(C13) $c13_name does not name the renderer as a mapping site"
+			continue
+		fi
 		pass "(C13) $c13_name cross-references the mapping and carries both arms"
 	fi
 done

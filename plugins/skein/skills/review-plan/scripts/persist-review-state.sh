@@ -160,20 +160,21 @@ if ! printf '%s' "$input" | jq -e 'has("summary") and has("findings") and has("r
 fi
 
 ROOT_DIR="$(persist_root_dir)"
-# SKILL->STATE-DIR MAPPING (4 sites). The same skill -> state-directory mapping
+# SKILL->STATE-DIR MAPPING (5 sites). The same skill -> state-directory mapping
 # (.deep-review for deep-review, .review-plan for review-plan) is spelled out in
-# FOUR places, deliberately NOT consolidated: they differ in root source
+# FIVE places, deliberately NOT consolidated: they differ in root source
 # ($AF_COMMON_ROOT vs an explicit argument) and in failure exit code (2 vs
-# 1), so merging them would be a behaviour change at four call sites for no
-# functional gain. A NEW SKILL must therefore be registered in all four:
+# 1), and the renderer is Python and cannot source a shell library. A NEW SKILL
+# must therefore be registered in all five:
 #   scripts/lib/lens-common.sh         persist_lens_state_dir  (per-run lens attempt dirs)
 #   scripts/lib/auto-fix-common.sh     af_manifest_dir         (auto-fix manifests)
 #   scripts/persist-deep-review-state.sh  OUT_DIR
 #   scripts/persist-review-state.sh       OUT_DIR
+#   scripts/render-lens-prompts.py        --skill choices, run_directory
 #
-# Guarded by tests/parity/test-state-dir-registration.sh (R11/F13): the four
+# Guarded by tests/parity/test-state-dir-registration.sh (R11/F13): the five
 # sites must list an IDENTICAL skill set. The non-consolidation above is a
-# decision, not a licence to register a new skill in only three of them.
+# decision, not a licence to register a new skill in only some of them.
 OUT_DIR="$ROOT_DIR/.review-plan"
 OUT_PATH="$OUT_DIR/latest-$HARNESS.json"
 

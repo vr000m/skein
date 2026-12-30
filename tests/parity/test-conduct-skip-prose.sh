@@ -9,6 +9,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 pass_count=0
 fail_count=0
 
@@ -151,10 +153,10 @@ check_dev_plan_skill() {
 	has "$(cat "$path")" 'after tests pass or are explicitly skipped under `--no-tests`' "$label: dev-plan SKILL.md Validation cmd covers --no-tests"
 }
 
-check_mirror claude "$ROOT_DIR/plugins/skein/skills/conduct/SKILL.md"
-check_mirror codex "$ROOT_DIR/plugins/skein-codex/skills/conduct/SKILL.md"
-check_dev_plan_skill claude "$ROOT_DIR/plugins/skein/skills/dev-plan/SKILL.md"
-check_dev_plan_skill codex "$ROOT_DIR/plugins/skein-codex/skills/dev-plan/SKILL.md"
+check_mirror claude "$SKILL_VIEW/plugins/skein/skills/conduct/SKILL.md"
+check_mirror codex "$SKILL_VIEW/plugins/skein-codex/skills/conduct/SKILL.md"
+check_dev_plan_skill claude "$SKILL_VIEW/plugins/skein/skills/dev-plan/SKILL.md"
+check_dev_plan_skill codex "$SKILL_VIEW/plugins/skein-codex/skills/dev-plan/SKILL.md"
 check_template claude "$ROOT_DIR/plugins/skein/skills/dev-plan/template.md"
 check_template codex "$ROOT_DIR/plugins/skein-codex/skills/dev-plan/template.md"
 check_template pi "$ROOT_DIR/plugins/skein-pi/skills/dev-plan/references/template.md"

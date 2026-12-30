@@ -19,6 +19,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 RENDERER="$ROOT_DIR/scripts/render-report.py"
 HOOK="$ROOT_DIR/scripts/report-hook.sh"
 FIX="$ROOT_DIR/tests/gauntlet/fixtures/render-report"
@@ -385,10 +387,10 @@ cat >"$APPLIED_ENV" <<'JSON'
 JSON
 APPLIED_MANIFEST="$SANDBOX/auto-fix-manifest.json"
 printf '%s\n' '[{"kind":"docstring_typo","file":"x.py","line":3,"status":"applied","commit_sha":"c","before_sha":"b"}]' >"$APPLIED_MANIFEST"
-for applied_md in "$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md" "$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"; do
+for applied_md in "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" "$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"; do
 	applied_prog="$(awk '
 		index($0, "jq -r --slurpfile env \"$report_envelope\" '\''") { f = 1; next }
-		f && index($0, "'\'' \"<manifest path>\" >> \"$report_keys\"") { exit }
+		f && index($0, "'\'' '\''<manifest path>'\'' >> \"$report_keys\"") { exit }
 		f { print }
 	' "$applied_md")"
 	applied_label="${applied_md#"$ROOT_DIR"/}"

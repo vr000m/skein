@@ -12,6 +12,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 WRITER="$REPO_ROOT/plugins/skein/skills/review-plan/scripts/write-review-marker.py"
 MARKER_LIB="$REPO_ROOT/scripts"
 CHECK="$REPO_ROOT/scripts/check-decisions.sh"
@@ -321,7 +323,7 @@ expect_text() {
 
 check_mirror() {
 	local name="$1" plugin="$2" check_path="$3"
-	local skill="$REPO_ROOT/plugins/$plugin/skills/update-docs/SKILL.md"
+	local skill="$SKILL_VIEW/plugins/$plugin/skills/update-docs/SKILL.md"
 	if [[ ! -f "$skill" ]]; then
 		fail "$name: $skill does not exist"
 		return
@@ -480,7 +482,7 @@ run_marker_classifier() {
 		promotion && /^   python3 .*- "\$PLAN" / { on = 1 }
 		on { print substr($0, 4) }
 		on && /^   PY$/ { exit }
-	' "$skill_dir/SKILL.md" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$REPO_ROOT/plugins/$plugin#g")"
+	' "$SKILL_VIEW/plugins/$plugin/skills/update-docs/SKILL.md" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$REPO_ROOT/plugins/$plugin#g")"
 	if [[ -z "$script" ]]; then
 		fail "$name: no marker classifier block in update-docs"
 		return
@@ -521,7 +523,7 @@ preflight_fence() {
 		promotion && /^   ```$/ && !code { code = 1; next }
 		code && /^   ```$/ { exit }
 		code { print substr($0, 4) }
-	' "$REPO_ROOT/plugins/$1/skills/update-docs/SKILL.md" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$REPO_ROOT/plugins/$1#g"
+	' "$SKILL_VIEW/plugins/$1/skills/update-docs/SKILL.md" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$REPO_ROOT/plugins/$1#g"
 }
 # preflight_run <plugin> <root> <target line>...: runs the fence in <root>
 # with its four template target lines replaced by the given lines; sets rc.
@@ -587,7 +589,7 @@ run_preflight() {
 # the deliberate harness differences: the path anchor and Codex's sandbox
 # writability sentence.
 promotion_text() {
-	awk '/^## Decision Promotion$/{on=1} on && /^## Phase 5/{exit} on' "$REPO_ROOT/plugins/$1/skills/update-docs/SKILL.md" |
+	awk '/^## Decision Promotion$/{on=1} on && /^## Phase 5/{exit} on' "$SKILL_VIEW/plugins/$1/skills/update-docs/SKILL.md" |
 		sed -e 's#"\${CLAUDE_PLUGIN_ROOT}/skills/update-docs/scripts/check-decisions.sh"#<check>#g' \
 			-e 's#"\$SKILL_DIR"/scripts/check-decisions.sh#<check>#g' \
 			-e 's#"\${CLAUDE_PLUGIN_ROOT}/skills/update-docs/scripts"#<scripts>#g' \
@@ -737,7 +739,7 @@ classifier_script() {
 		promotion && /^   python3 .*- "\$PLAN" / { on = 1 }
 		on { print substr($0, 4) }
 		on && /^   PY$/ { exit }
-	' "$REPO_ROOT/plugins/$1/skills/update-docs/SKILL.md" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$REPO_ROOT/plugins/$1#g"
+	' "$SKILL_VIEW/plugins/$1/skills/update-docs/SKILL.md" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$REPO_ROOT/plugins/$1#g"
 }
 
 # run_marker_integrity <name> <plugin>: step 7's rule (accept only `valid`
@@ -858,7 +860,7 @@ gate_fence() {
 		gate && /^```/ && !code { code = 1; next }
 		code && /^```$/ { exit }
 		code { print }
-	' "$REPO_ROOT/plugins/$1/skills/update-docs/SKILL.md" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$REPO_ROOT/plugins/$1#g"
+	' "$SKILL_VIEW/plugins/$1/skills/update-docs/SKILL.md" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$REPO_ROOT/plugins/$1#g"
 }
 
 # run_gate_containment <name> <plugin>: round 8 (I1). Contract: the Plan Name
@@ -871,7 +873,7 @@ gate_fence() {
 # over a real plan it exits 0 and the classifier runs.
 run_gate_containment() {
 	local name="$1" plugin="$2" skill whole gate_end check_at fence_at at needle ok=1 fence root shape rc out
-	skill="$REPO_ROOT/plugins/$plugin/skills/update-docs/SKILL.md"
+	skill="$SKILL_VIEW/plugins/$plugin/skills/update-docs/SKILL.md"
 	whole="$(cat "$skill")"
 	check_at="$(offset_of "$whole" "Check the plan's own file name against")"
 	fence_at="$(offset_of "$whole" "--targets-file - <<'SKEIN_TARGETS'")"
@@ -967,7 +969,7 @@ run_link_only_guard() {
 # run_link_only_guard_pi: Pi's wording of the same link-only contract.
 run_link_only_guard_pi() {
 	local text ok=1 needle
-	text="$(cat "$REPO_ROOT/plugins/skein-pi/skills/update-docs/SKILL.md")"
+	text="$(cat "$SKILL_VIEW/plugins/skein-pi/skills/update-docs/SKILL.md")"
 	for needle in \
 		'a link-only offer lists its existing record in place of the new record' \
 		'offer nothing unless it still exists and its `Source plan` is still this plan' \
@@ -1011,31 +1013,31 @@ if [[ "$mirror" == claude || "$mirror" == both ]]; then
 	check_mirror claude skein '"${CLAUDE_PLUGIN_ROOT}/skills/update-docs/scripts/check-decisions.sh"'
 	run_marker_classifier claude skein
 	run_preflight claude skein
-	run_write_order claude "$REPO_ROOT/plugins/skein/skills/update-docs/SKILL.md" '6. **Write exactly the approved offer'
+	run_write_order claude "$SKILL_VIEW/plugins/skein/skills/update-docs/SKILL.md" '6. **Write exactly the approved offer'
 	run_marker_integrity claude skein
-	run_name_rule claude "$REPO_ROOT/plugins/skein/skills/update-docs/SKILL.md"
-	run_gate_first claude "$REPO_ROOT/plugins/skein/skills/update-docs/SKILL.md" '"$PLAN"' '--targets-file' 'SKEIN_TARGETS' 'python3 -I -B -S' 'use the marker classifier below' '## Decision Promotion'
-	run_contain_after_approval claude "$REPO_ROOT/plugins/skein/skills/update-docs/SKILL.md" "${CC_STEP5[@]}"
+	run_name_rule claude "$SKILL_VIEW/plugins/skein/skills/update-docs/SKILL.md"
+	run_gate_first claude "$SKILL_VIEW/plugins/skein/skills/update-docs/SKILL.md" '"$PLAN"' '--targets-file' 'SKEIN_TARGETS' 'python3 -I -B -S' 'use the marker classifier below' '## Decision Promotion'
+	run_contain_after_approval claude "$SKILL_VIEW/plugins/skein/skills/update-docs/SKILL.md" "${CC_STEP5[@]}"
 	run_gate_containment claude skein
-	run_gate_first pi "$REPO_ROOT/plugins/skein-pi/skills/update-docs/SKILL.md" '--targets-file' 'SKEIN_TARGETS' 'python3 -I -B -S' 'run the step 3 preflight' '## 1. Gather bounded evidence' '## 4. Decision Promotion'
-	run_contain_after_approval pi "$REPO_ROOT/plugins/skein-pi/skills/update-docs/SKILL.md" '4. After approval' '5. Write exactly' \
+	run_gate_first pi "$SKILL_VIEW/plugins/skein-pi/skills/update-docs/SKILL.md" '--targets-file' 'SKEIN_TARGETS' 'python3 -I -B -S' 'run the step 3 preflight' '## 1. Gather bounded evidence' '## 4. Decision Promotion'
+	run_contain_after_approval pi "$SKILL_VIEW/plugins/skein-pi/skills/update-docs/SKILL.md" '4. After approval' '5. Write exactly' \
 		'first re-run the step 3 `--targets-file` preflight over the same paths, before re-reading the live source plan or any offered target' \
 		'Then re-read the live source plan' 'compare them byte-for-byte' '`marker.classify_marker(plan)`'
-	run_write_order pi "$REPO_ROOT/plugins/skein-pi/skills/update-docs/SKILL.md" '5. Write exactly the individually approved offer'
-	run_name_rule pi "$REPO_ROOT/plugins/skein-pi/skills/update-docs/SKILL.md"
-	run_step1_guard pi "$(cat "$REPO_ROOT/plugins/skein-pi/skills/update-docs/SKILL.md")" 'Read files only with your read tool, never with a shell command'
-	run_step1_containment pi "$(awk '/^## 4\. Decision Promotion/{on=1} on' "$REPO_ROOT/plugins/skein-pi/skills/update-docs/SKILL.md" | sed 's/^1\. Verify the live source path/1. Gather candidates: verify the live source path/')" '`ls -1A -- docs/decisions`' 'Then read the plan.'
+	run_write_order pi "$SKILL_VIEW/plugins/skein-pi/skills/update-docs/SKILL.md" '5. Write exactly the individually approved offer'
+	run_name_rule pi "$SKILL_VIEW/plugins/skein-pi/skills/update-docs/SKILL.md"
+	run_step1_guard pi "$(cat "$SKILL_VIEW/plugins/skein-pi/skills/update-docs/SKILL.md")" 'Read files only with your read tool, never with a shell command'
+	run_step1_containment pi "$(awk '/^## 4\. Decision Promotion/{on=1} on' "$SKILL_VIEW/plugins/skein-pi/skills/update-docs/SKILL.md" | sed 's/^1\. Verify the live source path/1. Gather candidates: verify the live source path/')" '`ls -1A -- docs/decisions`' 'Then read the plan.'
 	run_link_only_guard_pi
 fi
 if [[ "$mirror" == codex || "$mirror" == both ]]; then
 	check_mirror codex skein-codex '"$SKILL_DIR"/scripts/check-decisions.sh'
 	run_marker_classifier codex skein-codex
 	run_preflight codex skein-codex
-	run_write_order codex "$REPO_ROOT/plugins/skein-codex/skills/update-docs/SKILL.md" '6. **Write exactly the approved offer'
+	run_write_order codex "$SKILL_VIEW/plugins/skein-codex/skills/update-docs/SKILL.md" '6. **Write exactly the approved offer'
 	run_marker_integrity codex skein-codex
-	run_name_rule codex "$REPO_ROOT/plugins/skein-codex/skills/update-docs/SKILL.md"
-	run_gate_first codex "$REPO_ROOT/plugins/skein-codex/skills/update-docs/SKILL.md" '"$PLAN"' '--targets-file' 'SKEIN_TARGETS' 'python3 -I -B -S' 'use the marker classifier below' '## Decision Promotion'
-	run_contain_after_approval codex "$REPO_ROOT/plugins/skein-codex/skills/update-docs/SKILL.md" "${CC_STEP5[@]}"
+	run_name_rule codex "$SKILL_VIEW/plugins/skein-codex/skills/update-docs/SKILL.md"
+	run_gate_first codex "$SKILL_VIEW/plugins/skein-codex/skills/update-docs/SKILL.md" '"$PLAN"' '--targets-file' 'SKEIN_TARGETS' 'python3 -I -B -S' 'use the marker classifier below' '## Decision Promotion'
+	run_contain_after_approval codex "$SKILL_VIEW/plugins/skein-codex/skills/update-docs/SKILL.md" "${CC_STEP5[@]}"
 	run_gate_containment codex skein-codex
 fi
 
@@ -1047,7 +1049,7 @@ fi
 # as one command with the inline first line and classifies the plan.
 # shellcheck disable=SC2016  # literal skill text
 for plugin in skein skein-codex skein-pi; do
-	md="$REPO_ROOT/plugins/$plugin/skills/update-docs/SKILL.md"
+	md="$SKILL_VIEW/plugins/$plugin/skills/update-docs/SKILL.md"
 	if [[ $plugin == skein-pi ]]; then
 		inline="Pass the gated plan's path inline in that same command (\`PLAN='docs/dev_plans/<name>'\` on its first line, or the path as a literal argument): separate shell calls share no state"
 	else
@@ -1061,7 +1063,7 @@ for plugin in skein skein-codex skein-pi; do
 	fi
 done
 for plugin in skein skein-codex; do
-	md="$REPO_ROOT/plugins/$plugin/skills/update-docs/SKILL.md"
+	md="$SKILL_VIEW/plugins/$plugin/skills/update-docs/SKILL.md"
 	script="$(awk '/^   python3 -I -B -S - "\$PLAN" /{on=1} on{sub(/^   /, ""); print} on && /^PY$/{exit}' "$md")"
 	got="$(cd "$tmp" && SKILL_DIR="$REPO_ROOT/plugins/$plugin/skills/update-docs" CLAUDE_PLUGIN_ROOT="$REPO_ROOT/plugins/skein" \
 		bash -e <<<"PLAN='$tmp/valid.md'"$'\n'"$script" 2>&1 | head -n 1)" || true

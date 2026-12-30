@@ -27,9 +27,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 IMPLEMENTER_PROMPT="$ROOT_DIR/plugins/skein/skills/conduct/implementer-prompt.md"
 TEST_WRITER_PROMPT="$ROOT_DIR/plugins/skein/skills/conduct/test-writer-prompt.md"
-SKILL_MD="$ROOT_DIR/plugins/skein/skills/conduct/SKILL.md"
+SKILL_MD="$SKILL_VIEW/plugins/skein/skills/conduct/SKILL.md"
 
 pass_count=0
 fail_count=0

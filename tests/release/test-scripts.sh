@@ -876,7 +876,7 @@ code=$?
 # lines before an otherwise validly-bound marker still compared `ok`, because
 # `trim_edges` later trims the resulting stray trailing blank line away,
 # making the two-blank-line body byte-identical, post-comparison, to the
-# one-blank-line body SKILL.md:168 actually requires.
+# one-blank-line body references/step-3-compose.md actually requires.
 mkdir -p "$TMP/sep-bodies" && cp "$FIX/templated/bodies/"*.lf.md "$TMP/sep-bodies/"
 awk '/^<!-- release-template-sha:/ { print ""; print; next } { print }' \
 	"$FIX/templated/bodies/v1.0.0.lf.md" >"$TMP/sep-bodies/v1.0.0.lf.md"

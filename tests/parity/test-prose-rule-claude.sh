@@ -7,7 +7,9 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SK="$REPO_ROOT/plugins/skein/skills"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
+SK="$SKILL_VIEW/plugins/skein/skills"
 GAUNTLET="$SK/review-gauntlet/SKILL.md"
 DEEP="$SK/deep-review/SKILL.md"
 PLAN="$SK/review-plan/SKILL.md"

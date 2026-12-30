@@ -27,7 +27,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
-SKILL_MD="$ROOT_DIR/plugins/skein/skills/conduct/SKILL.md"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+SKILL_MD="$SKILL_VIEW/plugins/skein/skills/conduct/SKILL.md"
 
 pass_count=0
 fail_count=0
@@ -205,7 +207,7 @@ for route in 'Step 9a intermediate phase summary' 'Step 9b hard-stop handback' '
 	fi
 done
 
-CODEX_SKILL_MD="$ROOT_DIR/plugins/skein-codex/skills/conduct/SKILL.md"
+CODEX_SKILL_MD="$SKILL_VIEW/plugins/skein-codex/skills/conduct/SKILL.md"
 require_file "$CODEX_SKILL_MD" || exit 1
 codex_chain="$(section "$CODEX_SKILL_MD" '## Review Gauntlet Auto-Chain')"
 codex_completion="$(section "$CODEX_SKILL_MD" '## Completion Handback')"
@@ -223,7 +225,7 @@ if [[ -n "$codex_chain_line" && -n "$codex_done_line" && "$codex_done_line" -gt 
 else
 	fail "Codex: the pointer must appear once, in a top-level ## Completion Handback after the auto-chain"
 fi
-for mirror_md in "$SKILL_MD" "$CODEX_SKILL_MD" "$ROOT_DIR/plugins/skein-pi/skills/conduct/SKILL.md"; do
+for mirror_md in "$SKILL_MD" "$CODEX_SKILL_MD" "$SKILL_VIEW/plugins/skein-pi/skills/conduct/SKILL.md"; do
 	if [[ "$(grep -cxF '## Completion Handback' "$mirror_md")" -eq 1 ]] &&
 		! grep -qE '^#+ Completion pointer$|^#{3,} Completion Handback$' "$mirror_md"; then
 		pass "$(basename "$(dirname "$(dirname "$(dirname "$mirror_md")")")"): one top-level ## Completion Handback heading"

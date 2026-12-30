@@ -2,11 +2,17 @@
 
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = ROOT / "plugins/skein-codex/skills/review-gauntlet"
-SKILL = (SKILL_DIR / "SKILL.md").read_text()
+# The split skill is read with its references expanded in place.
+SKILL = subprocess.check_output(
+    [sys.executable, ROOT / "scripts/assemble-skill.py", SKILL_DIR / "SKILL.md"],
+    text=True,
+)
 DISPATCH = (SKILL_DIR / "worker-dispatch.md").read_text()
 
 

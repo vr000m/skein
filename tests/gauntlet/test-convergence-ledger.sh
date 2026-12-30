@@ -24,6 +24,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 LEDGER_SCRIPT="$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/convergence-ledger.sh"
 CLAUDE_COMMON="$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/gauntlet-common.sh"
 CODEX_LEDGER_SCRIPT="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/lib/convergence-ledger.sh"
@@ -2688,8 +2690,8 @@ done
 ut_copies="$(grep -l 'ls-files -- ":(icase,literal)' \
 	"$ROOT_DIR"/plugins/skein/skills/review-gauntlet/lib/*.sh \
 	"$ROOT_DIR"/plugins/skein-codex/skills/review-gauntlet/lib/*.sh \
-	"$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md" \
-	"$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md" 2>/dev/null | sed "s#^$ROOT_DIR/##" | sort | tr '\n' ' ')"
+	"$SKILL_VIEW/plugins/skein/skills/review-gauntlet/SKILL.md" \
+	"$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md" 2>/dev/null | sed "s#^$ROOT_DIR/##" | sort | tr '\n' ' ')"
 assert_eq "$ut_copies" "plugins/skein-codex/skills/review-gauntlet/lib/state-path-guard.sh plugins/skein/skills/review-gauntlet/lib/state-path-guard.sh " \
 	"R2-UT-one-copy: the scrubbed-Git trackedness query lives only in state-path-guard.sh"
 
@@ -2765,8 +2767,8 @@ done
 ut_direct="$(grep -l 'gauntlet_path_is_untracked "' \
 	"$ROOT_DIR"/plugins/skein/skills/review-gauntlet/lib/*.sh \
 	"$ROOT_DIR"/plugins/skein-codex/skills/review-gauntlet/lib/*.sh \
-	"$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md" \
-	"$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md" 2>/dev/null |
+	"$SKILL_VIEW/plugins/skein/skills/review-gauntlet/SKILL.md" \
+	"$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md" 2>/dev/null |
 	grep -v '/state-path-guard\.sh$' | sed "s#^$ROOT_DIR/##" | sort | tr '\n' ' ')"
 assert_eq "$ut_direct" "plugins/skein-codex/skills/review-gauntlet/lib/convergence-ledger.sh plugins/skein/skills/review-gauntlet/lib/convergence-ledger.sh " \
 	"R3-W-one-composition: no write site assembles the safe-to-write predicate itself"
@@ -2823,7 +2825,7 @@ UT_WRITE_ANCHORS=(
 	'> "$claimed_keys_file"'
 	'`--prepare-round` also copies `open-guardrail8.jsonl`'
 )
-for ut_skill in "$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md" "$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"; do
+for ut_skill in "$SKILL_VIEW/plugins/skein/skills/review-gauntlet/SKILL.md" "$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md"; do
 	ut_label="claude"
 	[[ "$ut_skill" == */skein-codex/* ]] && ut_label="codex"
 	ut_missing=""

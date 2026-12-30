@@ -15,8 +15,9 @@
 # request — and the worker reports NESTED_SPAWN_WORKED, the child actually ran
 # on that tier. First confirmed 2026-07-04 (child ran on claude-haiku-4-5).
 #
-# Caveat this check also surfaces: the Task tool has no per-call `effort`
-# argument, so a nested subagent inherits the worker session's effort. fan-out.sh
+# Caveat this check also surfaces: before Claude Code 2.1.292 the Agent tool had
+# no per-call `effort` argument, so a nested subagent inherits the worker
+# session's effort. fan-out.sh
 # launches the worker at `--effort medium`, so the test-writer runs sonnet/medium
 # (model per-call, effort inherited). This script asserts model-honoring only.
 #

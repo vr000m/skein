@@ -849,8 +849,8 @@ else
 fi
 
 run_capture out rc group_run "$log" just ci-group py313
-if [[ "$rc" -eq 0 && "$(grep -c 'pytest-tests py=3.13' "$log")" -eq 1 && "$(grep -c 'python -m pytest tests/gauntlet' "$log")" -eq 2 ]]; then
-	pass "pytest-py313-tests runs its three commands on 3.13, nested pytest-tests included"
+if [[ "$rc" -eq 0 && "$(grep -c 'pytest-tests py=3.13' "$log")" -eq 1 && "$(grep -c 'python -m pytest tests/gauntlet' "$log")" -eq "$(grep -c . <<<"$gauntlet_a_pytest")" ]]; then
+	pass "pytest-py313-tests runs its commands on 3.13, nested pytest-tests included"
 else
 	fail "py313 group: rc=$rc log=$(cat "$log") out=$out"
 fi

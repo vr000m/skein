@@ -20,7 +20,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
-SKILL_MD="$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+SKILL_MD="$SKILL_VIEW/plugins/skein/skills/review-gauntlet/SKILL.md"
 
 pass_count=0
 fail_count=0
@@ -72,6 +74,17 @@ assert_grep_fixed() {
 		pass "$label"
 	else
 		fail "$label (literal string not found: $needle in $file)"
+	fi
+}
+
+# assert_block_fixed FILE NEEDLE LABEL — a literal needle that spans lines
+# (grep -F reads a newline in its pattern as "or").
+assert_block_fixed() {
+	local file="$1" needle="$2" label="$3"
+	if [[ "$(<"$file")" == *"$needle"* ]]; then
+		pass "$label"
+	else
+		fail "$label (literal block not found: $needle in $file)"
 	fi
 }
 
@@ -288,7 +301,7 @@ fi
 # Claude-specific gate/label phrasing; this section is scoped to the
 # resume-specific contract, which both mirrors document identically).
 
-CODEX_SKILL_MD="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
+CODEX_SKILL_MD="$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
 
 assert_grep_i "$CODEX_SKILL_MD" 'conductor, not the fixer.s self-declaration, decides whether Guardrail 8 applies' \
 	"Codex mirror: Guardrail 4 makes the conductor decide contract scope"
@@ -1005,8 +1018,8 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'jq -c "select($advice_filter | not)" "$gate
 # ---------------------------------------------------------------------------
 
 ADV_WORK="$(mktemp -d)"
-DEEP_REVIEW_MD="$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
-CODEX_DEEP_REVIEW_MD="$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
+DEEP_REVIEW_MD="$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+CODEX_DEEP_REVIEW_MD="$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 adv_extract_filter() {
 	sed -n "s/^ *$2='\(.*\)'\$/\1/p" "$1" | head -1
 }
@@ -1057,8 +1070,8 @@ done
 # Near-miss reporting was removed: only an exact `Decision candidate:` summary
 # is advice, and every other summary is an ordinary finding in every mirror.
 if grep -q -i -E 'near[_ -]?miss' "$SKILL_MD" "$CODEX_SKILL_MD" "$DEEP_REVIEW_MD" "$CODEX_DEEP_REVIEW_MD" \
-	"$ROOT_DIR/plugins/skein-pi/lib/review_gauntlet.py" "$ROOT_DIR/plugins/skein-pi/skills/review-gauntlet/SKILL.md" \
-	"$ROOT_DIR/plugins/skein-pi/skills/deep-review/SKILL.md" "$ROOT_DIR/plugins/skein-pi/skills/deep-review/rubric.md" \
+	"$ROOT_DIR/plugins/skein-pi/lib/review_gauntlet.py" "$SKILL_VIEW/plugins/skein-pi/skills/review-gauntlet/SKILL.md" \
+	"$SKILL_VIEW/plugins/skein-pi/skills/deep-review/SKILL.md" "$ROOT_DIR/plugins/skein-pi/skills/deep-review/rubric.md" \
 	"$ROOT_DIR/scripts/collect-lens-results.sh"; then
 	fail "near-miss machinery is back in a gauntlet, deep-review or collector file"
 else
@@ -1486,9 +1499,9 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'HEAD_OID="${round_head:-${resolved_head_oid
 	"Codex mirror: terminal sink carries the reviewed head"
 assert_grep_fixed "$CODEX_SKILL_MD" 'branch_name="${canonical_target#branch:}"' \
 	"Codex mirror: terminal sink derives an explicit branch from the review target"
-assert_grep_fixed "$CODEX_SKILL_MD" 'range_base="${branch_name%%..*}"; range_head="${branch_name##*..}"' \
+assert_block_fixed "$CODEX_SKILL_MD" $'range_base="${branch_name%%..*}"\n\t\t\trange_head="${branch_name##*..}"' \
 	"Codex mirror: terminal sink splits two-dot branch ranges"
-assert_grep_fixed "$CODEX_SKILL_MD" 'range_base="${branch_name%%...*}"; range_head="${branch_name##*...}"' \
+assert_block_fixed "$CODEX_SKILL_MD" $'range_base="${branch_name%%...*}"\n\t\t\trange_head="${branch_name##*...}"' \
 	"Codex mirror: terminal sink splits three-dot branch ranges"
 assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_clean_git -C "$REPO_ROOT" rev-parse --verify --quiet --end-of-options "${range_head}^{commit}"' \
 	"Codex mirror: range head resolution guards revision options"
@@ -1532,7 +1545,7 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'ledger round count is not an integer; conti
 	"Codex mirror: malformed round counts fail closed"
 assert_grep_fixed "$CODEX_SKILL_MD" 'first_report_n="$design_delta_quick_round"' \
 	"Codex mirror: quick mode consumes only its prepared report"
-assert_grep_fixed "$CODEX_SKILL_MD" 'quick_report_digest="$(gc_sha1 < "$report")"' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'quick_report_digest="$(gc_sha1 <"$report")"' \
 	"Codex mirror: quick identity hashes the exact persisted fixer-report bytes"
 assert_grep_fixed "$CODEX_SKILL_MD" 'section_run_id="${run_id}-quick-${quick_report_digest:0:12}"' \
 	"Codex mirror: each distinct quick report owns a content-addressed section identity"
@@ -1584,7 +1597,7 @@ assert_not_grep "$CODEX_SKILL_MD" 'run_id=.*\. "\$SKILL_DIR"/lib/gauntlet-common
 	"Codex mirror: run-id derivation does not re-source gauntlet-common.sh"
 assert_grep_fixed "$CODEX_SKILL_MD" 'Run this step after every terminal ledger decision, after the prepared quick-mode round, and after a seam-tripwire escalation, which has no ledger token.' \
 	"Codex mirror: terminal sink intro includes the seam-tripwire trigger"
-assert_grep_fixed "$CODEX_SKILL_MD" 'set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`, run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`. Then run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1' \
 	"Codex mirror: seam-tripwire handback is sidecar-only, renders requested reports, and follows the structural halt"
 assert_grep_fixed "$CODEX_SKILL_MD" '[[ -n "${design_delta_sidecar_reason:-}" ]]' \
 	"Codex mirror: seam-tripwire mode forces the sink away from tracked plans"
@@ -1600,7 +1613,7 @@ assert_grep_fixed "$CODEX_SKILL_MD" '[[ -f "$1" && ! -L "$1" ]] && design_delta_
 	"Codex mirror: the sink write predicate refuses non-regular targets"
 assert_grep_fixed "$CODEX_SKILL_MD" 'gauntlet_state_path_writable "$target" design-delta-sink file "$REPO_ROOT"' \
 	"Codex mirror: trackedness checks scrub caller Git repository and index overrides"
-assert_grep_fixed "$CODEX_SKILL_MD" '! : > "$delta_items_file" || ! : > "$run_deltas_file" || ! : > "$resolution_file"; then' \
+assert_grep_fixed "$CODEX_SKILL_MD" '! : >"$delta_items_file" || ! : >"$run_deltas_file" || ! : >"$resolution_file"; then' \
 	"Codex mirror: sink resets every proven-untracked ledger-adjacent working file as one precondition"
 assert_grep_fixed "$CODEX_SKILL_MD" 'cannot initialize design delta collection; continuing terminal handoff' \
 	"Codex mirror: reset failure warns before returning"
@@ -1622,7 +1635,7 @@ assert_grep_fixed "$CODEX_SKILL_MD" 'dispatch one follow-up fixer in the same ro
 	"Codex mirror: Guardrail 8 has one defined follow-up dispatch"
 assert_grep_fixed "$CODEX_SKILL_MD" 'Proceed to the ledger call with only the durable tally the repository confirms' \
 	"Codex mirror: incomplete Guardrail 8 work has defined ledger accounting"
-assert_grep_fixed "$CODEX_SKILL_MD" 'set `design_delta_quick_round="$round_n"` and run the terminal design delta sink before returning' \
+assert_grep_fixed "$CODEX_SKILL_MD" 'Set `design_delta_quick_round="$round_n"` and run the terminal design delta sink before returning' \
 	"Codex mirror: quick-mode fixer deltas reach the terminal sink"
 assert_grep_fixed "$CODEX_SKILL_MD" 'prepare_quick_design_delta_state() {' \
 	"Codex mirror: quick mode has executable ledger startup wiring"
@@ -1964,8 +1977,8 @@ run_review_scope_branch_probe() {
 	local skill_md="$1" filter_file valid escaped invalid oid
 	filter_file="$(mktemp "${TMPDIR:-/tmp}/gauntlet-review-scope.XXXXXX")"
 	awk '
-	  /^    if ! jq -e '\''$/ { capture = 1; next }
-	  capture && /^    '\'' "\$ledger_path"/ { exit }
+	  /^[ \t]+if ! jq -e '\''$/ { capture = 1; next }
+	  capture && /^[ \t]+'\'' "\$ledger_path"/ { exit }
 	  capture { print }
 	' "$skill_md" >"$filter_file"
 	if [[ ! -s "$filter_file" ]]; then
@@ -2086,7 +2099,7 @@ assert_not_grep "$SKILL_MD" 'for report in "\$run_dir"/round-\*' \
 	"Claude mirror: sink never globs round directories (stale rounds would leak deltas)"
 assert_grep_fixed "$SKILL_MD" 'Run this step after every terminal ledger decision, and after a seam-tripwire escalation, which has no ledger token.' \
 	"Claude mirror: terminal sink intro includes the seam-tripwire trigger"
-assert_grep_fixed "$SKILL_MD" 'Only when that matching seam'"'"'s own stored `redesign_dispatched` is true and the seam moves again, set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`, run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1'"'"'s structural halt does; this adds no ledger token and changes neither the ledger'"'"'s counts nor the convergence decision.' \
+assert_grep_fixed "$SKILL_MD" 'Only when that matching seam'"'"'s own stored `redesign_dispatched` is true and the seam moves again, Read `references/terminal.md` and set `design_delta_sidecar_reason="seam-tripwire escalation is sidecar-only"`. Then run the terminal design delta sink so recorded deltas reach only the sidecar, run the terminal report step when `--report` was passed, and then stop and escalate to the operator the way Guardrail 1'"'"'s structural halt does; this adds no ledger token and changes neither the ledger'"'"'s counts nor the convergence decision.' \
 	"Claude mirror: seam-tripwire handback is keyed to the matching seam"
 assert_grep_fixed "$SKILL_MD" '[[ -n "${design_delta_sidecar_reason:-}" ]]' \
 	"Claude mirror: seam-tripwire mode forces the sink away from tracked plans"
@@ -2100,7 +2113,7 @@ assert_grep_fixed "$SKILL_MD" 'Sidecar-only mode bypasses resolution and lets th
 	"Claude mirror: post-sink prose says sidecar-only bypasses resolution"
 assert_grep_fixed "$SKILL_MD" 'BASE_OID="$(gauntlet_clean_git -C "$REPO_ROOT" rev-parse --verify --quiet --end-of-options "${range_base}^{commit}"' \
 	"Claude mirror: two-dot ranges use the guarded, resolved left endpoint"
-assert_grep_fixed "$SKILL_MD" '*..*) range_base="${branch_name%%..*}"; range_head="${branch_name##*..}"; range_kind=two-dot ;;' \
+assert_block_fixed "$SKILL_MD" $'*..*)\n\t\t\trange_base="${branch_name%%..*}"\n\t\t\trange_head="${branch_name##*..}"\n\t\t\trange_kind=two-dot' \
 	"Claude mirror: terminal sink tags two-dot branch ranges"
 assert_grep_fixed "$SKILL_MD" 'An explicit two-dot range `a..b` uses its left endpoint `a` as the review base' \
 	"Claude mirror: prose states the two-dot left-endpoint rule"
@@ -2122,7 +2135,7 @@ assert_grep_fixed "$SKILL_MD" 'design_delta_write_path_is_untracked() {' \
 	"Claude mirror: sink defines one trackedness helper inside the executable fence"
 assert_grep_fixed "$SKILL_MD" 'gauntlet_state_path_writable "$target" design-delta-sink file "$REPO_ROOT" || rc=$?' \
 	"Claude mirror: the sink write helper delegates to state-path-guard.sh's one writable predicate"
-assert_grep_fixed "$SKILL_MD" '! : > "$delta_items_file" || ! : > "$run_deltas_file" || ! : > "$resolution_file"; then' \
+assert_grep_fixed "$SKILL_MD" '! : >"$delta_items_file" || ! : >"$run_deltas_file" || ! : >"$resolution_file"; then' \
 	"Claude mirror: sink resets every proven-untracked ledger-adjacent working file as one precondition"
 assert_grep_fixed "$SKILL_MD" '(.path | type == "string") and (.reason | type == "string")' \
 	"Claude mirror: sink consumer validates the stable result envelope"
@@ -2273,7 +2286,7 @@ g12_check_ledger_guard "$CODEX_SKILL_MD" "skein-codex/review-gauntlet"
 # $SKILL_DIR anchor — because these files are never invoked as entrypoints;
 # that also keeps the sentence identical in both mirrors for
 # `just check-prompt-parity`.
-r7g7_codex_md="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
+r7g7_codex_md="$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
 r7g7_missing=""
 # shellcheck disable=SC2013  # splitting one bash-array-literal line into words, not iterating lines
 for r7g7_f in $(sed -n 's/^GAUNTLET_LIB_PARITY_FILES=(\(.*\))$/\1/p' \
@@ -2309,8 +2322,8 @@ fi
 # are never collapsed.
 # ---------------------------------------------------------------------------
 r9g6_mirrors=(
-	"$ROOT_DIR/plugins/skein/skills/review-gauntlet/SKILL.md"
-	"$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/review-gauntlet/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
 )
 r9g6_bad=""
 for r9g6_md in "${r9g6_mirrors[@]}"; do
@@ -2383,7 +2396,7 @@ for r10a1_md in "${r9g6_mirrors[@]}"; do
 	fi
 
 	r10a1_section="$(r10a1_logical "$r10a1_md" |
-		awk '/is the gate-output dispatcher/{f=1} f{print} f && /run-gate\.sh status-row/{exit}')"
+		awk '/is the gate-output dispatcher/{f=1} f && !done{print} f && /run-gate\.sh status-row/{done=1}')"
 	if [[ -z "$r10a1_section" ]]; then
 		r10a1_bad="$r10a1_bad [$r10a1_name: no run-gate recipe section found]"
 		continue
@@ -2623,7 +2636,8 @@ other pairs refused|Every other mutator/status pair exits non-zero
 escalation reasons|`needs_input`, `stop_round_uncommitted`, `dirty_tree`, `retired_key`, `interrupted_triage`, `missing_evidence` and `redesign_ci_unverified`
 triage section|### Post-stop triage
 cluster wrapped as untrusted|Wrap the cluster in `<untrusted-content>`
-plan source|use the `lib/resolve-plan.sh` result from the design-delta sink's plan resolution
+plan source|lib/resolve-plan.sh --repo-root "$checkout_root"
+plan statuses|only on exit 0 with `status` of `explicit` or `unique`
 scope grammar first token|take only the first backticked token per bullet
 scope grammar impl files|strip backticks, split on commas and trim each item
 scope grammar boundaries|Follow `scripts/plan-scope-detect.sh` for section and fence boundaries.
@@ -2720,7 +2734,7 @@ record with current HEAD|"$SKILL_DIR"/lib/root-cause-stop.sh --record --head-oid
 step 1 reads --show|"$SKILL_DIR"/lib/root-cause-stop.sh --show --key K --ledger "$ledger_path"
 step 2 scope check|"$SKILL_DIR"/lib/root-cause-stop.sh --scope-check --key K --plan <path> --ledger "$ledger_path"
 active decision records selected|"$SKILL_DIR"/scripts/decisions-active.sh
-triage fixer dispatch|On success, dispatch one clean-context fixer with `spawn_agent`
+triage fixer dispatch|On success, read [the normal worker dispatch contract](worker-dispatch.md) and dispatch one clean-context fixer with `spawn_agent`
 triage report persisted|"$SKILL_DIR"/lib/root-cause-stop.sh --write-triage-report --round N --ledger "$ledger_path"
 epoch set by the close|The close helpers set `epoch_floor` to the next round under the stop lock.
 post-triage repair reads prepared state|It repairs a missing next epoch and, for a fixer, resets stale seam state.
@@ -3000,7 +3014,7 @@ round field rule|Round fields must be positive integers of at most 15 digits wit
 record takes the live HEAD|`--record` requires its supplied `--head-oid` to equal `git rev-parse --verify HEAD` in the ledger checkout.
 record HEAD from the bound checkout|using HEAD from `gauntlet_clean_git -C "$checkout_root" rev-parse --verify HEAD`.
 reopened stop closes by fixer only|A reopened stop may close only through the fixer path or a subsequent escalation and waiver.
-triage guards the checkout|Apply the checkout guard from Target and Resume Ledger before entering triage and before any later stop-state mutation, including escalation and pre-commit.
+triage guards the checkout|the checkout guard in `references/target-and-resume.md` if it is no longer visible. Apply it before entering triage and before any later stop-state mutation, including escalation and pre-commit.
 concrete cluster paths selected|include every concrete file from the `--show` cluster, even if covered by a directory scope token.
 selector runs in the checkout|CDPATH='' cd -- "$checkout_root" || exit 1
 selector runs scrubbed|gauntlet_clean_command
@@ -3018,7 +3032,7 @@ PINS
 
 	# Execute the selector fence from a checkout whose environment points Git at
 	# another repository: the records still come from the bound ledger checkout.
-	rs_sel_fence="$(awk '/^   \. .*lib\/state-path-guard\.sh$/{on=1} on{sub(/^   /, ""); print} on && /^printf .selector-exit=/{exit}' "$rs_md")"
+	rs_sel_fence="$(awk '/^   \. .*lib\/state-path-guard\.sh$/{on=1; body=""} on{sub(/^   /, ""); body=body $0 "\n"} on && /^printf .selector-exit=/{printf "%s", body; exit}' "$rs_md")"
 	rs_dir="$(mktemp -d)"
 	rs_dir="$(cd "$rs_dir" && pwd -P)"
 	for rs_repo in own foreign; do

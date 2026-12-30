@@ -5,6 +5,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 ALLOWLIST="$ROOT_DIR/scripts/auto-fix-allowlist.json"
 
 pass_count=0
@@ -85,10 +87,10 @@ check_skill_array() {
 	local seen=0
 
 	for target in \
-		"$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md" \
-		"$ROOT_DIR/plugins/skein/skills/review-plan/SKILL.md" \
-		"$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md" \
-		"$ROOT_DIR/plugins/skein-codex/skills/review-plan/SKILL.md"; do
+		"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" \
+		"$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md" \
+		"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md" \
+		"$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md"; do
 		seen=$((seen + 1))
 		if [[ ! -f "$target" ]]; then
 			fail "$allowlist_key allowlist mirror missing: $target"

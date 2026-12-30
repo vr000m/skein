@@ -2,7 +2,8 @@
 
 **Status**: active
 **Date**: 2026-12-26
-**Applies to**: plugins/skein/skills/review-gauntlet/SKILL.md, plugins/skein-codex/skills/review-gauntlet/SKILL.md, plugins/skein/skills/review-gauntlet/lib/strict-report.jq, plugins/skein-codex/skills/review-gauntlet/lib/strict-report.jq, plugins/skein/skills/review-gauntlet/lib/publish-fixer-report.sh, plugins/skein-codex/skills/review-gauntlet/lib/publish-fixer-report.sh
+**Revised**: 2026-12-28: `Applies to` also names the step files (`references/`, `steps/`) that now hold the rules, after the split of the largest skills. The decision is unchanged: report validation still needs only `jq`. A run now needs `python3` 3.9 or newer for another reason, to render the lens prompts, so the last point under Why holds for report validation and no longer for a whole run.
+**Applies to**: plugins/skein/skills/review-gauntlet/SKILL.md, plugins/skein-codex/skills/review-gauntlet/SKILL.md, plugins/skein/skills/review-gauntlet/lib/strict-report.jq, plugins/skein-codex/skills/review-gauntlet/lib/strict-report.jq, plugins/skein/skills/review-gauntlet/lib/publish-fixer-report.sh, plugins/skein-codex/skills/review-gauntlet/lib/publish-fixer-report.sh, plugins/skein/skills/review-gauntlet/references/*, plugins/skein/skills/review-gauntlet/steps/*, plugins/skein-codex/skills/review-gauntlet/references/*, plugins/skein-codex/skills/review-gauntlet/steps/*
 **Supersedes**: none
 **Superseded by**: none
 **Source plan**: docs/dev_plans/20261220-feature-root-cause-stop-rule.md

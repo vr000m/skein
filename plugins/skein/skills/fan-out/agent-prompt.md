@@ -102,9 +102,9 @@ Write the code described in your task. Commit your work.
 
 If your task has an applicable test framework, delegate test authoring to a **separate
 clean-context test-writer subagent**: spawn it via the Task/Agent tool at
-`model: sonnet, effort: medium` (the model is set per-call and honored; effort has no
-per-call Task argument, so it is inherited from this worker's `--effort medium`
-session). Pass
+`model: sonnet, effort: medium` (set the model per call; the effort is inherited from
+this worker's `--effort medium` session, so pass it per call only if the tool takes an
+`effort` argument). Pass
 the test-writer ONLY the slice contract — the `{{TASK_DESCRIPTION}}` above plus the
 Integration Seams rows where you are the Writer (concrete import paths, symbol names,
 function signatures) — and **never your implementation diff or internal code**, so it

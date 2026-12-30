@@ -2,7 +2,8 @@
 
 **Status**: active
 **Date**: 2026-12-18
-**Applies to**: plugins/skein/skills/review-plan/SKILL.md, tests/parity/test-spawn-tiers.sh
+**Revised**: 2026-12-28: `Applies to` also names the step files (`references/`, `steps/`) that now hold the rules, after the split of the largest skills. The decision is unchanged.
+**Applies to**: plugins/skein/skills/review-plan/SKILL.md, tests/parity/test-spawn-tiers.sh, plugins/skein/skills/review-plan/references/*
 **Supersedes**: none
 **Superseded by**: none
 **Source plan**: docs/dev_plans/20261218-chore-drop-fable-tier.md

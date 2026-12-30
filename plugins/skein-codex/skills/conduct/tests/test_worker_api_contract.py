@@ -6,12 +6,18 @@ from pathlib import Path
 
 import pytest
 
+from conduct.tests._scaffold import assembled_skill
+
 SKILL_DIR = Path(__file__).resolve().parents[1]
 CLAUDE_DIR = SKILL_DIR.parents[2] / "skein" / "skills" / "conduct"
 
 
 def test_authored_conduct_has_no_obsolete_worker_api():
-    sources = [*SKILL_DIR.glob("*.md"), *SKILL_DIR.glob("*.py")]
+    sources = [
+        *SKILL_DIR.glob("*.md"),
+        *SKILL_DIR.glob("references/*.md"),
+        *SKILL_DIR.glob("*.py"),
+    ]
     for source in sources:
         text = source.read_text()
         assert "fork_context" not in text, source.name
@@ -33,7 +39,7 @@ def test_spawn_template_uses_supported_clean_context_arguments():
 
 @pytest.mark.parametrize("step", [3, 6, 7])
 def test_each_worker_route_explicitly_keeps_clean_context(step):
-    skill = (SKILL_DIR / "SKILL.md").read_text()
+    skill = assembled_skill()
     section = skill.split(f"### Step {step} —", 1)[1].split("### Step", 1)[0]
     assert 'fork_turns="none"' in section
     assert "wait_agent" in section
@@ -43,7 +49,7 @@ def test_each_worker_route_explicitly_keeps_clean_context(step):
 
 
 def test_availability_requires_spawn_and_wait_only():
-    skill = (SKILL_DIR / "SKILL.md").read_text()
+    skill = assembled_skill()
     availability = skill.split("## Delegation Availability", 1)[1].split("## ", 1)[0]
     assert "lacks `spawn_agent` or `wait_agent`" in availability
     assert "requires spawn_agent and wait_agent support." in availability

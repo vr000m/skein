@@ -20,7 +20,7 @@ check-sync:
 check-prompt-parity:
     ./scripts/check-prompt-parity.sh
 
-# Verify the trunk-resolution snippet is byte-identical across SKILL.md copies
+# Verify each form of the trunk-resolution snippet is byte-identical across its copies
 check-trunk-snippet-parity:
     ./scripts/check-trunk-snippet-parity.sh
 
@@ -89,6 +89,7 @@ parity-tests-release-preflight:
 
 parity-tests-pytest:
     uv run --with pytest python -m pytest tests/parity/test_skill_md_presence.py -q
+    uv run --with pytest python -m pytest tests/parity/test_split_skills.py -q
     uv run --with pytest python -m pytest tests/parity/test_release_skill_contract.py -q
     uv run --with pytest python -m pytest plugins/skein-codex/skills/release/tests/test_executable_policy.py -q
     uv run --with pytest python -m pytest tests/parity/test_delete_skills.py -q
@@ -105,6 +106,7 @@ gauntlet-tests: gauntlet-tests-a gauntlet-tests-b gauntlet-tests-c
 gauntlet-tests-a:
     uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
     uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
+    uv run --with pytest python -m pytest tests/gauntlet/test_auto_chain_entry.py -q
     bash tests/gauntlet/test-goal-field-schema.sh
     bash tests/gauntlet/test-goal-injection.sh
     bash tests/gauntlet/test-comment-policy-briefs.sh
@@ -140,7 +142,7 @@ gauntlet-tests-b:
 gauntlet-tests-c:
     bash tests/gauntlet/test-root-cause-stop-rule.sh
 
-# Phase 2 disk-first streamed lens results: persist-lens-result.sh (writer),
+# The lens prompt renderer, and Phase 2 disk-first streamed lens results: persist-lens-result.sh (writer),
 # collect-lens-results.sh (reader/merge), persist-deep-review-state.sh's
 # --from-collector derivation, and the deep-review/review-plan SKILL.md
 # shape assertions (both mirrors).
@@ -149,6 +151,8 @@ lens-tests:
     bash tests/lenses/test-lens-collect.sh
     bash tests/lenses/test-derived-lenses-state.sh
     bash tests/lenses/test-lens-skill-shape.sh
+    uv run --with pytest python -m pytest tests/lenses/test_render_lens_prompts.py -q
+    uv run --with pytest python -m pytest tests/lenses/test_dispatch_recipes.py -q
 
 reconciliation-tests:
     ./scripts/check-prompt-parity.sh
@@ -191,7 +195,7 @@ lint-scripts:
     #!/usr/bin/env bash
     set -euo pipefail
     . scripts/lib/ci-tools.sh
-    files=(scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh)
+    files=(scripts/*.sh scripts/lib/*.sh plugins/skein/skills/review-gauntlet/lib/*.sh plugins/skein/skills/release/lib/*.sh plugins/skein/skills/review-gauntlet/steps/*.sh plugins/skein-codex/skills/review-gauntlet/steps/*.sh plugins/skein/skills/fan-out/fan-out.sh plugins/skein-codex/skills/fan-out/fan-out.sh tests/*/*.sh)
     ci_shellcheck "${files[@]}"
     ci_shfmt -d "${files[@]}"
     ./scripts/lint-temp-paths.sh
@@ -419,10 +423,10 @@ ci-normal:
 push *ARGS:
     @/usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS bash scripts/just-push.sh "$@"
 
-# CI-only `py313` group: the two gauntlet pytest files plus `pytest-tests` on
+# CI-only `py313` group: the three gauntlet pytest files plus `pytest-tests` on
 # the extra Python. Not reachable from `ci:`; run it through `just ci-group
 # py313`, which exports UV_PYTHON=$SKEIN_CI_PY_EXTRA. Fails before pytest starts
-# when the interpreter's major.minor is not SKEIN_CI_PY_EXTRA. The two pytest
+# when the interpreter's major.minor is not SKEIN_CI_PY_EXTRA. The three pytest
 # lines are copies of gauntlet-tests-a's; tests/ci/test-ci-groups.sh fails when
 # they differ.
 pytest-py313-tests:
@@ -438,6 +442,7 @@ pytest-py313-tests:
     fi
     uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
     uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
+    uv run --with pytest python -m pytest tests/gauntlet/test_auto_chain_entry.py -q
     just pytest-tests
 
 # Full gate. This is the recipe conduct's end-of-plan CI-parity gate discovers

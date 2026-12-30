@@ -98,9 +98,9 @@
       "kind": "manual",
       "lane": "verify",
       "parent": "review-gauntlet",
-      "summary": "Built in. You run it.",
-      "detail": "Claude Code's built-in `/code-review`. The harness blocks a model from invoking it, so no skill can chain it. Run it yourself before the gauntlet.",
-      "cmd": "/code-review xhigh --fix"
+      "summary": "Built in. A separate step.",
+      "detail": "Claude Code's built-in `/code-review`. Current Claude Code versions let Claude start it, but the gauntlet has not been tested with it as a gate and does not run it. Run it separately before the gauntlet.",
+      "cmd": "/code-review high --fix"
     },
     {
       "id": "show-me",

@@ -31,10 +31,11 @@ from conduct.lock import (
 from conduct.marker import write_marker
 from conduct.parser import Phase, parse_phases
 from conduct.schema import parse_report
+from conduct.tests._scaffold import assembled_skill
 
 
 def test_documented_state_schema_matches_conductor():
-    skill = Path(conductor.__file__).with_name("SKILL.md").read_text()
+    skill = assembled_skill()
     state_section = skill.split("\n## State File\n", 1)[1].split("\n## ", 1)[0]
     state = json.loads(state_section.split("```json\n", 1)[1].split("\n```", 1)[0])
     additional_written_fields = {"completed_phases[].reviewer_findings"}

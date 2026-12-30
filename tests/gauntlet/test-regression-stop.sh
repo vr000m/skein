@@ -32,6 +32,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 LEDGER_SCRIPT="$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/convergence-ledger.sh"
 CLAUDE_COMMON="$ROOT_DIR/plugins/skein/skills/review-gauntlet/lib/gauntlet-common.sh"
 
@@ -643,7 +645,7 @@ a7_dir="$(mktemp -d)"
 cp "$a6_dir/annotated-envelope.json" "$a7_dir/annotated-envelope.json"
 
 for a7_mirror in skein skein-codex; do
-	a7_skill="$ROOT_DIR/plugins/$a7_mirror/skills/review-gauntlet/SKILL.md"
+	a7_skill="$SKILL_VIEW/plugins/$a7_mirror/skills/review-gauntlet/SKILL.md"
 	a7_script="$ROOT_DIR/plugins/$a7_mirror/skills/review-gauntlet/scripts/claimed-findings.sh"
 
 	# Runtime totality: an EMPTY manifest slurps to [null]; `$m[0] // []`

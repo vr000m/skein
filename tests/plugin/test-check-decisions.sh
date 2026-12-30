@@ -4,6 +4,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 CHECK="$REPO_ROOT/scripts/check-decisions.sh"
 
 PASS_COUNT=0
@@ -486,7 +488,7 @@ for b in "${r9_bashes[@]}"; do
 	fi
 done
 for mirror in skein skein-codex skein-pi; do
-	skill="$REPO_ROOT/plugins/$mirror/skills/update-docs/SKILL.md"
+	skill="$SKILL_VIEW/plugins/$mirror/skills/update-docs/SKILL.md"
 	# shellcheck disable=SC2016  # literal skill text
 	if grep -qF '`4` (`check-decisions.sh: CHECK-DECISIONS-INTERNAL` on stderr: the validator failed internally before it checked the plan) as `plan check failed (exit 4, internal)`' "$skill" &&
 		grep -qF 'Any other exit refuses the plan: read nothing from it' "$skill" &&

@@ -58,8 +58,12 @@ ALLOWLIST=(
 	"2|plugins/skein/skills/fan-out/fan-out.sh"
 	"2|plugins/skein-codex/skills/fan-out/fan-out.sh"
 	# Release skills: the release flow legitimately pushes the tag.
-	"15|plugins/skein/skills/release/SKILL.md"
-	"15|plugins/skein-codex/skills/release/SKILL.md"
+	"7|plugins/skein/skills/release/references/step-2-repository.md"
+	"2|plugins/skein/skills/release/references/step-4-confirm.md"
+	"6|plugins/skein/skills/release/references/step-5-tag.md"
+	"7|plugins/skein-codex/skills/release/references/step-2-repository.md"
+	"2|plugins/skein-codex/skills/release/references/step-4-confirm.md"
+	"6|plugins/skein-codex/skills/release/references/step-5-tag.md"
 	"1|plugins/skein-pi/skills/release/SKILL.md"
 )
 # The fan-out agent-prompt.md pair is checked by test-fanout-no-push.sh.
@@ -340,7 +344,7 @@ f=plugins/skein/skills/review-gauntlet/SKILL.md
 echo 'Then run git push origin main.' >>"$d/$f"
 expect_fail "push in an unlisted skill file" "$d" "$f" unlisted-file
 
-for f in plugins/skein/skills/release/SKILL.md plugins/skein-codex/skills/release/SKILL.md plugins/skein-pi/skills/release/SKILL.md; do
+for f in plugins/skein/skills/release/references/step-5-tag.md plugins/skein-codex/skills/release/references/step-5-tag.md plugins/skein-pi/skills/release/SKILL.md; do
 	d="$(fresh)"
 	append_push_to_first_line "$d" "$f"
 	expect_fail "extra push on an existing line of $f" "$d" "$f" pinned-count
@@ -437,12 +441,12 @@ else
 fi
 
 d="$(fresh)"
-f=plugins/skein/skills/release/SKILL.md
+f=plugins/skein/skills/release/references/step-5-tag.md
 echo 'Then run git -c advice.x=false push origin main.' >>"$d/$f"
 expect_fail "git -c option form push in $f" "$d" "$f" pinned-count
 
 d="$(fresh)"
-f=plugins/skein/skills/release/SKILL.md
+f=plugins/skein/skills/release/references/step-5-tag.md
 echo 'Then run git --no-pager push origin main.' >>"$d/$f"
 expect_fail "git --long-option form push in $f" "$d" "$f" pinned-count
 
@@ -458,7 +462,7 @@ expect_fail "quoted-path git -C push in an unlisted skill file" "$d" "$f" unlist
 
 for form in 'git --work-tree /x push origin main' 'git --git-dir="$D" push origin main'; do
 	d="$(fresh)"
-	f=plugins/skein-codex/skills/release/SKILL.md
+	f=plugins/skein-codex/skills/release/references/step-5-tag.md
 	echo "Then run $form." >>"$d/$f"
 	expect_fail "separate or quoted long-option value ($form) in $f" "$d" "$f" pinned-count
 done

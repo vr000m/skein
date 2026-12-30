@@ -6,6 +6,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/skein-sink-state.XXXXXX")"
 trap 'rm -rf "$WORKDIR"' EXIT
 
@@ -77,7 +79,7 @@ probe() {
 	esac
 	lib="$skill_dir/lib"
 	sink="$WORKDIR/sink-$author-$state.sh"
-	extract_sink "$skill_dir/SKILL.md" "$sink"
+	extract_sink "$SKILL_VIEW/${skill_dir#"$ROOT_DIR"/}/SKILL.md" "$sink"
 	repo="$WORKDIR/$author-$state"
 	init_fixture "$repo"
 	base="$(git -C "$repo" rev-parse main)"

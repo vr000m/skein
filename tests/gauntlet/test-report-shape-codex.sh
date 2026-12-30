@@ -5,8 +5,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
-GAUNTLET="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
-DEEP="$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+GAUNTLET="$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md"
+DEEP="$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 
 pass_count=0
 fail_count=0
@@ -74,7 +76,7 @@ has "$GAUNTLET" 'gate_out_dir="$run_dir/round-$round_n"' 'round gate output deri
 # shellcheck disable=SC2016
 has "$GAUNTLET" 'round_n="$(( $(jq -r '\''.rounds | length'\'' "$ledger_path") + 1 ))"' 'resume derives round number from ledger'
 has "$GAUNTLET" '--init --force' 'fresh run clears prior run directory through guarded init'
-has "$GAUNTLET" 'never re-initialize' 'resume preserves existing run directory'
+has "$GAUNTLET" 'reuse the selected ledger without initializing it' 'resume preserves existing run directory'
 has "$GAUNTLET" '--prepare-round' 'unfinished round is prepared before writing'
 has "$GAUNTLET" 'clears only that unfinished round' 'round preparation preserves completed rounds'
 # shellcheck disable=SC2016
@@ -152,8 +154,8 @@ has "$DEEP" 'report_args+=(--base "$BASE_COMMIT" --head "$HEAD_COMMIT")' 'known 
 has "$DEEP" 'report_args+=(--cleanup)' 'safe cleanup is passed to hook'
 has "$DEEP" 'BASE_COMMIT="<literal base commit from Step 0, or empty>"' 'base commit is rebound in the report call'
 has "$DEEP" 'HEAD_COMMIT="<literal head commit from Step 0, or empty>"' 'head commit is rebound in the report call'
-has "$DEEP" 'report_envelope="<exact captured envelope path from Step 3.5>"' 'envelope path is rebound in the report call'
-has "$DEEP" 'report_keys="<exact path printed by mktemp in the preceding step>"' 'keys path is rebound in the report call'
+has "$DEEP" "report_envelope='<exact captured envelope path from Step 3.5>'" 'envelope path is rebound in the report call'
+has "$DEEP" "report_keys='<exact path printed by mktemp in the preceding step>'" 'keys path is rebound in the report call'
 # shellcheck disable=SC2016
 assert_eq "$(count_re "$DEEP" '^[[:space:]]*"\$SKILL_DIR"/scripts/report-hook\.sh')" 1 'one deep-review hook invocation uses Codex anchor'
 # shellcheck disable=SC2016
@@ -169,7 +171,7 @@ echo '== review-gauntlet: per-finding table, round files and resume rebuild =='
 # One round-file writer paragraph per file, each guarded by the state-path guard.
 has "$GAUNTLET" 'Immediately after `--prepare-round` succeeds, capture `start_oid`' 'oids.json start_oid is written right after --prepare-round'
 has "$GAUNTLET" '$run_dir/round-$round_n/oids.json' 'the start_oid write targets round-N/oids.json'
-has "$GAUNTLET" 'add `end_oid` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
+has "$GAUNTLET" 'update `oids.json` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
 # Quick mode prepares a round it never appends, and findings-ledger.sh reads
 # oids.json only for appended rounds, so a quick oids.json has no reader.
 has "$GAUNTLET" 'Quick mode writes no `oids.json`' 'quick mode writes no oids.json for its never-appended round'

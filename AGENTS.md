@@ -19,12 +19,12 @@ just check-sync                  # canonical scripts/ <-> bundled skill scripts 
 just check-prompt-parity         # Claude vs Codex SKILL.md prompt parity (bundle skills)
 just check-trunk-snippet-parity  # trunk-resolution snippet parity
 just bundle-appliers             # Regenerate the bundled auto-fix pipeline inside each skill
-just parity-tests                # Bundle, mirror, release and workflow contracts (includes parity-tests-release-preflight)
-just gauntlet-tests              # Review gates, ledger, reports, design deltas, gate-timeout (expiry), lens-budget (scaling), regression-stop (terminal gate), finding-key (stable hash), status-row (rendering), root-cause key and per-round capture, root-cause stop rule and triage record
-just lens-tests                  # disk-first lens results: persist-lens-result + collect-lens-results + --from-collector state + deep-review/review-plan SKILL.md shape (both mirrors)
+just parity-tests                # Bundle, mirror, release and workflow contracts, and the split-skill structure (includes parity-tests-release-preflight)
+just gauntlet-tests              # Review gates, ledger, reports, design deltas, gate-timeout (expiry), lens-budget (scaling), regression-stop (terminal gate), finding-key (stable hash), status-row (rendering), root-cause key and per-round capture, root-cause stop rule and triage record, auto-chain ledger selection
+just lens-tests                  # disk-first lens results: persist-lens-result + collect-lens-results + --from-collector state + lens prompt renderer + render recipes + deep-review/review-plan SKILL.md shape (both mirrors)
 just release-script-tests         # Release library, schema, template and read-only release preflight checks
 just reconciliation-tests        # Reconciliation parity + fixture + renderer + determinism suite + review-plan state persistence + report-template lint
-just lint-scripts                # shellcheck + shfmt on scripts/ and review-gauntlet's lib/
+just lint-scripts                # shellcheck + shfmt on scripts/ and review-gauntlet's lib/ and steps/
 just plugin-tests                # Plugin-level guards + skill-script guard suites: the `git add -A` hook guard + manifest checks (incl. AGENTS.md recipe registration and the skein both-manifests-equal-version check, `test-release-manifests.sh`) + temp-path lint + fan-out slug/base-branch guards + the state-schema page's field and status lists against the code (`test-state-schema-doc.sh`) + an inherited CDPATH changing no canonical script or sourced lib (`test-scripts-cdpath.sh`)
 just noqa-probe                  # Diagnostic (not a suite member): does ~/.claude/hooks/format-on-edit.sh strip `# noqa`? Hook is sync-computer-owned
 just lint-python                 # ruff format --check + ruff check (rule set = ruff defaults at the `SKEIN_CI_RUFF` pin in `ci-tools.env`; docs/ excluded, see ruff.toml)
@@ -59,6 +59,7 @@ Requires `brew install just jq uv`. The lint recipes use `uv tool run` with the 
 ## Architecture
 
 - Edit Claude skills in `plugins/skein/skills/`, Codex skills in `plugins/skein-codex/skills/`, and Pi skills in `plugins/skein-pi/skills/`. The plugin trees are authoritative. Reinstall through the harness after changes to update a live installation.
+- Six skills (`conduct`, `deep-review`, `release`, `review-gauntlet`, `review-plan`, `update-docs`) keep a short `SKILL.md` and move step detail into `references/*.md` and `steps/*.sh` (Claude and Codex). Contract tests read the text that `scripts/assemble-skill.py` puts back together. See [split skills](docs/contributor-reference.md#split-skills-a-short-core-plus-step-files).
 - Edit canonical shared scripts under `scripts/`, register new bundles in `scripts/lib/bundle-map.sh`, and regenerate with `just bundle-appliers`. Check byte identity with `just check-sync`. Review-gauntlet's hand-authored `lib/` has a separate mirror parity contract.
 - State files (gauntlet ledger, `findings.json`, conduct state, Pi ledger and findings) are documented in [`docs/state-schema.md`](docs/state-schema.md). Change a writer's fields or statuses and that page together.
 - Keep the harness-specific path and dispatch conventions. Claude uses `${CLAUDE_PLUGIN_ROOT}/skills/<name>/scripts/` and `Agent`. Codex uses `"$SKILL_DIR"/scripts/` and `spawn_agent`. See [path-resolution details](docs/contributor-reference.md#path-resolution-idiom-harness-divergent).

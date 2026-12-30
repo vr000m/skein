@@ -7,7 +7,9 @@ set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 SKILL_DIR="$ROOT_DIR/plugins/skein-codex/skills/review-gauntlet"
-SKILL_MD="${SKILL_MD:-$SKILL_DIR/SKILL.md}"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+SKILL_MD="${SKILL_MD:-$SKILL_VIEW/plugins/skein-codex/skills/review-gauntlet/SKILL.md}"
 LIB="$SKILL_DIR/lib"
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/skein-sink-codex.XXXXXX")"
 trap 'rm -rf "$WORKDIR"' EXIT
@@ -1241,7 +1243,7 @@ else
 fi
 
 auto_scope_mutant="$WORKDIR/auto-scope-mutant.sh"
-sed 's@  if \[\[ "$auto_chain_ledger_rc" -ne 4 \]\] && ! jq -e --argjson scope "$scope_json" .*@  if false; then@' \
+sed 's@^[[:space:]]*if \[\[ "$auto_chain_ledger_rc" -ne 4 \]\] && ! jq -e --argjson scope "$scope_json" .*@  if false; then@' \
 	"$AUTO_FN" >"$auto_scope_mutant"
 if run_auto_scope_probe "$auto_scope_mutant" nonterminal; then
 	fail "mutation removing auto-chain scope comparison survived the moved-scope probe"

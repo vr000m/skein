@@ -9,6 +9,7 @@ parser can pick up the slug.
 
 | Date | Type | Name | Comp | PR | Branch | Plan |
 |------|------|------|------|----|--------|------|
+| 2026-12-28 | feature | split-largest-skills | review-skills | [#91](https://github.com/vr000m/skein/pull/91) | claude/project-thread-qhq632 | [plan](20261228-feature-split-largest-skills.md) |
 | 2026-12-20 | feature | root-cause-stop-rule | review-skills | [#88](https://github.com/vr000m/skein/pull/88) | feature/root-cause-stop-rule | [plan](20261220-feature-root-cause-stop-rule.md) |
 
 ## Planned

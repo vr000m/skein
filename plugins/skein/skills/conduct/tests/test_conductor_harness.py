@@ -30,6 +30,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
@@ -53,6 +54,19 @@ from marker import marker_is_stale, write_marker
 from runner import (
     TestResult as _TestResult,
 )  # rename — pytest tries to collect any class named Test*
+
+
+def _assembled_skill() -> str:
+    """SKILL.md with its split-out references expanded in place."""
+    root = Path(__file__).resolve().parents[5]
+    return subprocess.check_output(
+        [
+            sys.executable,
+            root / "scripts/assemble-skill.py",
+            Path(__file__).resolve().parents[1] / "SKILL.md",
+        ],
+        text=True,
+    )
 
 
 def _state_file_for(plan: Path, repo: Path) -> Path:
@@ -484,7 +498,7 @@ def test_missing_test_command_hands_back_before_spawning(repo, autonomous, capsy
     assert state["phase_index"] == 0
     resume = f"/conduct --resume {plan}" + (" --autonomous" if autonomous else "")
     assert result.next_command == f"Run: {resume}"
-    skill = Path(conductor_mod.__file__).with_name("SKILL.md").read_text()
+    skill = _assembled_skill()
     step = skill.split("### Step 2b", 1)[1].split("### Step 3", 1)[0]
     example = re.findall(r"^```text\n(.*?)\n```$", step, re.MULTILINE | re.DOTALL)
     assert len(example) == 1
@@ -657,7 +671,7 @@ def test_resume_option_cases_cover_dataclass_and_cli_contract():
         field.name for field in fields(ConductOptions)
     } == serialized | positional_or_forced | internal
 
-    skill = Path(conductor_mod.__file__).with_name("SKILL.md").read_text()
+    skill = _assembled_skill()
     documented = set(re.findall(r"^\| `(--[a-z-]+)[ `]", skill, re.MULTILINE))
     hint = next(
         line for line in skill.splitlines() if line.startswith("argument-hint:")

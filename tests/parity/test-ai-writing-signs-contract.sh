@@ -6,6 +6,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 P="$REPO_ROOT/plugins"
 CANON="$P/skein-codex/skills/content-review/references"
 
@@ -147,7 +149,7 @@ done
 # 7. update-docs and release carry the plain-writing pointer (Claude, Codex).
 for m in skein skein-codex; do
 	for s in update-docs release; do
-		f="$P/$m/skills/$s/SKILL.md"
+		f="$SKILL_VIEW/plugins/$m/skills/$s/SKILL.md"
 		rel="${f#"$REPO_ROOT"/}"
 		if grep -q 'content-review/references/ai-writing-signs.md' "$f"; then
 			pass "pointer present: $rel"
@@ -156,7 +158,7 @@ for m in skein skein-codex; do
 		fi
 	done
 	# update-docs must read the reference before the first edit step.
-	f="$P/$m/skills/update-docs/SKILL.md"
+	f="$SKILL_VIEW/plugins/$m/skills/update-docs/SKILL.md"
 	rel="${f#"$REPO_ROOT"/}"
 	pointer_line="$(grep -n 'content-review/references/ai-writing-signs.md' "$f" | head -n 1 | cut -d: -f1 || true)"
 	edit_line="$(grep -n '^[0-9]*\. Edit each document' "$f" | head -n 1 | cut -d: -f1 || true)"
@@ -212,10 +214,10 @@ done
 
 # 11. Non-delegated cross-skill pointers also use the harness anchor.
 for spec in \
-	"$P/skein-codex/skills/update-docs/SKILL.md|\"\$SKILL_DIR\"/../content-review/references/ai-writing-signs.md" \
-	"$P/skein-codex/skills/release/SKILL.md|\"\$SKILL_DIR\"/../content-review/references/ai-writing-signs.md" \
-	"$P/skein/skills/update-docs/SKILL.md|\${CLAUDE_PLUGIN_ROOT}/skills/content-review/references/ai-writing-signs.md" \
-	"$P/skein/skills/release/SKILL.md|\${CLAUDE_PLUGIN_ROOT}/skills/content-review/references/ai-writing-signs.md"; do
+	"$SKILL_VIEW/plugins/skein-codex/skills/update-docs/SKILL.md|\"\$SKILL_DIR\"/../content-review/references/ai-writing-signs.md" \
+	"$SKILL_VIEW/plugins/skein-codex/skills/release/SKILL.md|\"\$SKILL_DIR\"/../content-review/references/ai-writing-signs.md" \
+	"$SKILL_VIEW/plugins/skein/skills/update-docs/SKILL.md|\${CLAUDE_PLUGIN_ROOT}/skills/content-review/references/ai-writing-signs.md" \
+	"$SKILL_VIEW/plugins/skein/skills/release/SKILL.md|\${CLAUDE_PLUGIN_ROOT}/skills/content-review/references/ai-writing-signs.md"; do
 	IFS='|' read -r f anchor <<<"$spec"
 	rel="${f#"$REPO_ROOT"/}"
 	if grep -Fq -- "$anchor" "$f"; then

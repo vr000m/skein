@@ -17,6 +17,8 @@
 set -eu
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Split skills are read with their references expanded in place.
+SKILL_VIEW="$("$REPO_ROOT/scripts/assemble-skill.py" --view "$REPO_ROOT")"
 REAL_SCRIPT="$REPO_ROOT/scripts/check-prompt-parity.sh"
 
 if [[ ! -x "$REAL_SCRIPT" ]]; then
@@ -79,6 +81,7 @@ make_fake_root() {
 	local root="$1"
 	mkdir -p "$root/scripts" "$root/plugins/skein/skills" "$root/plugins/skein-codex/skills"
 	cp "$REAL_SCRIPT" "$root/scripts/check-prompt-parity.sh"
+	cp "$REPO_ROOT/scripts/assemble-skill.py" "$root/scripts/"
 	chmod +x "$root/scripts/check-prompt-parity.sh"
 	# ``check-prompt-parity.sh`` references scripts/reconcile-findings.sh —
 	# supply an empty stub so that check passes.
@@ -562,7 +565,7 @@ test_aggregate_parity_gate_fails_on_missing_managed_mirror_skill_md() {
 	# Seed the real managed mirror shape in an isolated repo. Only SKILL.md
 	# presence matters; every unrelated aggregate command is stubbed below.
 	for runtime in skein skein-codex; do
-		for source in "$REPO_ROOT/plugins/$runtime/skills/"*/SKILL.md; do
+		for source in "$SKILL_VIEW/plugins/$runtime/skills/"*/SKILL.md; do
 			skill="$(basename "$(dirname "$source")")"
 			mkdir -p "$tmp/plugins/$runtime/skills/$skill"
 			cp "$source" "$tmp/plugins/$runtime/skills/$skill/SKILL.md"
@@ -1150,7 +1153,7 @@ _phase4_make_fixture() {
 		plugins/skein-codex/skills/deep-review/SKILL.md \
 		plugins/skein-codex/skills/review-plan/SKILL.md; do
 		mkdir -p "$root/$(dirname "$rel")"
-		cp "$REPO_ROOT/$rel" "$root/$rel"
+		cp "$SKILL_VIEW/$rel" "$root/$rel"
 	done
 }
 

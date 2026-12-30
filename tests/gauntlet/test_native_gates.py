@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -497,7 +498,14 @@ def test_native_structured_findings_require_complete_valid_fields(change):
 
 
 def test_gauntlet_checks_pinned_input_across_review_and_mutation_boundaries():
-    skill = SOURCE.with_name("SKILL.md").read_text()
+    skill = subprocess.check_output(
+        [
+            sys.executable,
+            ROOT / "scripts/assemble-skill.py",
+            SOURCE.with_name("SKILL.md"),
+        ],
+        text=True,
+    )
     assert skill.index("native_gates.py fingerprint") < skill.index(
         "native_gates.py run"
     )

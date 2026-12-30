@@ -19,6 +19,15 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+# Split skills are read with their references expanded in place.
+assembled_view="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+SKILL_VIEW="$(mktemp -d)"
+trap 'rm -rf -- "$SKILL_VIEW"' EXIT
+cp -R "$assembled_view/plugins" "$SKILL_VIEW/plugins"
+# The renderer puts this file in front of each Codex deep-review lens. No pointer
+# names it, so the assembler leaves it out.
+codex_preamble="$ROOT_DIR/plugins/skein-codex/skills/deep-review/references/lens-preamble.md"
+cat "$codex_preamble" >>"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 
 # G4(c) derives the skill -> state-dir mapping from its OWNER rather than
 # keeping a second copy (see the group below). persist-common.sh assumes
@@ -29,10 +38,10 @@ ROOT_DIR="$(git rev-parse --show-toplevel)"
 . "$ROOT_DIR/scripts/lib/lens-common.sh"
 
 SKILLS=(
-	"$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
-	"$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
-	"$ROOT_DIR/plugins/skein/skills/review-plan/SKILL.md"
-	"$ROOT_DIR/plugins/skein-codex/skills/review-plan/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md"
 )
 
 pass_count=0
@@ -185,8 +194,8 @@ done
 # must document writing `done --status skipped` on a deliberately-skipped
 # lens's behalf.
 DEEP_REVIEW_SKILLS=(
-	"$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
-	"$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 )
 for skill_md in "${DEEP_REVIEW_SKILLS[@]}"; do
 	if ! require_file "$skill_md"; then
@@ -273,118 +282,9 @@ else
 	fail "(C15d) usage() does not state that the payload is never argv flags"
 fi
 
-# ---------------------------------------------------------------------------
-# (D4) Per-LENS-SECTION coverage of the persistence protocol.
-#
-# r2 finding #4: the persistence protocol is stated five times per mirror,
-# and the guard above (`assert_grep "$skill_md" ...`) greps the WHOLE FILE.
-# Four of the five per-lens blocks could be deleted and every assertion here
-# would still pass — a file-granular guard over a per-lens contract. The
-# duplication itself is real but restructuring three mirrors' prompt prose is
-# a prompt-behaviour-affecting change and stays QUARANTINED; the exploitable
-# half is the guard, so tighten that.
-#
-# Rule: every per-lens section must EITHER contain its own
-# `{{PERSIST_CMD}} --json-stdin <<'SKEIN_JSON'` block, OR sit under a `##`
-# parent section that contains one AND says it applies to every lens prompt
-# (the Codex deep-review mirror's `## Lens Prompts` preamble — it states the
-# protocol once, deliberately, rather than per lens).
-# ---------------------------------------------------------------------------
-
-PERSIST_BLOCK="{{PERSIST_CMD}} --json-stdin <<'SKEIN_JSON'"
-
-check_per_lens_sections() {
-	local skill_md="$1"
-	local report
-	report="$(awk -v blk="$PERSIST_BLOCK" '
-		{ lines[NR] = $0 }
-		END {
-			n = NR
-			# A markdown heading only counts OUTSIDE a fenced code block: the
-			# lens PROMPT TEMPLATES are themselves fenced and contain their own
-			# `## Lens Persistence Contract` headings, which would otherwise
-			# terminate the enclosing `#### <Name> Lens` section at its own
-			# persistence block.
-			fence = 0
-			for (i = 1; i <= n; i++) {
-				lvl[i] = 0
-				if (lines[i] ~ /^[[:space:]]*```/) { fence = 1 - fence; continue }
-				if (fence == 0 && lines[i] ~ /^#+ /) {
-					h = lines[i]; sub(/ .*$/, "", h); lvl[i] = length(h)
-				}
-			}
-			# First pass: mark every per-lens section body, so the inherit
-			# check below cannot be satisfied by ANOTHER lens section block.
-			for (i = 1; i <= n; i++) inlens[i] = 0
-			for (i = 1; i <= n; i++) {
-				if (lvl[i] < 3 || lvl[i] > 4) continue
-				t = lines[i]; sub(/^#+ /, "", t)
-				if (t !~ /Lens/) continue
-				if (t ~ /^Lens (Prompts|Model Tiers|Persistence Contract|Budget)/) continue
-				if (t ~ /^Step /) continue
-				e = n
-				for (j = i + 1; j <= n; j++)
-					if (lvl[j] > 0 && lvl[j] <= lvl[i]) { e = j - 1; break }
-				for (j = i; j <= e; j++) inlens[j] = 1
-			}
-			found = 0
-			for (i = 1; i <= n; i++) {
-				if (lvl[i] < 3 || lvl[i] > 4) continue
-				title = lines[i]; sub(/^#+ /, "", title)
-				if (title !~ /Lens/) continue
-				# Structural/preamble headings, not per-lens prompt sections.
-				if (title ~ /^Lens (Prompts|Model Tiers|Persistence Contract|Budget)/) continue
-				if (title ~ /^Step /) continue
-				found++
-				# section body: up to the next heading of the same or higher level
-				end = n
-				for (j = i + 1; j <= n; j++)
-					if (lvl[j] > 0 && lvl[j] <= lvl[i]) { end = j - 1; break }
-				ok = 0
-				for (j = i + 1; j <= end; j++)
-					if (index(lines[j], blk) > 0) { ok = 1; break }
-				if (ok) { printf "OK own %d %s\n", i, title; continue }
-				# inherit: nearest enclosing "## " section
-				p = 0
-				for (j = i - 1; j >= 1; j--) if (lvl[j] == 2) { p = j; break }
-				if (p > 0) {
-					pend = n
-					for (j = p + 1; j <= n; j++)
-						if (lvl[j] == 2) { pend = j - 1; break }
-					hasblk = 0; hasmark = 0
-					for (j = p; j <= pend; j++) {
-						if (inlens[j] == 1) continue
-						if (index(lines[j], blk) > 0) hasblk = 1
-						low = tolower(lines[j])
-						if (index(low, "every lens prompt") > 0 || index(low, "each lens prompt") > 0) hasmark = 1
-					}
-					if (hasblk && hasmark) { printf "OK inherit %d %s\n", i, title; continue }
-				}
-				printf "MISSING %d %s\n", i, title
-			}
-			if (found == 0) printf "NOSECTIONS\n"
-		}
-	' "$skill_md")"
-
-	if [[ "$report" == "NOSECTIONS" ]]; then
-		fail "(D4) no per-lens sections found in $skill_md -- the per-section guard would be vacuous"
-		return
-	fi
-	local missing
-	missing="$(printf '%s\n' "$report" | grep '^MISSING' || true)"
-	local count
-	count="$(printf '%s\n' "$report" | grep -c '^OK' || true)"
-	if [[ -n "$missing" ]]; then
-		fail "(D4) per-lens section without a reachable persistence block ($skill_md):"
-		printf '%s\n' "$missing" | sed 's/^/    /'
-	else
-		pass "(D4) all $count per-lens sections carry (or inherit) a {{PERSIST_CMD}} --json-stdin block ($skill_md)"
-	fi
-}
-
-for skill_md in "${SKILLS[@]}"; do
-	check_per_lens_sections "$skill_md"
-done
+# (D4) The greps above read a whole file, so one lens could lose its records
+# unseen. test_render_lens_prompts.py reads the rendered prompt of every lens in
+# both skills and both mirrors instead.
 
 # ---------------------------------------------------------------------------
 # Group F (Codex addendum A1, A2, A3, A4, A10) — the --continue continuation
@@ -607,7 +507,7 @@ for skill_md in "${SKILLS[@]}"; do
 		pass "G6(c) ($g6label): no bare \`--expected\` token anywhere in the file"
 	fi
 
-	# G6(d) (r4 G10 / Codex addendum, SKILL.md:189): the expected-units file
+	# G6(d) (r4 G10 / Codex addendum, references/dispatch.md): the expected-units file
 	# is IMMUTABLE across a respawn. collect-lens-results.sh derives
 	# `assigned`/`reviewed`/`unreviewed` from it, and progress records merge
 	# across every attempt -- so narrowing the file to the retry's unit list
@@ -621,7 +521,7 @@ for skill_md in "${SKILLS[@]}"; do
 	assert_grep "$skill_md" '\*\*required\*\*' \
 		"G6(e) ($g6label): the units file is marked as the required transport"
 
-	# G6(f) (Codex addendum, SKILL.md:193): every --json-file recipe in prose
+	# G6(f) (Codex addendum, references/dispatch.md): every --json-file recipe in prose
 	# names the required context flags. persist-lens-result.sh requires
 	# --root, --skill, --run-id, --lens and --attempt in EVERY mode; a recipe
 	# that shows only `--lens spec --attempt 1 --json-file <path>` exits 2 and
@@ -690,9 +590,9 @@ done
 
 f1_script="$(grep -oE -- '--argjson schema_version [0-9]+' "$ROOT_DIR/scripts/persist-deep-review-state.sh" |
 	grep -oE '[0-9]+$' | sort -u)"
-f1_claude="$(grep -oE '"schema_version": [0-9]+,' "$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md" |
+f1_claude="$(grep -oE '"schema_version": [0-9]+,' "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" |
 	grep -oE '[0-9]+' | sort -u)"
-f1_codex="$(grep -oE '"schema_version": [0-9]+,' "$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md" |
+f1_codex="$(grep -oE '"schema_version": [0-9]+,' "$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md" |
 	grep -oE '[0-9]+' | sort -u)"
 
 if [[ -z "$f1_script" ]]; then
@@ -708,7 +608,7 @@ fi
 # The compat gate must name the SAME version in prose. This is the sentence
 # that decides whether a stale state file is honoured or discarded, so a
 # bumped sample with an un-bumped gate is worse than no bump at all.
-for f1_md in "$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md" "$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"; do
+for f1_md in "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" "$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"; do
 	f1_gate="$(grep -oE 'current expected version \([0-9]+\)' "$f1_md" | grep -oE '[0-9]+' | sort -u || true)"
 	if [[ -z "$f1_gate" ]]; then
 		fail "(R11-F1b) $(basename "$(dirname "$f1_md")")/$(basename "$f1_md") in $(basename "$(dirname "$(dirname "$(dirname "$f1_md")")")") states no --continue expected-version gate"
@@ -741,10 +641,10 @@ done
 # ---------------------------------------------------------------------------
 
 f10_files=(
-	"$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
-	"$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
-	"$ROOT_DIR/plugins/skein/skills/review-plan/SKILL.md"
-	"$ROOT_DIR/plugins/skein-codex/skills/review-plan/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
+	"$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md"
+	"$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md"
 )
 
 f10_total=0
@@ -753,17 +653,15 @@ for f10_md in "${f10_files[@]}"; do
 
 	f10_count="$(grep -c '^## Lens Persistence Contract' "$f10_md" || true)"
 
-	# The Codex deep-review mirror states the contract ONCE, as an
-	# orchestrator instruction, instead of pasting a per-lens copy -- it has
-	# zero blocks by this heading, which is a different (and strictly safer)
-	# shape, not drift. Recorded here so "zero blocks" can never become the
-	# way a mirror silently loses the contract: the total-count guard below
-	# still has to be satisfied by the other three.
-	if [[ "$f10_count" -eq 0 ]]; then
-		if grep -q 'persist-lens-result.sh' "$f10_md"; then
-			pass "(R11-F10) $f10_label states the persistence contract once, not per lens — nothing to compare"
+	# Every Codex deep-review prompt opens with lens-preamble.md, so that mirror
+	# has one block and no copies to compare. The renderer refuses to run without
+	# the file, and test_render_lens_prompts.py proves that each prompt holds it.
+	if [[ "$f10_md" == */skein-codex/skills/deep-review/SKILL.md ]]; then
+		f10_openers="$(grep -l 'opens with lens-preamble.md' "${codex_preamble%/*}"/lens-*.md | wc -l | tr -d ' ')"
+		if [[ "$f10_count" -eq 1 && "$f10_openers" -eq 5 ]]; then
+			pass "(R11-F10) $f10_label: five lenses open with one shared Lens Persistence Contract block"
 		else
-			fail "(R11-F10) $f10_label has no Lens Persistence Contract blocks AND never names persist-lens-result.sh"
+			fail "(R11-F10) $f10_label: $f10_count shared blocks for $f10_openers lenses, wanted 1 for 5"
 		fi
 		continue
 	fi
@@ -820,8 +718,8 @@ fi
 # run on tests/lenses/fixtures/documentation-lens.diff is the sampled check.
 # ---------------------------------------------------------------------------
 
-DOC_LENS_MD="$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
-CODEX_DOC_LENS_MD="$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
+DOC_LENS_MD="$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+CODEX_DOC_LENS_MD="$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 DOC_LENS_FIXTURE="$ROOT_DIR/tests/lenses/fixtures/documentation-lens.diff"
 
 doc_lens_has() {
@@ -864,7 +762,7 @@ done
 # each finding it drops, not only the tuple.
 # shellcheck disable=SC2016
 if grep -q -F 'retain every finding suppressed here with its `summary`' \
-	"$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"; then
+	"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"; then
 	pass "Codex deep-review suppression keeps each dropped finding's summary for Step 5.5 keys"
 else
 	fail "Codex deep-review suppression keeps only the (file, line, category) tuple; Step 5.5 cannot key a shared tuple"
@@ -889,10 +787,10 @@ fi
 # ---------------------------------------------------------------------------
 
 DECISION_SKILLS=(
-	"review-plan:$ROOT_DIR/plugins/skein/skills/review-plan/SKILL.md"
-	"deep-review:$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"
-	"review-plan:$ROOT_DIR/plugins/skein-codex/skills/review-plan/SKILL.md"
-	"deep-review:$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md"
+	"review-plan:$SKILL_VIEW/plugins/skein/skills/review-plan/SKILL.md"
+	"deep-review:$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"
+	"review-plan:$SKILL_VIEW/plugins/skein-codex/skills/review-plan/SKILL.md"
+	"deep-review:$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 )
 
 decision_has() {
@@ -918,7 +816,7 @@ decision_lacks() {
 for dec_entry in "${DECISION_SKILLS[@]}"; do
 	dec_skill="${dec_entry%%:*}"
 	dec_md="${dec_entry#*:}"
-	dec_mirror="${dec_md#"$ROOT_DIR/plugins/"}"
+	dec_mirror="${dec_md#"$SKILL_VIEW/plugins/"}"
 	dec_mirror="${dec_mirror%%/*}"
 	require_file "$dec_md" || continue
 	dec_all="$(cat "$dec_md")"
@@ -969,8 +867,8 @@ for dec_entry in "${DECISION_SKILLS[@]}"; do
 		decision_has "$dec_arch" 'a record binds only if at least one of its `Applies to` globs matches a file changed in the diff you review; otherwise ignore it' \
 			"the architecture prompt tells the lens to ignore a record whose globs match no changed file (option b)"
 		decision_has "$dec_arch" '^\{\{DECISIONS_OMITTED\}\}$' "the architecture prompt carries the omitted-records line"
-		decision_has "$dec_all" 'then it is `Decision records omitted: N of M active records shown; coverage is partial.`' \
-			"a truncation passes its count into the prompt"
+		decision_has "$dec_all" 'is empty unless stderr carries that truncation line and the recipe passes the selection file. In that case it is `Decision records omitted: N of M active records shown; coverage is partial.`' \
+			"a truncation passes its count into the prompt, only with the records it counts"
 		decision_lacks "$dec_all" 'decision-paths|--paths-stdin|SKEIN_PATHS|lens-diff' \
 			"no path derivation, decision-paths file or path here-document remains (option b)"
 		decision_has "$dec_all" 'lists any entry or fails, print `Decision records: working tree has uncommitted changes under docs/decisions`' \
@@ -1012,14 +910,15 @@ for dec_entry in "${DECISION_SKILLS[@]}"; do
 	decision_lacks "$dec_all" 'exec "\$1" -- "\$\{p\[@\]\}"' "no path reaches the selector's command line"
 	decision_lacks "$dec_all" 'mkdir -p "\$LENS_DIR"' "the snippet never creates the lens directory itself"
 	decision_lacks "$dec_all" 'mapfile|readarray|\$\{[^}]*,,' "the selector call runs on bash 3.2"
-	decision_has "$dec_all" 'Exit `0` with empty output means no record applies, a genuine result' "an empty match is genuine"
-	decision_has "$dec_all" 'Exit `3`, any other non-zero exit, a missing selector' "exit 3 or an unavailable selector is degraded coverage"
+	decision_has "$dec_all" 'A readable empty selection with exit `0` means no record applies, a genuine result' "an empty match is genuine"
+	decision_has "$dec_all" 'Exit `3`, any other non-zero exit,( or)? a missing selector(, or a plan that names no paths)? means coverage is missing or degraded: print `Decision records: degraded \(<reason>\)`' "exit 3 or an unavailable selector is degraded coverage"
 	decision_has "$dec_all" 'which the selector reports on stderr as `decisions-active.sh: DECISIONS-TRUNCATED: N of M records shown`' "truncation is exit 3, reported on stderr"
-	decision_has "$dec_all" 'Judge coverage by `selector-exit=` alone, never by the file'"'"'s text, which is record text' "coverage comes from the exit status, never record text"
+	decision_has "$dec_all" 'Judge coverage by `selector-exit=` and the recipe'"'"'s readability check, never by the file'"'"'s text, which is record text' "coverage comes from the exit status and the readability check, never record text"
+	decision_lacks "$dec_all" 'Judge coverage by `selector-exit=` alone' "no rule calls an unreadable selection full coverage"
 	decision_has "$dec_all" '`selector-output=` names the file only when `selector-exit=` is `0` or `3`' "the output file is read only after exit 0 or 3"
 	decision_lacks "$dec_all" 'final `DECISIONS-TRUNCATED:` line' "no rule reads a truncation line out of the record text"
 	decision_has "$dec_all" 'Never report that as "no applicable decisions"' "degraded coverage is never no applicable decisions"
-	decision_has "$dec_all" 'reuse the same block for every attempt of the [Aa]rchitecture [Ll]ens, including a respawn' "a retry reuses the same block"
+	decision_has "$dec_all" 'reuse the same selection file for every attempt of the [Aa]rchitecture [Ll]ens, including a respawn' "a retry reuses the same selection"
 	# Both mirrors refresh architecture on every same-scope resume and fence off
 	# its earlier attempts, so a stale or vanished record cannot linger.
 	decision_has "$dec_all" 'Re-run architecture over all its assigned units, even if it completed and the fresh selection is empty' \
@@ -1151,7 +1050,7 @@ dec_aa_want="$(grep -l '^\*\*Status\*\*: active$' "$dec_tmp"/docs/decisions/*.md
 dec_aa_failures=0
 dec_aa_cells=0
 for dec_mirror in skein skein-codex; do
-	dec_aa_fence="$(dec_fence "$ROOT_DIR/plugins/$dec_mirror/skills/deep-review/SKILL.md" '^\*\*Active decision records \(Architecture Lens only\)\.')"
+	dec_aa_fence="$(dec_fence "$SKILL_VIEW/plugins/$dec_mirror/skills/deep-review/SKILL.md" '^\*\*Active decision records \(Architecture Lens only\)\.')"
 	for dec_shell in "${dec_shells[@]}"; do
 		dec_aa_cells=$((dec_aa_cells + 1))
 		dec_run_snippet "$dec_mirror" "$dec_aa_fence"
@@ -1165,7 +1064,7 @@ done
 [[ $dec_aa_failures -eq 0 ]] && pass "each deep-review mirror's fence yields every active record and no superseded one ($dec_aa_cells cells: mirror x shell)"
 # Reference (mutation): the same fence with a path match instead of
 # --all-active selects fewer records, so the cells above distinguish them.
-dec_aa_ref="$(dec_fence "$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md" '^\*\*Active decision records \(Architecture Lens only\)\.')"
+dec_aa_ref="$(dec_fence "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" '^\*\*Active decision records \(Architecture Lens only\)\.')"
 dec_shell=bash
 dec_run_snippet skein "${dec_aa_ref/--all-active/-- src/auth/x.py}"
 if [[ "$dec_aa_ref" == *--all-active* && "$dec_status" == 0 ]] && ! grep -q '20261101-cache-store' <<<"$dec_text"; then
@@ -1175,7 +1074,7 @@ else
 fi
 dec_exec_skill=review-plan
 for dec_mirror in skein skein-codex; do
-	selector_snippet="$(dec_fence "$ROOT_DIR/plugins/$dec_mirror/skills/review-plan/SKILL.md" '^\*\*Active decision records \(architecture lens only\)\.')"
+	selector_snippet="$(dec_fence "$SKILL_VIEW/plugins/$dec_mirror/skills/review-plan/SKILL.md" '^\*\*Active decision records \(architecture lens only\)\.')"
 	if [[ "$selector_snippet" == *mktemp* || "$selector_snippet" == *"> "* || "$selector_snippet" == *LENS_DIR* ]]; then
 		fail "$dec_mirror review-plan snippet names or redirects into an output path of its own"
 	else
@@ -1204,9 +1103,9 @@ for dec_exec_skill in deep-review review-plan; do
 	for dec_mirror in skein skein-codex; do
 		printf 'src/cache/index.py\n' >"$dec_tmp.rp-paths"
 		if [[ "$dec_exec_skill" == deep-review ]]; then
-			selector_snippet="$(dec_heredoc "$(dec_fence "$ROOT_DIR/plugins/$dec_mirror/skills/deep-review/SKILL.md" '^\*\*Active decision records \(Architecture Lens only\)\.')" "$dec_tmp.rp-paths")"
+			selector_snippet="$(dec_heredoc "$(dec_fence "$SKILL_VIEW/plugins/$dec_mirror/skills/deep-review/SKILL.md" '^\*\*Active decision records \(Architecture Lens only\)\.')" "$dec_tmp.rp-paths")"
 		else
-			selector_snippet="$(dec_heredoc "$(dec_fence "$ROOT_DIR/plugins/$dec_mirror/skills/review-plan/SKILL.md" '^\*\*Active decision records \(architecture lens only\)\.')" "$dec_tmp.rp-paths")"
+			selector_snippet="$(dec_heredoc "$(dec_fence "$SKILL_VIEW/plugins/$dec_mirror/skills/review-plan/SKILL.md" '^\*\*Active decision records \(architecture lens only\)\.')" "$dec_tmp.rp-paths")"
 		fi
 		for dec_shell in "${dec_shells[@]}"; do
 			dec_run_snippet "$dec_mirror" "$selector_snippet"
@@ -1236,9 +1135,9 @@ printf 'src/cache/index.py\n' >"$dec_tmp.rp-paths"
 for dec_exec_skill in deep-review review-plan; do
 	for dec_mirror in skein skein-codex; do
 		if [[ "$dec_exec_skill" == deep-review ]]; then
-			dec_fenced="$(dec_fence "$ROOT_DIR/plugins/$dec_mirror/skills/deep-review/SKILL.md" '^\*\*Active decision records \(Architecture Lens only\)\.')"
+			dec_fenced="$(dec_fence "$SKILL_VIEW/plugins/$dec_mirror/skills/deep-review/SKILL.md" '^\*\*Active decision records \(Architecture Lens only\)\.')"
 		else
-			dec_fenced="$(dec_fence "$ROOT_DIR/plugins/$dec_mirror/skills/review-plan/SKILL.md" '^\*\*Active decision records \(architecture lens only\)\.')"
+			dec_fenced="$(dec_fence "$SKILL_VIEW/plugins/$dec_mirror/skills/review-plan/SKILL.md" '^\*\*Active decision records \(architecture lens only\)\.')"
 		fi
 		for dec_shell in "${dec_shells[@]}"; do
 			for dec_cell in 0 2 3 4 5 127; do
@@ -1286,10 +1185,10 @@ dec_shared() {
 			-e 's#(the \[pre-dispatch banner\](\#pre-dispatch-banner)'"'"'s#(the <banner>'"'"'s#'
 }
 # shellcheck disable=SC2016  # literal skill text
-if diff <(dec_shared "$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md") \
-	<(dec_shared "$ROOT_DIR/plugins/skein-codex/skills/deep-review/SKILL.md") >/dev/null &&
-	grep -qF 'substituted only inside the Architecture Lens prompt'"'"'s `<untrusted-content>` block for active decision records' \
-		"$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md"; then
+if diff <(dec_shared "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md") \
+	<(dec_shared "$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md") >/dev/null &&
+	grep -qF 'only inside the Architecture Lens prompt'"'"'s `<untrusted-content>` block for active decision records' \
+		"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md"; then
 	pass "deep-review decision-records text matches across Claude and Codex except anchors"
 else
 	fail "deep-review decision-records text drifts between Claude and Codex"
@@ -1311,7 +1210,7 @@ echo ""
 # the selector: each fence runs --all-active, and each mirror states the
 # binding rule.
 # shellcheck disable=SC2016  # literal skill text
-for f in "$ROOT_DIR"/plugins/skein{,-codex,-pi}/skills/deep-review/SKILL.md; do
+for f in "$SKILL_VIEW"/plugins/skein{,-codex,-pi}/skills/deep-review/SKILL.md; do
 	if ! grep -qE 'SKEIN_RANGE|--range-stdin|--two-dot|--uncommitted|decision-scope|decision-paths|--paths-stdin|SKEIN_PATHS' "$f" &&
 		grep -qF -- "--temp-output --all-active || selector_exit=\$?" "$f" &&
 		grep -qF -- 'binds only if at least one of its `Applies to` globs matches a file changed in the diff' "$f"; then
@@ -1341,12 +1240,22 @@ cleanup_problems() {
 	fi
 	[[ "$(sed -n "$((rm_line - 1))p" "$md")" == '```bash' && "$(sed -n "$((rm_line + 1))p" "$md")" == '```' ]] ||
 		echo "the cleanup command is not its own fence"
-	grep -qF -- 'Once the selection is read, delete the file `selector-output=` named, whether the read succeeded or not' "$md" ||
-		echo "no rule to delete the file whether or not the read succeeded"
+	# The renderer reads the file for every attempt, so the split mirrors delete it
+	# later than Pi, which pastes the selection into its brief.
+	local rule='Once every lens is terminal, delete the file `selector-output=` named, whether rendering succeeded or not'
+	[[ "$md" != */skein-pi/* ]] || rule='Once the selection is read, delete the file `selector-output=` named, whether the read succeeded or not'
+	grep -qF -- "$rule" "$md" ||
+		echo "no rule to delete the file whether or not it could be used"
+	if [[ "$md" != */skein-pi/* ]]; then
+		grep -qF -- 'Pass the same selector file when one was named.' "$md" ||
+			echo "no rule that a retry passes the same selection file"
+		grep -qF -- 'A later `--continue` run selects again.' "$md" ||
+			echo "no rule that a --continue run selects again"
+	fi
 	grep -qF -- 'The read alone decides coverage; this cleanup is best-effort, so a failed delete changes no result and no coverage line.' "$md" ||
 		echo "no rule that the read decides coverage and the delete is best-effort"
 }
-for f in "$ROOT_DIR"/plugins/skein{,-codex,-pi}/skills/{review-plan,deep-review}/SKILL.md; do
+for f in "$SKILL_VIEW"/plugins/skein{,-codex,-pi}/skills/{review-plan,deep-review}/SKILL.md; do
 	problems="$(cleanup_problems "$f")"
 	if [[ -z "$problems" ]]; then
 		pass "the selection file is deleted after the read: ${f#"$ROOT_DIR"/}"
@@ -1362,14 +1271,14 @@ cleanup_cells=0
 cleanup_failures=0
 for cleanup_mirror in skein skein-codex; do
 	for cleanup_skill in deep-review review-plan; do
-		md="$ROOT_DIR/plugins/$cleanup_mirror/skills/$cleanup_skill/SKILL.md"
+		md="$SKILL_VIEW/plugins/$cleanup_mirror/skills/$cleanup_skill/SKILL.md"
 		if [[ $cleanup_skill == deep-review ]]; then
 			snippet="$(dec_fence "$md" '^\*\*Active decision records \(Architecture Lens only\)\.')"
 		else
 			snippet="$(dec_fence "$md" '^\*\*Active decision records \(architecture lens only\)\.')"
 			snippet="${snippet//p <path>/p src/cache/index.py}"
 		fi
-		cleanup="$(dec_fence "$md" '^Once the selection is read, delete the file' "rm -f -- '<selector-output file>'")"
+		cleanup="$(dec_fence "$md" '^Once every lens is terminal, delete the file' "rm -f -- '<selector-output file>'")"
 		out="$(cd "$cleanup_tmp/repo" && TMPDIR="$cleanup_tmp/T" SKILL_DIR="$ROOT_DIR/plugins/$cleanup_mirror/skills/$cleanup_skill" \
 			CLAUDE_PLUGIN_ROOT="$ROOT_DIR/plugins/$cleanup_mirror" bash -e <<<"$snippet" 2>/dev/null)" || true
 		file="$(sed -n 's/^selector-output=//p' <<<"$out")"
@@ -1386,11 +1295,18 @@ for cleanup_mirror in skein skein-codex; do
 	done
 done
 [[ $cleanup_failures -eq 0 ]] && pass "each mirror's cleanup fence removes the selection file its selector fence named ($cleanup_cells cells: mirror x skill)"
-grep -vxF -- "rm -f -- '<selector-output file>'" "$ROOT_DIR/plugins/skein/skills/deep-review/SKILL.md" >"$cleanup_tmp/mutant.md"
+grep -vxF -- "rm -f -- '<selector-output file>'" "$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" >"$cleanup_tmp/mutant.md"
 if [[ -n "$(cleanup_problems "$cleanup_tmp/mutant.md")" ]]; then
 	pass "mutation: a mirror without the cleanup fence fails the shape check"
 else
 	fail "mutation: the shape check does not catch a missing cleanup fence"
+fi
+sed 's/Once every lens is terminal, delete the file/Once the architecture lens is terminal, delete the file/' \
+	"$SKILL_VIEW/plugins/skein/skills/deep-review/SKILL.md" >"$cleanup_tmp/mutant.md"
+if [[ -n "$(cleanup_problems "$cleanup_tmp/mutant.md")" ]]; then
+	pass "mutation: deleting the selection before every lens is done fails the shape check"
+else
+	fail "mutation: the shape check does not catch a selection deleted before a retry can read it"
 fi
 rm -rf "$cleanup_tmp"
 
