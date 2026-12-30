@@ -171,7 +171,7 @@ echo '== review-gauntlet: per-finding table, round files and resume rebuild =='
 # One round-file writer paragraph per file, each guarded by the state-path guard.
 has "$GAUNTLET" 'Immediately after `--prepare-round` succeeds, capture `start_oid`' 'oids.json start_oid is written right after --prepare-round'
 has "$GAUNTLET" '$run_dir/round-$round_n/oids.json' 'the start_oid write targets round-N/oids.json'
-has "$GAUNTLET" 'add `end_oid` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
+has "$GAUNTLET" 'update `oids.json` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
 # Quick mode prepares a round it never appends, and findings-ledger.sh reads
 # oids.json only for appended rounds, so a quick oids.json has no reader.
 has "$GAUNTLET" 'Quick mode writes no `oids.json`' 'quick mode writes no oids.json for its never-appended round'

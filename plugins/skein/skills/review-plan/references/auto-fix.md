@@ -2,6 +2,8 @@
 
 ### Step 6.5: Apply Trivial Auto-Fixes (opt-in)
 
+Before applying edits, Read `references/marker.md` if the Step 7 acceptance rules are no longer visible.
+
 Run this step **only when** the caller passed `--auto-fix=trivial`. Without the flag the workflow skips straight to Step 7 with `[AUTO-FIXABLE]` annotations from the pre-render audit (dry-run preview).
 
 `--auto-fix=trivial` is an opt-in tier that applies a hard-coded allowlist of structural, semantics-preserving plan edits. The trigger is the `auto_fix` block emitted by a lens; LLM self-classification is explicitly NOT a trigger. The allowlist is defined in `scripts/auto-fix-allowlist.json` and cited verbatim in the GENERIC FINDING SCHEMA AND MERGE block in `reconcile.md`. Read that block again if it is no longer visible.
@@ -14,7 +16,7 @@ Preconditions:
 Invocation:
 
 ```
-[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+[[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/apply-auto-fix-plan.sh --plan "<reviewed-plan>" <annotated-envelope.json>
 ```
 

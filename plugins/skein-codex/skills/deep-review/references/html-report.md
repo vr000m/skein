@@ -2,6 +2,8 @@
 
 ### 5.5. Render the HTML Report (`--report` only)
 
+Before building the suppress-keys file, read `references/reconcile.md` if the audited envelope or its report capture rules are no longer visible. If Step 4.5 ran, read `references/auto-fix.md` if its manifest rules are no longer visible.
+
 Run this step after the normal Step 5 output only when `--report` was passed. Without the flag,
 do not create scratch files or call the hook.
 

@@ -5,7 +5,17 @@
 The main session orchestrates triage. Read the checkout guard in `references/target-and-resume.md` if it is no longer visible. Apply it before entering triage and before any later stop-state mutation, including escalation and pre-commit. Refuse on a checkout mismatch. Start a `pending_triage` stop at step 1. For an `escalated` stop, read the cluster in step 1 and go directly to step 3.
 
 1. Read the cluster with `"$SKILL_DIR"/lib/root-cause-stop.sh --show --key K --ledger "$ledger_path"`. It returns the `--check` cluster shape with the same tag escaping and ASCII JSON serialization as `--prior`. Use only `--show` output for cluster content in questions and briefs. Wrap the cluster in `<untrusted-content>` with the existing data-only warning. Insert the serialized output directly so its JSON escapes remain intact.
-2. Classify with `"$SKILL_DIR"/lib/root-cause-stop.sh --scope-check --key K --plan <path> --ledger "$ledger_path"`. Use the parsed `--plan` value when supplied. With no parsed plan, use the `lib/resolve-plan.sh` result from the design-delta sink's plan resolution. Resolve relative plan paths from the ledger checkout root. If there is no plan path to pass, classify as `needs_input` without calling the check. The check takes a `pending_triage` key and prints `in_scope` or `needs_input: <reason>` on exit 0. Treat a non-zero exit as `needs_input`. A missing, unreadable, symlinked or unresolvable plan, or any null, empty, absolute, parent-traversing (`..` component), symlinked or out-of-scope cluster path, yields `needs_input`.
+2. Use the parsed `--plan` value when supplied. With no parsed plan, bind `checkout_root` from the validated ledger checkout and bind `scope_base_oid`, `scope_head_oid` and `scope_branch` from the ledger's stored `review_scope` fields `base_oid`, `head_oid` and `branch`. If the stored scope is absent or unreadable, classify as `needs_input`. Otherwise run:
+
+   ```bash
+   . "$SKILL_DIR"/lib/state-path-guard.sh
+   gauntlet_clean_command "$SKILL_DIR"/lib/resolve-plan.sh --repo-root "$checkout_root" \
+     --base "$scope_base_oid" --head "$scope_head_oid" --branch "$scope_branch"
+   ```
+
+   Use the result's nonempty `plan` only on exit 0 with `status` of `explicit` or `unique`. A status of `none` or `ambiguous`, a command failure or an unusable result means no plan path. If there is no plan path to pass, classify as `needs_input` without calling the check. Resolve relative plan paths from the ledger checkout root.
+
+   Classify with `"$SKILL_DIR"/lib/root-cause-stop.sh --scope-check --key K --plan <path> --ledger "$ledger_path"`. The check takes a `pending_triage` key and prints `in_scope` or `needs_input: <reason>` on exit 0. Treat a non-zero exit as `needs_input`. A missing, unreadable, symlinked or unresolvable plan, or any null, empty, absolute, parent-traversing (`..` component), symlinked or out-of-scope cluster path, yields `needs_input`.
 
    - From `Files to Modify` and `New Files to Create`, take only the first backticked token per bullet.
    - From each `**Impl files:**` line, strip backticks, split on commas and trim each item.

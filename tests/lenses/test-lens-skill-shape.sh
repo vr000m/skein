@@ -20,7 +20,14 @@ set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 # Split skills are read with their references expanded in place.
-SKILL_VIEW="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+assembled_view="$("$ROOT_DIR/scripts/assemble-skill.py" --view "$ROOT_DIR")"
+SKILL_VIEW="$(mktemp -d)"
+trap 'rm -rf -- "$SKILL_VIEW"' EXIT
+cp -R "$assembled_view/plugins" "$SKILL_VIEW/plugins"
+# The renderer puts this file in front of each Codex deep-review lens. No pointer
+# names it, so the assembler leaves it out.
+codex_preamble="$ROOT_DIR/plugins/skein-codex/skills/deep-review/references/lens-preamble.md"
+cat "$codex_preamble" >>"$SKILL_VIEW/plugins/skein-codex/skills/deep-review/SKILL.md"
 
 # G4(c) derives the skill -> state-dir mapping from its OWNER rather than
 # keeping a second copy (see the group below). persist-common.sh assumes
@@ -275,118 +282,9 @@ else
 	fail "(C15d) usage() does not state that the payload is never argv flags"
 fi
 
-# ---------------------------------------------------------------------------
-# (D4) Per-LENS-SECTION coverage of the persistence protocol.
-#
-# r2 finding #4: the persistence protocol is stated five times per mirror,
-# and the guard above (`assert_grep "$skill_md" ...`) greps the WHOLE FILE.
-# Four of the five per-lens blocks could be deleted and every assertion here
-# would still pass — a file-granular guard over a per-lens contract. The
-# duplication itself is real but restructuring three mirrors' prompt prose is
-# a prompt-behaviour-affecting change and stays QUARANTINED; the exploitable
-# half is the guard, so tighten that.
-#
-# Rule: every per-lens section must EITHER contain its own
-# `{{PERSIST_CMD}} --json-stdin <<'SKEIN_JSON'` block, OR sit under a `##`
-# parent section that contains one AND says it applies to every lens prompt
-# (the Codex deep-review mirror's `## Lens Prompts` preamble — it states the
-# protocol once, deliberately, rather than per lens).
-# ---------------------------------------------------------------------------
-
-PERSIST_BLOCK="{{PERSIST_CMD}} --json-stdin <<'SKEIN_JSON'"
-
-check_per_lens_sections() {
-	local skill_md="$1"
-	local report
-	report="$(awk -v blk="$PERSIST_BLOCK" '
-		{ lines[NR] = $0 }
-		END {
-			n = NR
-			# A markdown heading only counts OUTSIDE a fenced code block: the
-			# lens PROMPT TEMPLATES are themselves fenced and contain their own
-			# `## Lens Persistence Contract` headings, which would otherwise
-			# terminate the enclosing `#### <Name> Lens` section at its own
-			# persistence block.
-			fence = 0
-			for (i = 1; i <= n; i++) {
-				lvl[i] = 0
-				if (lines[i] ~ /^[[:space:]]*```/) { fence = 1 - fence; continue }
-				if (fence == 0 && lines[i] ~ /^#+ /) {
-					h = lines[i]; sub(/ .*$/, "", h); lvl[i] = length(h)
-				}
-			}
-			# First pass: mark every per-lens section body, so the inherit
-			# check below cannot be satisfied by ANOTHER lens section block.
-			for (i = 1; i <= n; i++) inlens[i] = 0
-			for (i = 1; i <= n; i++) {
-				if (lvl[i] < 3 || lvl[i] > 4) continue
-				t = lines[i]; sub(/^#+ /, "", t)
-				if (t !~ /Lens/) continue
-				if (t ~ /^Lens (Prompts|Model Tiers|Persistence Contract|Budget)/) continue
-				if (t ~ /^Step /) continue
-				e = n
-				for (j = i + 1; j <= n; j++)
-					if (lvl[j] > 0 && lvl[j] <= lvl[i]) { e = j - 1; break }
-				for (j = i; j <= e; j++) inlens[j] = 1
-			}
-			found = 0
-			for (i = 1; i <= n; i++) {
-				if (lvl[i] < 3 || lvl[i] > 4) continue
-				title = lines[i]; sub(/^#+ /, "", title)
-				if (title !~ /Lens/) continue
-				# Structural/preamble headings, not per-lens prompt sections.
-				if (title ~ /^Lens (Prompts|Model Tiers|Persistence Contract|Budget)/) continue
-				if (title ~ /^Step /) continue
-				found++
-				# section body: up to the next heading of the same or higher level
-				end = n
-				for (j = i + 1; j <= n; j++)
-					if (lvl[j] > 0 && lvl[j] <= lvl[i]) { end = j - 1; break }
-				ok = 0
-				for (j = i + 1; j <= end; j++)
-					if (index(lines[j], blk) > 0) { ok = 1; break }
-				if (ok) { printf "OK own %d %s\n", i, title; continue }
-				# inherit: nearest enclosing "## " section
-				p = 0
-				for (j = i - 1; j >= 1; j--) if (lvl[j] == 2) { p = j; break }
-				if (p > 0) {
-					pend = n
-					for (j = p + 1; j <= n; j++)
-						if (lvl[j] == 2) { pend = j - 1; break }
-					hasblk = 0; hasmark = 0
-					for (j = p; j <= pend; j++) {
-						if (inlens[j] == 1) continue
-						if (index(lines[j], blk) > 0) hasblk = 1
-						low = tolower(lines[j])
-						if (index(low, "every lens prompt") > 0 || index(low, "each lens prompt") > 0) hasmark = 1
-					}
-					if (hasblk && hasmark) { printf "OK inherit %d %s\n", i, title; continue }
-				}
-				printf "MISSING %d %s\n", i, title
-			}
-			if (found == 0) printf "NOSECTIONS\n"
-		}
-	' "$skill_md")"
-
-	if [[ "$report" == "NOSECTIONS" ]]; then
-		fail "(D4) no per-lens sections found in $skill_md -- the per-section guard would be vacuous"
-		return
-	fi
-	local missing
-	missing="$(printf '%s\n' "$report" | grep '^MISSING' || true)"
-	local count
-	count="$(printf '%s\n' "$report" | grep -c '^OK' || true)"
-	if [[ -n "$missing" ]]; then
-		fail "(D4) per-lens section without a reachable persistence block ($skill_md):"
-		printf '%s\n' "$missing" | sed 's/^/    /'
-	else
-		pass "(D4) all $count per-lens sections carry (or inherit) a {{PERSIST_CMD}} --json-stdin block ($skill_md)"
-	fi
-}
-
-for skill_md in "${SKILLS[@]}"; do
-	check_per_lens_sections "$skill_md"
-done
+# (D4) The greps above read a whole file, so one lens could lose its records
+# unseen. test_render_lens_prompts.py reads the rendered prompt of every lens in
+# both skills and both mirrors instead.
 
 # ---------------------------------------------------------------------------
 # Group F (Codex addendum A1, A2, A3, A4, A10) — the --continue continuation
@@ -755,17 +653,15 @@ for f10_md in "${f10_files[@]}"; do
 
 	f10_count="$(grep -c '^## Lens Persistence Contract' "$f10_md" || true)"
 
-	# The Codex deep-review mirror states the contract ONCE, as an
-	# orchestrator instruction, instead of pasting a per-lens copy -- it has
-	# zero blocks by this heading, which is a different (and strictly safer)
-	# shape, not drift. Recorded here so "zero blocks" can never become the
-	# way a mirror silently loses the contract: the total-count guard below
-	# still has to be satisfied by the other three.
-	if [[ "$f10_count" -eq 0 ]]; then
-		if grep -q 'persist-lens-result.sh' "$f10_md"; then
-			pass "(R11-F10) $f10_label states the persistence contract once, not per lens — nothing to compare"
+	# Every Codex deep-review prompt opens with lens-preamble.md, so that mirror
+	# has one block and no copies to compare. The renderer refuses to run without
+	# the file, and test_render_lens_prompts.py proves that each prompt holds it.
+	if [[ "$f10_md" == */skein-codex/skills/deep-review/SKILL.md ]]; then
+		f10_openers="$(grep -l 'opens with lens-preamble.md' "${codex_preamble%/*}"/lens-*.md | wc -l | tr -d ' ')"
+		if [[ "$f10_count" -eq 1 && "$f10_openers" -eq 5 ]]; then
+			pass "(R11-F10) $f10_label: five lenses open with one shared Lens Persistence Contract block"
 		else
-			fail "(R11-F10) $f10_label has no Lens Persistence Contract blocks AND never names persist-lens-result.sh"
+			fail "(R11-F10) $f10_label: $f10_count shared blocks for $f10_openers lenses, wanted 1 for 5"
 		fi
 		continue
 	fi

@@ -18,7 +18,7 @@ Procedure:
 2. **Pipe through `scripts/reconcile-findings.sh` (reconciliation pass A).** This script is the single source of truth for the merge rule, the canonical sort order, and the related-findings cross-reference logic. Pass A serves two jobs: fail-fast validation of the five-lens JSON-Lines before Step 3.5's Contradiction Pass call is dispatched, and producing the designated fallback envelope if Step 3.5 errors, times out, or degrades the stream (see Architecture Decisions, "Decision (grilled): pass A is fail-fast validation and the Step 3.5 fallback envelope"). Invoke it with the literal command, reading the immutable `findings-lenses.jsonl` and redirecting the envelope to `reconciled-pass-a.json`:
 
    ```
-   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    cat findings-lenses.jsonl | "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/reconcile-findings.sh --skill review-plan > reconciled-pass-a.json
    ```
 
@@ -33,7 +33,7 @@ Procedure:
    Render the prompt with the bundled script, as for the lenses, and send the worker only the instruction to read the printed file (use the worker message in [dispatch.md](dispatch.md)):
 
    ```bash
-   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    REPO_ROOT="$(git rev-parse --show-toplevel)"
    RUN_ID="<run_id>"
    PLAN_SNAPSHOT="$REPO_ROOT/.review-plan/lenses/$RUN_ID/plan.snapshot.md"
@@ -42,16 +42,16 @@ Procedure:
      --input RAW_FINDINGS_JSONL=findings-lenses.jsonl
    ```
 
-   Dispatch prompt: the plan is the same snapshot that the five lenses read. `{{PLAN_CONTENT}}`, `{{PLAN_FILE}}` and `{{RAW_FINDINGS_JSONL}}` — the raw contents of `findings-lenses.jsonl` — are attacker-controlled and MUST be wrapped, per the existing prompt-injection mitigation pattern; one warning line precedes and covers every block. This pass is fed the **pre-merge stream, not the reconciled envelope**, precisely *because* the GENERIC block's Mixed-severity text preservation rule is lossy — pass A has already applied it, discarding all but the highest-severity contributor's text wherever two findings share the full `(file, line, category)` signature. Feeding it the reconciled envelope would delete the very conflicting-suggestion pairs this pass exists to detect.
+   Supply the same snapshot as Step 2 and the raw findings file. The renderer escapes `{{PLAN_CONTENT}}`, `{{PLAN_FILE}}`, and `{{RAW_FINDINGS_JSONL}}` in the template's `<untrusted-content>` blocks. This pass is fed the **pre-merge stream, not the reconciled envelope**, precisely *because* the GENERIC block's Mixed-severity text preservation rule is lossy — pass A has already applied it, discarding all but the highest-severity contributor's text wherever two findings share the full `(file, line, category)` signature. Feeding it the reconciled envelope would delete the very conflicting-suggestion pairs this pass exists to detect.
 
 ```
 {{> references/lens-contradiction.md}}
 ```
 
-   Wire the re-reconciliation (**never by hand**): write the Step 3.5 agent's JSON-Lines to `findings-contradiction.jsonl` (`>`, never `>>` — overwritten fresh every run, empty on a clean pass), rebuild `findings.jsonl` by concatenation (`cat findings-lenses.jsonl findings-contradiction.jsonl > findings.jsonl`), then re-run the literal pass-B command:
+   Before writing the Step 3.5 agent's JSON-Lines, apply Step 1's anchor rule to each contradiction record's `file` field. If it names the snapshot, set it to the live plan's path. Wire the re-reconciliation (**never by hand**): write the result to `findings-contradiction.jsonl` (`>`, never `>>` — overwritten fresh every run, empty on a clean pass), rebuild `findings.jsonl` by concatenation (`cat findings-lenses.jsonl findings-contradiction.jsonl > findings.jsonl`), then re-run the literal pass-B command:
 
    ```
-   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    cat findings.jsonl | "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/reconcile-findings.sh --skill review-plan
    ```
 
@@ -66,7 +66,7 @@ Procedure:
 3. **Audit auto-fix eligibility before rendering.** Run the dry-run audit even when `--auto-fix=trivial` was not passed, on pass B's envelope (or pass A's, under the fallback above), using the literal command:
 
    ```
-   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/audit-auto-fix-eligibility.sh --skill review-plan --plan "<reviewed-plan>" <envelope>
    ```
 

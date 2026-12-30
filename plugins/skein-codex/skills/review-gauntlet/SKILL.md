@@ -52,7 +52,7 @@ Three modes are opt-in; nothing here fires without an explicit trigger. `--resum
 <!-- BEGIN REFERENCE: references/target-and-resume.md -->
 ### Target and Resume Ledger
 
-**Before anything else in a run, Read [references/target-and-resume.md](references/target-and-resume.md).** It resolves the canonical target and the immutable reviewed scope, opens or resumes the ledger, and prepares each round's directory. Read it again when a later step needs `ledger_path`, `run_dir` or the auto-chain ledger selection and you no longer hold that text.
+**Before anything else in a run, Read [references/target-and-resume.md](references/target-and-resume.md).** It resolves the canonical target and the immutable reviewed scope, opens or resumes the ledger, and prepares each round's directory. Read it again when a later step needs `ledger_path`, `run_dir`, the round OIDs or the auto-chain ledger selection and you no longer hold that text.
 <!-- END REFERENCE -->
 
 ## Delegation Pattern (Option A - split delegation)

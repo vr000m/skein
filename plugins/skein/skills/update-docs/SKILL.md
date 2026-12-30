@@ -37,7 +37,7 @@ Run this gate first, before anything uses a plan path: on the plan the Phase 3 r
 The gate's last step contains the plan, before anything reads it: once the name passes, from the repo root, run the bundled validator with the plan path as the only line of a quoted here-document, never on the command line:
 
 ```bash
-[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+[[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 "${CLAUDE_PLUGIN_ROOT}/skills/update-docs/scripts/check-decisions.sh" --targets-file - <<'SKEIN_TARGETS'
 docs/dev_plans/<plan file>
 SKEIN_TARGETS

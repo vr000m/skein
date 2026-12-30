@@ -1,5 +1,7 @@
 # Audit inference reference (Step A2.5)
 
+Read `references/step-1-target.md` if the two-sided template absence rule is no longer visible. Read `references/canonical-format.md` if the body and heading rules are no longer visible.
+
 Loaded by `references/audit-classify.md` whenever Audit Mode runs Step A2.5: as part of a plain `/release audit` (its default run is A1 -> A2 -> A2.5 -> A3) and standalone via `/release audit --infer-template`, on templated and untemplated repositories alike. This file carries no path-anchor line.
 
 <!-- skein:ref-audit-inference -->

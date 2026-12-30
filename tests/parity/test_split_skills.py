@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fnmatch
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -114,14 +115,20 @@ def _fences_using_the_root(path: Path) -> list[str]:
     return [body for body in fences if "${CLAUDE_PLUGIN_ROOT}" in body]
 
 
-def _run_guard(guard: str, root_line: str) -> subprocess.CompletedProcess[str]:
+ROOT_CHECK = '[[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]]'
+
+
+def _run_guard(
+    guard: str, root_line: str, shell: str = "bash", cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     # `eval` is how the Bash tool runs a call.
     call = f"{root_line}\n{guard}\necho reached"
     return subprocess.run(
-        ["bash", "-c", 'eval "$1"', "bash", call],
+        [shell, "-c", 'eval "$1"', shell, call],
         capture_output=True,
         text=True,
         check=False,
+        cwd=cwd,
         env={"PATH": "/usr/bin:/bin"},
     )
 
@@ -137,9 +144,9 @@ def test_a_missing_plugin_root_stops_a_recipe_before_it_runs() -> None:
                     continue  # a message to a subagent, not a command
                 recipes += 1
                 guard, _, rest = body.partition("\n")
-                assert guard.lstrip().startswith(
-                    '[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || '
-                ), f"{path}: {body[:80]}"
+                assert guard.lstrip().startswith(f"{ROOT_CHECK} || "), (
+                    f"{path}: {body[:80]}"
+                )
                 assert guard.lstrip() not in rest, path.name
                 guards.add(guard.lstrip())
     assert recipes > 30
@@ -154,11 +161,61 @@ def test_a_missing_plugin_root_stops_a_recipe_before_it_runs() -> None:
     assert done.stdout == "reached\n", done.stderr
 
 
+def _shipped_guard() -> str:
+    """The guard line. Another test proves that every recipe has the same one."""
+    dispatch = ROOT / "plugins/skein/skills/deep-review/references/dispatch.md"
+    return _fences_using_the_root(dispatch)[0].partition("\n")[0]
+
+
+@pytest.mark.parametrize(
+    "shell",
+    [
+        "bash",
+        pytest.param(
+            "zsh",
+            marks=pytest.mark.skipif(
+                not shutil.which("zsh"), reason="zsh not installed"
+            ),
+        ),
+    ],
+)
+def test_a_relative_plugin_root_never_passes_the_guard(
+    tmp_path: Path, shell: str
+) -> None:
+    """A reviewed checkout can hold a directory with any relative name."""
+    literal = "${CLAUDE_PLUGIN_ROOT}"
+    absolute = tmp_path / "it's a $(touch pwned) plugin"
+    names = [literal, "plugin", "./plugin", "../here/plugin", "~", "-d", "*"]
+    here = tmp_path / "here"
+    for base in (*(here / name for name in names), absolute):
+        (base / "skills").mkdir(parents=True, exist_ok=True)
+    guard = _shipped_guard()
+    assert guard.startswith(f"{ROOT_CHECK} || ")
+    quoted = "'" + str(absolute).replace("'", "'\\''") + "'"
+    accepted = {quoted: True, "''": False, "'/no-such-plugin'": False}
+    for value, passes in ({f"'{name}'": False for name in names} | accepted).items():
+        done = _run_guard(guard, f"CLAUDE_PLUGIN_ROOT={value}", shell, here)
+        assert (done.returncode == 0) == passes, value
+        assert done.stdout == ("reached\n" if passes else ""), value
+        assert ("CLAUDE_PLUGIN_ROOT: not set" in done.stderr) != passes, value
+    assert not (here / "pwned").exists()
+
+
+def test_no_root_check_accepts_a_relative_path() -> None:
+    """The old form tested only the directory."""
+    old = '[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ]'
+    places = [*(ROOT / "plugins/skein").rglob("*.md")]
+    places += [
+        ROOT / "scripts/assemble-skill.py",
+        ROOT / "scripts/check-prompt-parity.sh",
+    ]
+    found = [str(p.relative_to(ROOT)) for p in places if old in p.read_text()]
+    assert not found
+
+
 def test_an_inline_check_reports_a_missing_plugin_root_first() -> None:
     """Without the guard, an unset root reads as a broken install."""
-    wanted = _fences_using_the_root(
-        ROOT / "plugins/skein/skills/deep-review/references/dispatch.md"
-    )[0].partition("\n")[0]
+    wanted = _shipped_guard()
     reinstall = "release lib script missing: reinstall the skein plugin"
     checks = 0
     for skill in SPLIT_SKILLS:
@@ -171,7 +228,7 @@ def test_an_inline_check_reports_a_missing_plugin_root_first() -> None:
                     if "||" not in command:
                         # Prose names each check and its message separately.
                         before = line.partition(f"`{command}`")[0]
-                        assert '`[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ]`' in before
+                        assert f"`{ROOT_CHECK}`" in before
                         assert "`CLAUDE_PLUGIN_ROOT: not set" in before
                         continue
                     assert command.startswith(f"{wanted}; [ -x "), f"{path}: {command}"
@@ -363,107 +420,134 @@ def test_the_conduct_command_rule_differs_only_by_the_codex_hook_handback() -> N
     assert claude[0] == codex[0].replace(codex_only, " and CI-parity handbacks")
 
 
-# A reference that uses a rule from another one, and what puts that text in front
-# of the reader first:
-#   pointer  its own pointer block in the core also names the other file
-#   self     its own text says to read the other file
-#   "..."    this phrase in the other file's pointer block, which fires earlier
-#   info     it only says where something is, and needs no rule from there
-PREREQUISITES = {
+# What a step file takes from another step file. After compaction a reader may hold
+# only the core and the step file in use, so an earlier pointer proves nothing.
+#   self  it applies a rule from there, so its own text says to read that file
+#   info  it only says where something is or what runs next
+PREREQUISITES: dict[str, dict[str, dict[str, str]]] = {
     "conduct": {
-        "ci-parity": {"phase-loop": "self"},
-        "phase-loop": {"state-file": "Before the first state write of a run"},
-        "preflight": {"state-file": "pointer"},
+        "ci-parity": {"self": "phase-loop"},
+        "phase-loop": {"self": "state-file"},
+        "preflight": {"self": "state-file", "info": "phase-loop"},
+        "state-file": {"info": "phase-loop"},
     },
     "deep-review": {
-        "auto-fix": {"reconcile": "self"},
-        "continue": {"dispatch": "Before you spawn a lens", "report": "info"},
-        "dispatch": {"reconcile": "When every lens is terminal"},
-        "html-report": {"reconcile": "When every lens is terminal"},
-        "reconcile": {"dispatch": "self", "report": "self"},
-        "report": {
-            "dispatch": "Before the first checkpoint",
-            "reconcile": "When every lens is terminal",
-        },
+        "auto-fix": {"self": "reconcile", "info": "report"},
+        "continue": {"self": "dispatch", "info": "report"},
+        "dispatch": {"info": "reconcile"},
+        "html-report": {"self": "auto-fix reconcile", "info": "report"},
+        "reconcile": {"self": "dispatch report", "info": "auto-fix html-report"},
+        "report": {"self": "reconcile"},
     },
     "release": {
         "audit-classify": {
-            "audit-inference": "self",
-            "canonical-format": "pointer",
-            "step-1-target": "pointer",
-            "step-2-repository": "pointer",
-            "step-3-compose": "pointer",
-            "step-5-tag": "pointer",
-            "template-subsystem": "self",
+            "self": "audit-inference canonical-format step-1-target "
+            "step-2-repository step-3-compose step-5-tag template-subsystem",
+            "info": "audit-fix step-4-confirm",
         },
-        "audit-fix": {"step-3-compose": "pointer"},
-        "audit-inference": {"audit-classify": "info", "template-subsystem": "self"},
+        "audit-fix": {
+            "self": "step-2-repository step-3-compose step-5-tag",
+            "info": "audit-classify step-4-confirm step-6-publish",
+        },
+        "audit-inference": {
+            "self": "canonical-format step-1-target template-subsystem",
+            "info": "audit-classify audit-fix step-3-compose",
+        },
+        "canonical-format": {
+            "info": "audit-fix step-1-target step-2-repository step-3-compose "
+            "step-4-confirm step-6-publish",
+        },
+        "preflight": {
+            "info": "step-1-target step-3-compose step-4-confirm step-5-tag "
+            "step-6-publish",
+        },
         "step-1-target": {
-            "canonical-format": "pointer",
-            "step-2-repository": "pointer",
-            "template-subsystem": "self",
+            "self": "canonical-format step-2-repository template-subsystem",
+            "info": "audit-classify step-3-compose step-4-confirm step-5-tag "
+            "step-6-publish",
         },
+        "step-2-repository": {
+            "info": "audit-classify step-1-target step-3-compose step-4-confirm "
+            "step-5-tag step-6-publish",
+        },
+        # This file uses the marker anchors and the template schema, which stand in
+        # template-subsystem.md. An untemplated release must never read that file,
+        # and the scripts here resolve the marker, so no sentence may send the
+        # reader there. test_an_untemplated_release_never_loads_the_template_rules
+        # holds the exception.
         "step-3-compose": {
-            "canonical-format": "Before Step 1 or Step A2",
-            "step-5-tag": "pointer",
-            "step-6-publish": "info",
+            "self": "canonical-format step-1-target step-2-repository step-5-tag",
+            "info": "audit-fix step-4-confirm step-6-publish",
         },
-        "step-4-confirm": {"preflight": "pointer", "step-2-repository": "pointer"},
-        "step-5-tag": {"step-2-repository": "read it again if they are no longer"},
+        "step-4-confirm": {
+            "self": "preflight step-2-repository step-3-compose",
+            "info": "step-1-target step-5-tag step-6-publish",
+        },
+        "step-5-tag": {
+            "self": "step-1-target step-2-repository step-3-compose step-4-confirm",
+            "info": "step-6-publish",
+        },
         "step-6-publish": {
-            "step-2-repository": "read it again if they are no longer",
-            "step-5-tag": "pointer",
+            "self": "step-1-target step-2-repository step-3-compose step-4-confirm "
+            "step-5-tag",
+            "info": "audit-fix",
         },
-        # An untemplated cut must never read template-subsystem.md, so
-        # step-3-compose, whose script resolves the marker, does not name it.
         "template-subsystem": {
-            "audit-classify": "info",
-            "audit-inference": "info",
-            "canonical-format": "Before Step 1 or Step A2",
-            "step-1-target": "info",
+            "self": "canonical-format step-1-target",
+            "info": "audit-classify audit-inference step-2-repository "
+            "step-3-compose step-4-confirm step-5-tag step-6-publish",
         },
     },
     "review-gauntlet": {
-        "guardrails": {"round-commands": "info", "terminal": "self"},
-        "post-stop-triage": {
-            "guardrails": "self",
-            "resume": "self",
-            "target-and-resume": "self",
-            "terminal": "self",
-        },
-        "quick-mode": {"target-and-resume": "self", "terminal": "self"},
+        "guardrails": {"self": "target-and-resume terminal"},
+        "pin-round-input": {"self": "target-and-resume", "info": "guardrails"},
+        "post-stop-triage": {"self": "guardrails resume target-and-resume terminal"},
+        "quick-mode": {"self": "guardrails round-commands target-and-resume terminal"},
         "resume": {
-            "post-stop-triage": "self",
-            "root-cause-stop": "self",
-            "target-and-resume": "self",
-            "terminal": "self",
+            "self": "post-stop-triage root-cause-stop target-and-resume terminal"
         },
-        "root-cause-stop": {"post-stop-triage": "self", "round-commands": "info"},
-        "round-commands": {
-            "guardrails": "Before the first applier run, fixer dispatch or quarantine",
-            "root-cause-stop": "self",
-            "target-and-resume": "again when a later step needs",
+        "root-cause-stop": {
+            "self": "guardrails post-stop-triage round-commands target-and-resume"
         },
-        "target-and-resume": {"resume": "self", "root-cause-stop": "self"},
-        "terminal": {"target-and-resume": "self"},
+        "round-commands": {"self": "guardrails root-cause-stop target-and-resume"},
+        "target-and-resume": {
+            "self": "resume root-cause-stop round-commands",
+            "info": "guardrails",
+        },
+        "terminal": {"self": "target-and-resume"},
     },
     "review-plan": {
-        "auto-fix": {"marker": "pointer", "reconcile": "self"},
-        "marker": {"auto-fix": "self"},
-        "reconcile": {"dispatch": "self", "report": "self"},
-        "triage": {"marker": "self", "report": "self"},
+        "auto-fix": {"self": "marker reconcile", "info": "triage"},
+        "dispatch": {"info": "reconcile report"},
+        "marker": {"self": "auto-fix triage"},
+        "reconcile": {"self": "dispatch report"},
+        "report": {"self": "reconcile", "info": "triage"},
+        "triage": {"self": "auto-fix marker report", "info": "reconcile"},
     },
     "update-docs": {
-        "apply-updates": {"decision-promotion": "When that plan passed the Plan"},
-        "decision-promotion": {"decision-records": "self"},
+        "apply-updates": {"self": "decision-promotion"},
+        "decision-promotion": {"self": "decision-records"},
     },
 }
-# What one mirror needs and the other does not.
-MIRROR_PREREQUISITES = {
+# What one mirror takes and the other does not.
+MIRROR_PREREQUISITES: dict[tuple[str, str], dict[tuple[str, str], str]] = {
+    # Codex uses the `make` probe already in preflight, Claude states its limit.
+    ("skein-codex", "conduct"): {("preflight", "phase-loop"): "self"},
     # Claude's report.md holds the persist command; Codex's core does.
-    ("skein", "deep-review"): {("dispatch", "report"): ["pointer", "self"]},
-    # Claude says this in phase-loop.md itself.
-    ("skein-codex", "conduct"): {("preflight", "phase-loop"): ["self"]},
+    ("skein", "deep-review"): {
+        ("dispatch", "report"): "self",
+        ("report", "dispatch"): "self",
+    },
+    ("skein-codex", "deep-review"): {("dispatch", "reconcile"): "self"},
+    ("skein", "review-gauntlet"): {
+        ("guardrails", "round-commands"): "info",
+        ("terminal", "guardrails"): "info",
+    },
+    ("skein", "review-plan"): {("reconcile", "marker"): "info"},
+    ("skein-codex", "review-plan"): {
+        ("dispatch", "marker"): "info",
+        ("dispatch", "triage"): "info",
+    },
 }
 
 
@@ -773,66 +857,173 @@ def _references(skill: Path) -> dict[str, str]:
 
 
 def _tells_to_read(text: str, name: str) -> bool:
-    """Whether "read" stands next to the file name or in the clause after it."""
+    """Whether one sentence says to read the file. Naming it is not enough."""
     file = rf"(?<![\w-]){re.escape(name)}\.md"
+    inside = r"(?:[^\n.]|\.(?! )){0,220}?"
     return bool(
-        re.search(rf"\b[Rr]ead\b[^\n]{{0,220}}?{file}", text)
+        re.search(rf"(?<!not )(?<!never )\b[Rr]ead\b{inside}{file}", text)
         or re.search(rf"{file}[^\n]{{0,40}}[.;] Read (?:it|that|this)\b", text)
     )
 
 
-def _prerequisites(skill: Path) -> dict[tuple[str, str], list[str]]:
+@pytest.mark.parametrize(
+    ("sentence", "tells"),
+    [
+        ("Read `references/a.md` if its rules are no longer visible.", True),
+        ("Before you stage, read [Step 5](a.md#step-5) again.", True),
+        ("Read `references/b.md` for x and `references/a.md` for y.", True),
+        ("The table is in `references/a.md`. Read it again.", True),
+        ("Apply the rules in `references/a.md`.", False),
+        ("Use Step 5 (see `references/a.md`).", False),
+        ("An untemplated release must never read `references/a.md`.", False),
+        ("Do not read `references/a.md` here.", False),
+        ("Read the plan. Its rules are in `references/a.md`.", False),
+        ("Read `references/extra-a.md`.", False),
+    ],
+)
+def test_the_reading_check_wants_an_instruction(sentence: str, tells: bool) -> None:
+    assert _tells_to_read(sentence, "a") == tells
+
+
+def _prerequisites(skill: Path) -> dict[tuple[str, str], str]:
     mirror, name = skill.parts[-4], skill.parent.name
     held = _references(skill)
     shared = {
-        (source, needed): [how]
+        (source, needed): how
         for source, rules in PREREQUISITES[name].items()
-        for needed, how in rules.items()
+        for how, names in rules.items()
+        for needed in names.split()
         if source in held
     }
     return shared | MIRROR_PREREQUISITES.get((mirror, name), {})
 
 
 @pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
-def test_a_step_file_loads_the_rules_it_takes_from_another(skill: Path) -> None:
+def test_a_step_file_says_to_read_the_rules_it_takes_from_another(
+    skill: Path,
+) -> None:
     texts = _references(skill)
-    pointers = _pointers(skill)
     lost = []
-    for (source, needed), ways in _prerequisites(skill).items():
+    for (source, needed), how in _prerequisites(skill).items():
         assert needed in texts, (source, needed)
-        for how in ways:
-            if how == "pointer":
-                block = pointers[f"references/{source}.md"]
-                met = f"[references/{needed}.md]" in block
-            elif how == "self":
-                met = _tells_to_read(texts[source], needed)
-            elif how == "info":
-                met = True
-            else:
-                met = how in pointers[f"references/{needed}.md"]
-            if not met:
-                lost.append(f"{source} needs {needed}: {how}")
+        assert how in ("self", "info"), how
+        if how == "self" and not _tells_to_read(texts[source], needed):
+            lost.append(f"{source} applies rules from {needed} and does not say so")
     assert not lost
+
+
+def _step_names(text: str) -> set[str]:
+    heading = r"^#{2,5} (?:Step )?(Guardrail \d|A?\d+[a-z]?(?:\.\d+)?)\b"
+    return set(re.findall(heading, text, re.MULTILINE))
 
 
 @pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
 def test_every_mention_of_another_step_file_has_a_decision(skill: Path) -> None:
-    """A new mention fails here until PREREQUISITES says how its text is loaded.
+    """A new mention fails here until PREREQUISITES says what it takes.
 
-    This finds mentions by file name. A bare "Step 5" or "Guardrail 4" is not
-    found, because most of those only say what runs next.
+    A mention is the file's name, or a numbered step or guardrail that only that
+    file has a heading for.
     """
     texts = _references(skill)
     decided = _prerequisites(skill).keys()
     # What stands before a name separates this skill's files from another's.
     mention = re.compile(r"(?:[(`\[]|(?<!/)\breferences/)([a-z0-9-]+)\.md\b")
-    undecided = {
+    found = {
         (source, name)
         for source, text in texts.items()
         for name in mention.findall(text)
-        if name in texts and name != source and (source, name) not in decided
+    }
+    steps = {name: _step_names(text) for name, text in texts.items()}
+    for owner, names in steps.items():
+        others = set().union(*(steps[name] for name in texts if name != owner))
+        for step in names - others:
+            words = step if step.startswith("Guardrail") else f"Steps? {step}"
+            pattern = re.compile(rf"\b{words}(?!\w|\.\d)")
+            found |= {(name, owner) for name in texts if pattern.search(texts[name])}
+    undecided = {
+        (source, name)
+        for source, name in found - decided
+        if name in texts and name != source
     }
     assert not undecided
+
+
+# A state file that another file also names, where this one needs no rule from it.
+NAMED_STATE_FILES = {
+    # Bundled configuration, not state of the run.
+    ("deep-review", "reconcile", "auto-fix-allowlist.json"),
+    # Lists what a new round or `--fresh` clears or keeps.
+    ("review-gauntlet", "target-and-resume", "open-guardrail8.base.jsonl"),
+    ("review-gauntlet", "target-and-resume", "seam-tripwire.json"),
+    # Each writes the file or reads it with the whole command in its own text.
+    ("review-gauntlet", "root-cause-stop", "triage-report.json"),
+    ("review-gauntlet", "round-commands", "reconciled.json"),
+    ("review-gauntlet", "terminal", "reconciled.json"),
+    ("review-gauntlet", "terminal", "triage-report.json"),
+    ("review-plan", "dispatch", "expected.json"),
+    ("review-plan", "dispatch", "latest-codex.json"),
+    ("review-plan", "report", "latest-codex.json"),
+}
+
+
+@pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
+def test_a_borrowed_name_says_which_file_to_read(skill: Path) -> None:
+    """A shell variable, a shell function or a state file that only another sets.
+
+    The core counts as held. A name that several files set needs one of them.
+    """
+    core = skill.read_text()
+    texts = _references(skill)
+    kinds = {
+        "variable": (
+            r"(?:^|[ ;(`])(?:local |export )?([A-Za-z_]\w*)=(?!=)",
+            r"\$\{?([A-Za-z_]\w*)",
+        ),
+        "function": (r"^\s*([a-z_]\w+)\(\) \{", r"\b([a-z_]\w+)\b"),
+        "state file": (
+            r"(?<![\w.*-])([a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:jsonl|json|txt))\b",
+        )
+        * 2,
+    }
+    lost = []
+    for kind, (sets, uses) in kinds.items():
+        held = {
+            name: set(re.findall(sets, text, re.MULTILINE))
+            for name, text in texts.items()
+        }
+        for source, text in texts.items():
+            own = set(re.findall(sets, core, re.MULTILINE))
+            own |= set() if kind == "state file" else held[source]
+            for name in sorted(set(re.findall(uses, text)) - own):
+                homes = [
+                    each for each in texts if each != source and name in held[each]
+                ]
+                if (
+                    homes
+                    and (skill.parent.name, source, name) not in NAMED_STATE_FILES
+                    and not any(_tells_to_read(text, home) for home in homes)
+                ):
+                    lost.append(f"{source}: {kind} {name} from {homes}")
+    assert not lost
+
+
+@BOTH_MIRRORS
+def test_an_untemplated_release_never_loads_the_template_rules(mirror: str) -> None:
+    core = ROOT / "plugins" / mirror / "skills/release/SKILL.md"
+    texts = _references(core)
+    senders = {
+        name
+        for name, text in texts.items()
+        if _tells_to_read(text, "template-subsystem")
+    }
+    assert senders == {"audit-classify", "audit-inference", "step-1-target"}
+    (gate,) = [
+        line
+        for line in texts["step-1-target"].splitlines()
+        if _tells_to_read(line, "template-subsystem")
+    ]
+    assert "This item runs **only on the templated branch**" in gate
+    assert "template-subsystem.md" not in texts["step-3-compose"]
 
 
 @pytest.mark.parametrize("skill", SPLIT_SKILLS, ids=_label)
@@ -913,7 +1104,7 @@ def test_assembled_text_holds_every_step_file(skill: Path) -> None:
     assert "<!-- BEGIN REFERENCE:" not in result.stdout
     assert "{{> " not in result.stdout
     assert " # inlined: " not in result.stdout
-    assert '[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] ||' not in result.stdout
+    assert f"{ROOT_CHECK} ||" not in result.stdout
     assembled = set(result.stdout.splitlines())
     for path in _step_files(skill):
         if path.name == "lens-preamble.md":
@@ -1108,10 +1299,13 @@ def test_review_plan_asks_before_it_fixes_and_fixes_before_it_writes(
     triage = _raw(mirror, f"{home}/triage.md")
     marker = _raw(mirror, f"{home}/marker.md")
     applier = _raw(mirror, f"{home}/auto-fix.md")
-    assert (
-        "ask for acceptance using Step 7. On acceptance or waiver, run Step 6.5 if "
-        "`--auto-fix=trivial` was passed, then write the marker **exactly once**."
-    ) in triage
+    assert re.search(
+        r"ask for acceptance using Step 7\. On acceptance or waiver, if "
+        r"`--auto-fix=trivial` was passed, [Rr]ead `references/auto-fix\.md` if its "
+        r"rules are no longer visible and run Step 6\.5, then write the marker "
+        r"\*\*exactly once\*\*\.",
+        triage,
+    )
     assert "Step 7 issues the `yes`/`waive`/`no` marker prompt" in triage
     question = marker.index("> Are findings addressed? (`yes` / `waive` / `no`)")
     fixes = marker.index("On `yes` or `waive`, if Step 6.5 is enabled, ")
@@ -1412,6 +1606,56 @@ def test_assembler_refuses_code_that_the_assembled_text_would_hide(
         )
 
 
+@pytest.mark.parametrize("mirror", GUARDS)
+@pytest.mark.parametrize(
+    ("raw", "bad"),
+    [
+        # The shell reads one comment line. Python would read three lines.
+        (b"# note\r# --- body ---\rhelper() { :; }\n# --- body ---\necho x\n", 1),
+        (b"# --- body ---\n# note\recho y\necho x\n", 2),
+        (b"# --- body ---\r\necho x\r\n", 1),
+        (b"# --- body ---\necho x\r\n", 2),
+        (b"# --- body ---\necho x\necho y\r", 3),
+        (b"# --- body ---\necho x\n", None),
+    ],
+)
+def test_assembler_refuses_a_carriage_return_in_a_step_file(
+    tmp_path: Path, mirror: str, raw: bytes, bad: int | None
+) -> None:
+    skill = tmp_path / "plugins" / mirror / "skills/s"
+    (skill / "steps").mkdir(parents=True)
+    step = skill / "steps/x.sh"
+    step.write_bytes(raw)
+    root = CLAUDE_ROOT if mirror == "skein" else CODEX_ROOT
+    (skill / "SKILL.md").write_text(f". {root}/steps/x.sh # inlined: x.sh\n")
+    result = subprocess.run(
+        [sys.executable, ASSEMBLE, skill / "SKILL.md"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if bad is None:
+        assert result.stdout == "echo x\n", result.stderr
+    else:
+        assert (result.returncode, result.stdout) == (1, "")
+        assert f"{step}:{bad}: carriage return" in result.stderr
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_line_endings_of_a_reference_do_not_change_the_text(
+    tmp_path: Path, end: str
+) -> None:
+    (tmp_path / "references").mkdir()
+    text = "<!-- reference: x -->\n\none\n\ntwo\n"
+    (tmp_path / "references/x.md").write_bytes(text.replace("\n", end).encode())
+    skill = tmp_path / "SKILL.md"
+    skill.write_bytes(f"a{end}{{{{> references/x.md}}}}{end}".encode())
+    result = subprocess.run(
+        [sys.executable, ASSEMBLE, skill], capture_output=True, text=True, check=True
+    )
+    assert result.stdout == "a\none\n\ntwo\n"
+
+
 def test_every_step_file_opens_with_its_own_guard_and_no_other_code() -> None:
     steps = sorted(ROOT.glob("plugins/*/skills/*/steps/*.sh"))
     assert len(steps) == 9
@@ -1477,3 +1721,212 @@ def test_view_follows_an_edit(tmp_path: Path) -> None:
     assert (second / "skills/s/SKILL.md").read_text() == "a\ntwo\nb\n"
     assert (second / "skills/s/helper.sh").read_text() == "true\n"
     assert (second / "extension.ts").read_text() == "x\n"
+
+
+def _block_after(text: str, words: str) -> str:
+    """The first fenced block after `words`, without its indent."""
+    _, found, rest = text.partition(words)
+    assert found, words
+    pad, body = re.search(
+        r"^( *)```(?:bash)?\n(.*?)^\1```$", rest, re.MULTILINE | re.DOTALL
+    ).groups()
+    return re.sub(rf"^{pad}", "", body, flags=re.MULTILINE)
+
+
+def _run_block(
+    mirror: str, block: str, cwd: Path, **values: str
+) -> subprocess.CompletedProcess[str]:
+    home = ROOT / "plugins" / mirror
+    values["CLAUDE_PLUGIN_ROOT"] = str(home)
+    values["SKILL_DIR"] = str(home / "skills/review-gauntlet")
+    return subprocess.run(
+        ["bash", "-c", f"set -uo pipefail\n{block}"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **values},
+    )
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
+    repo = tmp_path / "a repo"
+    (repo / "docs/dev_plans").mkdir(parents=True)
+    (repo / ".gitignore").write_text(".gauntlet/\n")
+    (repo / "source.txt").write_text("one\n")
+    for command in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.name", "t"],
+        ["config", "user.email", "t@example.invalid"],
+        ["config", "commit.gpgsign", "false"],
+        ["add", ".gitignore", "source.txt"],
+        ["commit", "-q", "-m", "one"],
+    ):
+        subprocess.run(["git", *command], cwd=repo, check=True)
+    return repo
+
+
+def _head(repo: Path, name: str = "HEAD") -> str:
+    done = subprocess.run(
+        ["git", "rev-parse", name], cwd=repo, capture_output=True, text=True, check=True
+    )
+    return done.stdout.strip()
+
+
+@BOTH_MIRRORS
+def test_the_round_end_oid_has_one_home_right_before_the_append(mirror: str) -> None:
+    core = ROOT / "plugins" / mirror / "skills/review-gauntlet/SKILL.md"
+    texts = {"core": core.read_text()} | _references(core)
+    text = texts["round-commands"]
+    step = text.index("**Record the round end OID.**")
+    causes, append = text.index("write-root-causes.sh"), text.index("ledger_args=(")
+    assert causes < step < append
+    # Nothing but this step stands between the root causes and the append.
+    assert text[step:append].count("```bash") <= 1 + (mirror == "skein")
+    for words in ("Use `end_oid: null` if", "round-oids replace"):
+        assert [name for name, held in texts.items() if words in held] == [
+            "round-commands"
+        ]
+    assert 'write `{"start_oid":…}`' in texts["target-and-resume"]
+    quick = "Skip this step in quick mode." in text[step:append]
+    assert quick == (mirror == "skein-codex")
+    assert "the round OIDs" in _pointers(core)["references/target-and-resume.md"]
+
+
+@BOTH_MIRRORS
+@pytest.mark.parametrize("tree", ["clean", "dirty", "untracked"])
+@pytest.mark.parametrize("committed", ["true", "false"])
+@pytest.mark.parametrize("before", ["start", "retry", "no start", "absent", "link"])
+def test_the_end_oid_step_records_only_a_committed_clean_round(
+    checkout: Path, mirror: str, tree: str, committed: str, before: str
+) -> None:
+    start = _head(checkout)
+    round_dir = checkout / ".gauntlet/ledger-x/round-2"
+    round_dir.mkdir(parents=True)
+    oids = round_dir / "oids.json"
+    records = {
+        "start": {"start_oid": start},
+        "retry": {"start_oid": start, "end_oid": "0" * 40},
+        "no start": {},
+    }
+    if before in records:
+        oids.write_text(json.dumps(records[before]))
+    elif before == "link":
+        target = checkout / ".gauntlet/other.json"
+        target.write_text(json.dumps(records["start"]))
+        oids.symlink_to(target)
+    subprocess.run(
+        ["git", "commit", "-q", "--allow-empty", "-m", "fix"], cwd=checkout, check=True
+    )
+    if tree != "clean":
+        name = "source.txt" if tree == "dirty" else "new.txt"
+        (checkout / name).write_text("two\n")
+    text = _raw(mirror, "review-gauntlet/references/round-commands.md")
+    done = _run_block(
+        mirror,
+        _block_after(text, "**Record the round end OID.**"),
+        checkout,
+        checkout_root=str(checkout),
+        run_dir=str(round_dir.parent),
+        round_n="2",
+        claim_batch_committed=committed,
+    )
+    if before in ("start", "retry"):
+        assert done.returncode == 0, done.stderr
+        end = _head(checkout) if (tree, committed) == ("clean", "true") else None
+        assert json.loads(oids.read_text()) == {"start_oid": start, "end_oid": end}
+    else:
+        assert done.returncode != 0
+        if before == "link":
+            assert "end_oid" not in target.read_text()
+    assert not list(round_dir.glob("*.tmp*"))
+
+
+@BOTH_MIRRORS
+def test_triage_shows_how_to_find_the_plan(checkout: Path, mirror: str) -> None:
+    text = _raw(mirror, "review-gauntlet/references/post-stop-triage.md")
+    (step,) = re.findall(r"^2\. .*?(?=^3\. )", text, re.MULTILINE | re.DOTALL)
+    for rule in (
+        "ledger's stored `review_scope` fields `base_oid`, `head_oid` and `branch`",
+        "only on exit 0 with `status` of `explicit` or `unique`",
+        "`none` or `ambiguous`, a command failure or an unusable result means no plan",
+        "If there is no plan path to pass, classify as `needs_input` without calling",
+    ):
+        assert rule in step
+    # The checkout guard decides first whether this ledger may be triaged at all.
+    guard = "Apply it before entering triage and before any later stop-state mutation"
+    assert text.index(guard) < text.index(step)
+    block = _block_after(step, "Otherwise run:")
+    base = _head(checkout)
+    subprocess.run(["git", "switch", "-q", "-c", "fix/one"], cwd=checkout, check=True)
+    results = {}
+    # A detached HEAD stores an empty branch. Then only the changed plans decide.
+    for count, status in ((0, "none"), (1, "unique"), (2, "ambiguous")):
+        if count:
+            plan = checkout / f"docs/dev_plans/2026010{count}-fix-one.md"
+            plan.write_text(
+                f"# Plan {count}\n\n**Status:** In Progress\n**Branch:** fix/one\n"
+            )
+            subprocess.run(["git", "add", "docs"], cwd=checkout, check=True)
+            subprocess.run(["git", "commit", "-qm", "plan"], cwd=checkout, check=True)
+        for branch in ("fix/one", ""):
+            done = _run_block(
+                mirror,
+                block,
+                checkout,
+                checkout_root=str(checkout),
+                scope_base_oid=base,
+                scope_head_oid=_head(checkout),
+                scope_branch=branch,
+            )
+            assert done.returncode == 0, done.stderr
+            results[status, branch] = json.loads(done.stdout)
+            assert results[status, branch]["status"] == status, done.stdout
+    for branch in ("fix/one", ""):
+        found = results["unique", branch]["plan"]
+        assert found == "docs/dev_plans/20260101-fix-one.md"
+    done = _run_block(
+        mirror,
+        block,
+        checkout,
+        checkout_root=str(checkout),
+        scope_base_oid="f" * 40,
+        scope_head_oid=_head(checkout),
+        scope_branch="fix/one",
+    )
+    assert json.loads(done.stdout)["status"] == "none"
+
+
+@BOTH_MIRRORS
+def test_a_resumed_phase_keeps_its_fix_loop_counters(mirror: str) -> None:
+    core = _raw(mirror, "conduct/SKILL.md")
+    (rule,) = re.findall(r"^\*\*On entering a new phase\*\*: .*$", core, re.MULTILINE)
+    assert (
+        "reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to "
+        "0 only when `current_phase_title` differs from the phase title (absent counts "
+        "as different), and persist before Step 1. A resumed phase with the same title "
+        "keeps its counters."
+    ) in rule
+    detail = _raw(mirror, "conduct/references/phase-loop.md")
+    assert "iteration_count = 0" not in core + detail
+    # Only Claude's step file explains the guard again.
+    guard = "ONLY when `state.current_phase_title != phase.title`"
+    assert (guard in detail) == (mirror == "skein")
+
+
+@BOTH_MIRRORS
+def test_the_release_steps_name_the_compose_rules_they_apply(mirror: str) -> None:
+    named = {
+        "step-4-confirm": ("lookup", "composition order", "payload snapshot", "body"),
+        "step-5-tag": ("release-name lookup", "payload snapshot"),
+        "step-6-publish": ("release existence", "bare-name lookup", "payload snapshot"),
+    }
+    for name, rules in named.items():
+        text = _raw(mirror, f"release/references/{name}.md")
+        opening = text.split("\n\n")[2]
+        (sentence,) = re.findall(
+            r"[Rr]ead `references/step-3-compose\.md` if .*?\.", opening
+        )
+        for rule in rules:
+            assert rule in sentence, f"{name}: {rule}"

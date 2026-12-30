@@ -2,6 +2,8 @@
 
 ### Pin the round input before running gates
 
+Read `references/target-and-resume.md` if the checkout and immutable reviewed scope rules are no longer visible.
+
 Resolve the intended base to an immutable commit ID and require the pinned head to match the intended branch/PR head. At each new round, capture the source input once:
 
 ```bash

@@ -2,6 +2,8 @@
 
 ## Phase 4: Apply Updates
 
+Before editing the source plan, Read `references/decision-promotion.md` if its source-plan selection and marker rules are no longer visible.
+
 If `--apply` was passed, or the user confirms, apply the updates. **Always show the report (Phase 3) first**, even in `--apply` mode, so the user sees what will change.
 
 1. Before writing or rewording changelog entries, README text, or PR descriptions, read `${CLAUDE_PLUGIN_ROOT}/skills/content-review/references/ai-writing-signs.md`; then write plainly, state the specific change instead of its significance, and avoid the patterns it describes.
@@ -11,7 +13,7 @@ If `--apply` was passed, or the user confirms, apply the updates. **Always show 
    Lifecycle carve-out: the one above-marker exception is the value of the plan's first `**Status**:` line and first `**Completed**:` line (the lifecycle mask). Run this isolated check in one command whose first line sets `PLAN='docs/dev_plans/<name>'` to the gated path. Use Python 3.11 or newer.
 
    ```
-   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    python3 -I -B -S - "$PLAN" "${CLAUDE_PLUGIN_ROOT}/skills/update-docs/scripts" <<'PYTHON_CHECK'
    import sys
    sys.path.insert(0, sys.argv[2])

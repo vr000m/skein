@@ -91,7 +91,7 @@ Before any phase runs, validate:
 
 For each unfinished phase, execute steps 1–9. Acquire the state-file lock before any state mutation.
 
-**On entering a new phase**: reset `state.iteration_count = 0` and persist before Step 1. The fix-loop cap is per-phase, not per-run; without this reset, phase N starts already counting iterations spent on phase N−1 and the cap fires prematurely.
+**On entering a new phase**: reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to 0 only when `current_phase_title` differs from the phase title (absent counts as different), and persist before Step 1. A resumed phase with the same title keeps its counters. The fix-loop cap is per-phase, not per-run; without this reset, phase N starts already counting iterations spent on phase N−1 and the cap fires prematurely.
 
 <!-- BEGIN REFERENCE: references/phase-loop.md -->
 **At the start of every phase, make sure you hold the text of [references/phase-loop.md](references/phase-loop.md); Read it if you do not.** The steps in order:

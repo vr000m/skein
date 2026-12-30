@@ -55,7 +55,7 @@ Inherit the harness-selected model; request `reasoning_effort=high` when support
 {{> references/lens-contradiction.md}}
 ```
 
-   Wire the re-reconciliation (**never by hand**): write the Step 3.5 agent's JSON-Lines to `findings-contradiction.jsonl` (`>`, never `>>` — overwritten fresh every run, empty on a clean pass), rebuild `findings.jsonl` by concatenation (`cat findings-lenses.jsonl findings-contradiction.jsonl > findings.jsonl`), then re-run the literal pass-B command:
+   Before writing the Step 3.5 agent's JSON-Lines, apply Step 1's anchor rule to each contradiction record's `file` field. If it names the snapshot, set it to the live plan's path. Wire the re-reconciliation (**never by hand**): write the result to `findings-contradiction.jsonl` (`>`, never `>>` — overwritten fresh every run, empty on a clean pass), rebuild `findings.jsonl` by concatenation (`cat findings-lenses.jsonl findings-contradiction.jsonl > findings.jsonl`), then re-run the literal pass-B command:
 
    ```
    cat findings.jsonl | "$SKILL_DIR"/scripts/reconcile-findings.sh --skill review-plan

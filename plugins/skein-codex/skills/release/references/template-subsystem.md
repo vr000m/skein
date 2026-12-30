@@ -5,6 +5,8 @@ Read at three gated sites only: Step 1b item 4 in `references/step-1-target.md` 
 <!-- skein:ref-template-schema -->
 ### Repo Template Override (`.release-template.json`)
 
+Read `references/canonical-format.md` if its body and title rules are no longer visible. When applying the committed-object or anchor gates below, read `references/step-1-target.md` if its commit and tracked-mode rules are no longer visible.
+
 A target repository may declare its own release-notes **shape** — not content — by committing `.release-template.json` at its root. **Absence is a silent no-op**: every repo without this file gets exactly the canonical shape in `references/canonical-format.md`, byte-for-byte unchanged, including skein's own repo, which carries no template of its own and always uses canonical shape as the default/fallback.
 
 Schema — a JSON object with these fields, all optional and independently defaulted:

@@ -2,6 +2,8 @@
 
 ## Output
 
+Read `references/reconcile.md` if its envelope and reconciliation counts are no longer visible.
+
 The consolidated report should include:
 
 ```markdown

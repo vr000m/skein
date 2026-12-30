@@ -30,6 +30,8 @@ Preflight does **not** automatically execute repo-defined lint entrypoints. If t
 
 ### 4. State file load
 
+Read `references/state-file.md` if the state schema, migration or lock and persistence rules are no longer visible.
+
 `<repo-root>/.conduct/state-codex-<plan-stem>-<digest>.json`, where repo-root comes from `git rev-parse --show-toplevel` and `digest` is `sha1(repo-relative plan path)[:12]`. The matching lock is `<state-file>.lock`.
 
 Older shared names (`state-<plan-stem>-<digest>.json` and `state-<plan-stem>.json`) are bootstrap-only/read-only. Codex may copy static plan metadata from them when creating its own runtime-specific state, but it must not write them and must not treat their completed phases as Codex-completed mirror work.

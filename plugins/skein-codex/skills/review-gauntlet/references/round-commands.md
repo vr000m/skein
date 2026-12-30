@@ -2,6 +2,8 @@
 
 ## Reuse: bundled scripts only, never relative-path into deep-review
 
+Read `references/target-and-resume.md` if the checkout, run directory or round OID rules are no longer visible. Before applying fixes, dispatching a fixer or writing quarantine state, read `references/guardrails.md` if those rules are no longer visible.
+
 This skill carries its own bundled shared pipeline under `"$SKILL_DIR"/scripts/`, placed by `scripts/bundle-appliers.sh` and byte-identical to the repo canonical. The authored operative helpers live under `"$SKILL_DIR"/lib/`. If `"$SKILL_DIR"/scripts/` is absent, abort with a clear error; never fall back to hand-applying fixes or to `../../deep-review/scripts`.
 
 `run-gate.sh` (this skill's own authored `lib/` script, not a bundled copy) is the gate-output dispatcher: `normalize --gate <name> --autofix-cache <path>` converts one gate's raw JSON into the common finding schema, stripping any `auto_fix` block aside into the cache; `reconcile` pipes pooled findings through the bundled reconciler; `route --autofix-cache <path>` re-attaches cached `auto_fix` proposals by `(file, line, category)` and emits `{trivial_envelope, substantive_findings}`. The first three bullets below are its `normalize`/`reconcile`/`route` subcommands, in operative order; the fourth uses `status-row`. Every gate-output step goes through `run-gate.sh` — never through a bundled pipeline script a subcommand already wraps, so the positional path's symlink guard (`read_input`) is on the path the harness actually takes. Each subcommand emits to stdout and each block below redirects into the file the next block consumes; run them in the order listed and the pipeline composes — there is no hidden step and no file that appears only as an input.
@@ -130,6 +132,30 @@ This skill carries its own bundled shared pipeline under `"$SKILL_DIR"/scripts/`
   [[ -s "${auto_fix_manifest:-}" ]] && root_cause_args+=(--manifest "$auto_fix_manifest")
   unreported_root_causes="$("$SKILL_DIR"/lib/write-root-causes.sh "${root_cause_args[@]}")" || exit 1
   ```
+- **Record the round end OID.** Skip this step in quick mode. After the applier and fixer finish and the conductor verifies the accepted edits, update `oids.json` before appending the round. Use the verified live HEAD if both the source tree is clean and the claim batch is committed. Use `end_oid: null` if the source tree is dirty or any claimed fix is uncommitted. The fixer brief requires verification and full CI, and leaves committing implicit. A round with no fixer still records its end state. An unchanged HEAD yields a null `fix_oid`, even when there is a claim.
+
+  Source the guard and use the same checkout-bound Git invocation for both the clean-tree check and the end OID. Bind `claim_batch_committed` to `true` if all claimed fixes are committed (including a round with no claims), or `false` otherwise. Then run this block with the selected checkout and round variables.
+
+  ```bash
+  . "$SKILL_DIR"/lib/state-path-guard.sh
+  round_dir="$run_dir/round-$round_n"
+  oid_file="$round_dir/oids.json"
+  oid_tmp="$round_dir/oids.tmp.tool-out.json"
+  gauntlet_state_path_writable "$oid_file" round-oids || exit 1
+  gauntlet_state_path_writable "$oid_tmp" round-oids || exit 1
+  source_status="$(gauntlet_clean_git -C "$checkout_root" status --porcelain)" || exit 1
+  end_oid=""
+  if [[ -z "$source_status" && "$claim_batch_committed" == true ]]; then
+    end_oid="$(gauntlet_clean_git -C "$checkout_root" rev-parse --verify HEAD)" || exit 1
+  fi
+  oid_payload="$(jq -ec --arg end_oid "$end_oid" '
+    if (.start_oid | type == "string" and length > 0) then
+      .end_oid = (if $end_oid == "" then null else $end_oid end)
+    else error("round OIDs have no start_oid") end
+  ' "$oid_file")" || exit 1
+  gauntlet_guarded_atomic_write "$oid_file" "$oid_tmp" round-oids replace "$oid_payload"$'\n' || exit 1
+  ```
+
 - **Convergence decision** (after the status rows are printed for the round). Read [Root-cause stop](root-cause-stop.md#root-cause-stop) before running this block:
   ```
   . "$SKILL_DIR"/lib/gauntlet-common.sh

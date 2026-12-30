@@ -2,6 +2,8 @@
 
 ### Step 7: Write the Review Marker
 
+Read `references/triage.md` if its write-then-hash ordering rule is no longer visible.
+
 This is the **single** point where the real marker is written. Per the write-then-hash ordering invariant (Step 6.4), any `/dev-plan update` edits from the Step 6.4 loop and any Step 6.5 auto-fixes MUST have completed and been flushed to disk before `write-review-marker.py` reads and hashes the above-marker bytes — otherwise the marker would hash stale content and `/conduct` would reject it as drift.
 
 After findings have been presented and discussed, ask the user one question:
@@ -28,7 +30,7 @@ Procedure:
 The marker is written by the bundled deterministic entrypoint — **never** by hand-computing the hash in prose-following Python. Hand-rolling the split (`splitlines`/`b'\n'.join`) silently drops the newline immediately above the marker, producing a hash `/conduct` will reject as false drift. The entrypoint performs the byte-faithful slice and the write in one shot:
 
 ```
-[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+[[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
 "${CLAUDE_PLUGIN_ROOT}"/skills/review-plan/scripts/write-review-marker.py "<reviewed-plan>"
 ```
 

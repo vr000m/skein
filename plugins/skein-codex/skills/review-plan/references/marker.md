@@ -2,6 +2,8 @@
 
 ### Step 7: Write the Review Marker
 
+Read `references/triage.md` if its write-then-hash ordering rule is no longer visible.
+
 This is the **single** point where the real marker is written. Per the write-then-hash ordering invariant (Step 6.4), any `/dev-plan update` edits from the Step 6.4 loop and any Step 6.5 auto-fixes MUST have completed and been flushed before the marker entrypoint reads and hashes the above-marker bytes. Otherwise the marker hashes stale content and `/conduct` rejects it as drift.
 
 After findings have been presented and discussed, ask the user one question:

@@ -2,6 +2,8 @@
 
 ### Step 1 — Parse phase contract
 
+Read `references/state-file.md` if the state fields or helper rules are no longer visible before the first state write.
+
 From the phase block, extract:
 
 - `**Impl files:**` — comma-separated paths, globs allowed.

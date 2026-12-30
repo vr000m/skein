@@ -22,9 +22,15 @@ marker is the sourced file. Any other line with the marker is an error, because
 the assembled text would hold a step that the live recipe cannot source.
 
 The header of a step file ends at its one "# --- body ---" line. Before that line
-it may hold only blank lines, comments and one guard for its mirror's root,
-: "${CLAUDE_PLUGIN_ROOT:?...}" or : "${SKILL_DIR:?...}". Any other line is an
-error, because the shell would run it and the assembled text would not show it.
+it may hold only blank lines, comments and one guard for its mirror's root. The
+guard is the shell's no-op command, a colon, with one argument:
+
+    : "${CLAUDE_PLUGIN_ROOT:?...}"    in plugins/skein
+    : "${SKILL_DIR:?...}"             in plugins/skein-codex
+
+Any other line is an error, because the shell would run it and the assembled text
+would not show it. A carriage return anywhere in a step file is an error too: the
+shell does not end a line there, so a comment could seem to hold code.
 
 Blocks do not nest. A BEGIN inside an open block, an END without a BEGIN and a
 block that never ends are errors, because each would drop or keep the wrong text.
@@ -58,8 +64,9 @@ INLINE = re.compile(r"^(\s*)(\. \S+/steps/([A-Za-z0-9._-]+\.sh) # inlined: .*)$"
 HEADER = "<!-- reference:"
 MAX_AGE_SECONDS = 24 * 60 * 60
 ROOT_GUARD = (
-    '[ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set '
-    'to the plugin root; see SKILL.md" >&2; exit 1; }'
+    '[[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || '
+    '{ echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; '
+    "exit 1; }"
 )
 STEP_BODY = "# --- body ---"
 
@@ -70,6 +77,7 @@ class AssembleError(Exception):
 
 def reference_body(path: Path) -> list[str]:
     """Return the lines without the header and its blank."""
+    # No shell reads this file, so CRLF may stand for LF here, unlike in a step file.
     lines = path.read_text(encoding="utf-8").splitlines()
     if len(lines) < 2 or not lines[0].startswith(HEADER) or lines[1]:
         raise AssembleError(f"{path}: expected a '{HEADER}' line, then a blank line")
@@ -78,8 +86,12 @@ def reference_body(path: Path) -> list[str]:
 
 def step_body(path: Path, variable: str) -> list[str]:
     """Return the lines after the marker, once nothing before it can run."""
-    # Split as the shell does. splitlines() also ends a line at a form feed.
-    lines = path.read_text(encoding="utf-8").removesuffix("\n").split("\n")
+    # Split as the shell does. splitlines() also ends a line at a form feed, and
+    # read_text() turns a carriage return into a line end.
+    lines = path.read_bytes().decode("utf-8").removesuffix("\n").split("\n")
+    for number, line in enumerate(lines, 1):
+        if "\r" in line:
+            raise AssembleError(f"{path}:{number}: carriage return")
     if STEP_BODY not in lines:
         raise AssembleError(f"{path}: missing '{STEP_BODY}'")
     body = lines.index(STEP_BODY) + 1

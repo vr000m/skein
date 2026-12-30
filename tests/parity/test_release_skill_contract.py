@@ -5203,7 +5203,7 @@ def test_editorial_preflight_transport_is_harness_specific() -> None:
     claude, codex = (path.read_text() for path in RELEASE_SKILLS)
     assert "${CLAUDE_PLUGIN_ROOT}/skills/release/lib/editorial-preflight.sh" in claude
     assert '"$SKILL_DIR/lib/editorial-preflight.sh"' in codex
-    assert "first validate `TMPDIR` now" in claude
+    assert "First validate `TMPDIR` now" in claude
     assert "stdout redirected directly to the guarded raw-result file" in claude
     assert "The model never transcribes checker output" in claude
     assert "pinned `env` path with `-i`" in claude

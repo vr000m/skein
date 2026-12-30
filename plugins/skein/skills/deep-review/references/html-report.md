@@ -2,6 +2,8 @@
 
 ### 5.5. Render the HTML Report (`--report` only)
 
+Before building the suppress-keys file, Read `references/reconcile.md` if the audited envelope or its report capture rules are no longer visible. If Step 4.5 ran, Read `references/auto-fix.md` if its manifest rules are no longer visible.
+
 Runs only when `--report` was passed, after Step 5 (and therefore after both Step 4 and Step 4.5). Without the flag this step does not exist: do not create scratch files and do not call the hook.
 
 **Shell state does not span Bash tool calls.** Set every variable the hook call uses in that same call, as the fence in step 2 does. Substitute the literal paths `mktemp` printed (the envelope path was noted in Step 3.5; note the keys path when you create it) and the literal `base_commit`/`head_commit` values from Step 0. In the `jq` call in step 1, substitute the literal paths for `$report_envelope` and `$report_keys` as well. Write each printed path as a single-quoted shell literal, using `'\''` for any embedded single quote.
@@ -27,7 +29,7 @@ Runs only when `--report` was passed, after Step 5 (and therefore after both Ste
 2. **Call the bundled hook once**, passing both scratch files by path, with `--cleanup`. `--base`/`--head` are the `BASE_COMMIT`/`HEAD_COMMIT` already resolved in Step 0 and persisted as `base_commit`/`head_commit`; the `if` guard drops both when either is empty (the report then says the diff scope is unavailable). Build the flags as an array, as below: a `:+` word-list expansion is split into separate arguments by bash but passed as one argument by zsh (the shell Claude Code's Bash tool uses on macOS), which the hook rejects as an unknown argument. The output is the latest-run view for this harness, like `latest-claude.json`:
 
    ```
-   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    REPO_ROOT="$(git rev-parse --show-toplevel)"
    report_envelope='<literal envelope path from Step 3.5>'
    report_keys='<literal keys path from step 1>'

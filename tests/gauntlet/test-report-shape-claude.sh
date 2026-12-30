@@ -228,7 +228,7 @@ echo '== review-gauntlet: per-finding table, round files and resume rebuild =='
 # One round-file writer paragraph per file, each guarded by the state-path guard.
 has "$GAUNTLET" 'Immediately after `--prepare-round` succeeds, capture `start_oid`' 'oids.json start_oid is written right after --prepare-round'
 has "$GAUNTLET" '$run_dir/round-$round_n/oids.json' 'the start_oid write targets round-N/oids.json'
-has "$GAUNTLET" 'add `end_oid` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
+has "$GAUNTLET" 'update `oids.json` before appending the round' 'end_oid is added after the fixer and applier, before the ledger append'
 has "$GAUNTLET" 'oids.tmp.tool-out.json' 'oids.json is written through a same-directory temp and rename'
 has "$GAUNTLET" 'gauntlet_state_path_writable "<path>" round-oids' 'oids.json and its temp pass the one safe-to-write predicate, trackedness included'
 has "$GAUNTLET" 'gauntlet_state_path_writable "$gate_out_dir/fixer-report.json" fixer-report' 'fixer-report.json passes the one safe-to-write predicate'

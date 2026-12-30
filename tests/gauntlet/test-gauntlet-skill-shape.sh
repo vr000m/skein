@@ -2636,7 +2636,8 @@ other pairs refused|Every other mutator/status pair exits non-zero
 escalation reasons|`needs_input`, `stop_round_uncommitted`, `dirty_tree`, `retired_key`, `interrupted_triage`, `missing_evidence` and `redesign_ci_unverified`
 triage section|### Post-stop triage
 cluster wrapped as untrusted|Wrap the cluster in `<untrusted-content>`
-plan source|use the `lib/resolve-plan.sh` result from the design-delta sink's plan resolution
+plan source|lib/resolve-plan.sh --repo-root "$checkout_root"
+plan statuses|only on exit 0 with `status` of `explicit` or `unique`
 scope grammar first token|take only the first backticked token per bullet
 scope grammar impl files|strip backticks, split on commas and trim each item
 scope grammar boundaries|Follow `scripts/plan-scope-detect.sh` for section and fence boundaries.
@@ -3031,7 +3032,7 @@ PINS
 
 	# Execute the selector fence from a checkout whose environment points Git at
 	# another repository: the records still come from the bound ledger checkout.
-	rs_sel_fence="$(awk '/^   \. .*lib\/state-path-guard\.sh$/{on=1} on{sub(/^   /, ""); print} on && /^printf .selector-exit=/{exit}' "$rs_md")"
+	rs_sel_fence="$(awk '/^   \. .*lib\/state-path-guard\.sh$/{on=1; body=""} on{sub(/^   /, ""); body=body $0 "\n"} on && /^printf .selector-exit=/{printf "%s", body; exit}' "$rs_md")"
 	rs_dir="$(mktemp -d)"
 	rs_dir="$(cd "$rs_dir" && pwd -P)"
 	for rs_repo in own foreign; do

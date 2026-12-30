@@ -48,7 +48,7 @@ Procedure:
 2. **Set decision candidates aside, then pipe the rest through `scripts/reconcile-findings.sh`.** This script is the single source of truth for the merge rule, the canonical sort order, and the related-findings cross-reference logic of every row it receives. It merges by `(file, line, category)` and keeps one summary, so a same-line excuse would absorb a decision candidate. First set aside every row `advice_filter` matches. This skill owns that predicate, because its Documentation Lens emits the `Decision candidate:` prefix, and `skein:review-gauntlet` reuses it to split advice: category `Documentation`, severity `Minor` and a string summary that begins with exactly `Decision candidate:`. Any other summary, a misspelled or recased prefix included, is reconciled like every other finding. Reconcile the rest, then append the advice rows back unmerged, one finding each, so a same-line excuse and candidate stay separate findings. The commands read `findings.jsonl` twice and write no other file. **Output uniqueness:** every reconciled finding has a unique `(file, line, category)`; an appended advice row may share that signature with one reconciled finding and differs from it by summary, so any consumer keyed by the signature adds the summary when two findings share one, as Step 5.5's suppress keys do. The appended rows are the one exception to the reconciler's contract: the last `jq` builds their row fields (a non-numeric line becomes `-1`), they follow the reconciled findings in `(file, line, summary)` order, and they take no part in `related`. They carry no `auto_fix` proposal: a candidate is information, not an edit. `pipefail` makes a reconciler failure (exit 2) the pipeline's status; without it the last `jq` exits 0 on empty input and hides the failure. Invoke it with the literal commands:
 
    ```
-   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    set -o pipefail
    advice_filter='(.category == "Documentation") and (.severity == "Minor") and ((.summary | type) == "string") and (.summary | startswith("Decision candidate:"))'
    jq -c "select($advice_filter | not)" findings.jsonl | "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/reconcile-findings.sh --skill deep-review \
@@ -59,7 +59,7 @@ Procedure:
 3. **Audit auto-fix eligibility before rendering.** Run the dry-run audit even when `--auto-fix=trivial` was not passed, using the literal command:
 
    ```
-   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/audit-auto-fix-eligibility.sh --skill deep-review <envelope>
    ```
 
@@ -68,7 +68,7 @@ Procedure:
    **With `--report` only:** run this same audit command with its stdout redirected to a scratch file, so the audited envelope exists on disk for the report step. The audit script's own stdout is the file's content — never hand-assemble the JSON. Create the file with `mktemp` **outside** `.deep-review/` and note the path `mktemp` prints (shell variables do not survive between Bash tool calls):
 
    ```
-   [ -d "${CLAUDE_PLUGIN_ROOT}/skills" ] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
    report_envelope="$(mktemp "${TMPDIR:-/tmp}/skein-report-envelope.XXXXXX")"
    "${CLAUDE_PLUGIN_ROOT}"/skills/deep-review/scripts/audit-auto-fix-eligibility.sh --skill deep-review <envelope> > "$report_envelope"
    ```
