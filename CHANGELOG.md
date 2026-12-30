@@ -22,6 +22,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ### Fixed
 - `review-gauntlet` (Claude and Codex): an auto-chained run stops when the ledger kept for the reviewed scope stores a different scope. Before, it could resume that ledger or return its result without running a gate.
+- `review-gauntlet` (Claude and Codex): in a repository that does not ignore `.gauntlet/` and `.deep-review/`, those directories no longer make a finished round look uncommitted. Before, automatic triage of a root-cause stop refused such a round.
 - `deep-review` (Claude and Codex): branch, range and file names from the user or a pull request are quoted in every command, and each end of a range is resolved to a commit id first.
 - `deep-review` and `review-plan` (Claude and Codex): a decision selection file that cannot be read is reported as `Decision records: degraded (selection file unreadable)` and the lenses run without it.
 - `review-gauntlet`, `conduct`, `dev-plan` and the docs no longer say that Claude cannot start `/code-review`. It is still not a gauntlet gate. They now say to name the review level: `high` by default, `xhigh` for complex or risky changes.

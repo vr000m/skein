@@ -1796,7 +1796,10 @@ def test_the_round_end_oid_has_one_home_right_before_the_append(mirror: str) -> 
 
 
 @BOTH_MIRRORS
-@pytest.mark.parametrize("tree", ["clean", "dirty", "untracked"])
+@pytest.mark.parametrize(
+    "tree",
+    ["clean", "own state", "dirty", "untracked", "hidden untracked", "tracked state"],
+)
 @pytest.mark.parametrize("committed", ["true", "false"])
 @pytest.mark.parametrize("before", ["start", "retry", "no start", "absent", "link"])
 def test_the_end_oid_step_records_only_a_committed_clean_round(
@@ -1817,12 +1820,29 @@ def test_the_end_oid_step_records_only_a_committed_clean_round(
         target = checkout / ".gauntlet/other.json"
         target.write_text(json.dumps(records["start"]))
         oids.symlink_to(target)
-    subprocess.run(
-        ["git", "commit", "-q", "--allow-empty", "-m", "fix"], cwd=checkout, check=True
-    )
-    if tree != "clean":
-        name = "source.txt" if tree == "dirty" else "new.txt"
-        (checkout / name).write_text("two\n")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=checkout, check=True)
+
+    if tree in ("own state", "tracked state"):
+        # A repository need not ignore the state directories.
+        (checkout / ".gitignore").write_text("")
+        (checkout / ".deep-review").mkdir()
+        (checkout / ".deep-review/latest-claude.json").write_text("{}\n")
+    if tree == "tracked state":
+        (checkout / ".gauntlet/kept.txt").write_text("one\n")
+        git("add", ".gauntlet/kept.txt")
+    if tree == "hidden untracked":
+        git("config", "status.showUntrackedFiles", "no")
+    git("commit", "-q", "-a", "--allow-empty", "-m", "fix")
+    changed = {
+        "dirty": "source.txt",
+        "untracked": "new.txt",
+        "hidden untracked": "new.txt",
+        "tracked state": ".gauntlet/kept.txt",
+    }
+    if tree in changed:
+        (checkout / changed[tree]).write_text("two\n")
     text = _raw(mirror, "review-gauntlet/references/round-commands.md")
     done = _run_block(
         mirror,
@@ -1835,7 +1855,8 @@ def test_the_end_oid_step_records_only_a_committed_clean_round(
     )
     if before in ("start", "retry"):
         assert done.returncode == 0, done.stderr
-        end = _head(checkout) if (tree, committed) == ("clean", "true") else None
+        recorded = tree not in changed and committed == "true"
+        end = _head(checkout) if recorded else None
         assert json.loads(oids.read_text()) == {"start_oid": start, "end_oid": end}
     else:
         assert done.returncode != 0
