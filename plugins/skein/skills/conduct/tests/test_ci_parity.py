@@ -54,6 +54,7 @@ from conductor import (
     _write_ci_parity_result,
     conduct,
 )
+from marker import write_marker
 
 
 def _ci_parity_report(plan_id: str, written_at: float, status: str, **extra) -> str:
@@ -2820,3 +2821,242 @@ def test_resume_does_not_rerun_a_finished_twin_heading(repo):
         req.phase_position for req in spawner.calls if req.role == "implementer"
     ]
     assert implementer_positions == [1, 2]
+
+
+# ---------------------------------------------------------------------------
+# App Check: the run is not complete until the required check passes
+# ---------------------------------------------------------------------------
+
+
+def _app_check_run(repo: Path, field: str, **options):
+    """A one-phase plan with a header line, run to its end."""
+    body = _plan_with_phases(1).replace("# Scratch\n", f"# Scratch\n\n{field}\n\n")
+    plan = _scratch_plan(repo, body)
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+    options = {"autonomous": True, "ci_cmd": "echo ci"} | options
+    opts = ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=spawner,
+        test_runner=StubTestRunner(queue=[_passing()]),
+        **options,
+    )
+    return opts, conduct(opts)
+
+
+def _saved(opts: ConductOptions) -> dict:
+    return json.loads(conductor_mod._state_path(opts).read_text())
+
+
+@pytest.mark.parametrize("gate", ["passed", "skipped", "not requested"])
+def test_a_required_app_check_holds_the_run_open(repo, gate):
+    options = {
+        "passed": {"ci_parity_spawn": _scripted_spawner("passed")},
+        "skipped": {"skip_ci_parity": True},
+        "not requested": {"autonomous": False},
+    }[gate]
+    opts, result = _app_check_run(repo, "**App Check:** required", **options)
+    if gate == "not requested":
+        result = conduct(replace(opts, resume=True))
+    assert (result.status, result.next_action) == ("awaiting_user", "run_app_check")
+    state = _saved(opts)
+    assert (state["status"], state["blocker"]) == ("awaiting_user", "app check pending")
+
+    conductor_mod.finish_app_check(state)
+    conductor_mod._persist_state(opts, state)
+    # A finished run stays finished: a later resume does not ask for the check.
+    again = conduct(replace(opts, resume=True, autonomous=False, skip_ci_parity=False))
+    assert again.status == "complete"
+    assert _saved(opts)["blocker"] is None
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "**App Check**: none | required (optional)",
+        "**App Check:** none",
+        "```\n**App Check:** required\n```",
+        "**App Check:** requierd",
+        "",
+    ],
+)
+def test_without_a_required_app_check_the_run_completes(repo, field, capsys):
+    _, result = _app_check_run(repo, field, ci_parity_spawn=_scripted_spawner("passed"))
+    assert result.status == "complete"
+    assert ("unknown App Check value" in capsys.readouterr().err) == (
+        "requierd" in field
+    )
+
+
+def test_a_fix_after_a_failed_app_check_goes_through_ci_again(repo):
+    opts, waiting = _app_check_run(repo, "**App Check**: required")
+    assert waiting.status == "awaiting_ci_parity"
+    old = waiting.request
+    path = conductor_mod._ci_parity_result_path(opts, old["plan_id"])
+    report = _ci_parity_report(
+        old["plan_id"], old["request_written_at_unix"], "passed", command_run="echo ci"
+    )
+    conductor_mod._write_ci_parity_result(path, report)
+    held = conduct(replace(opts, resume=True))
+    assert held.next_action == "run_app_check"
+
+    state = _saved(opts)
+    conductor_mod.finish_app_check(state, "failed: the page is blank")
+    conductor_mod._persist_state(opts, state)
+    assert _saved(opts)["blocker"] == "app check failed: the page is blank"
+    (repo / "README.md").write_text("fixed\n")
+    _git(["commit", "-qam", "fix"], repo)
+
+    # The old result is still on disk and must not stand for the fixed code, also
+    # when the option that asked for the gate is not repeated.
+    resumed = conduct(replace(opts, resume=True, autonomous=False))
+    assert resumed.status == "awaiting_ci_parity"
+    assert resumed.request["head_sha"] != old["head_sha"]
+    assert resumed.request["request_written_at_unix"] != old["request_written_at_unix"]
+    assert conduct(replace(opts, resume=True)).status == "awaiting_ci_parity"
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "| Field | Value |\n| --- | --- |\n| **App Check** | required |",
+        "- **App Check:** required",
+        "**App check:** `required` (it has a UI)",
+    ],
+)
+def test_other_header_forms_also_require_the_app_check(repo, field):
+    _, result = _app_check_run(repo, field, skip_ci_parity=True)
+    assert result.next_action == "run_app_check"
+
+
+def _record(opts: ConductOptions, problem: str | None = None) -> None:
+    state = _saved(opts)
+    conductor_mod.finish_app_check(state, problem)
+    conductor_mod._persist_state(opts, state)
+
+
+def _resume(opts: ConductOptions, **options):
+    plain = {
+        "resume": True,
+        "autonomous": False,
+        "ci_cmd": None,
+        "skip_ci_parity": False,
+        "ci_parity_spawn": None,
+        "test_runner": StubTestRunner(queue=[_passing()]),
+    }
+    return conduct(replace(opts, **(plain | options)))
+
+
+def _edit_plan(opts: ConductOptions, old: str, new: str) -> None:
+    text = opts.plan_path.read_text()
+    assert old in text
+    opts.plan_path.write_text(text.replace(old, new))
+    write_marker(opts.plan_path)
+
+
+def test_ci_owed_after_a_failed_app_check_survives_a_blocked_resume(repo):
+    opts, _ = _app_check_run(
+        repo, "**App Check:** required", ci_parity_spawn=_scripted_spawner("passed")
+    )
+    _record(opts, "failed: blank page")
+    # A completed phase that no longer matches stops this resume early.
+    _edit_plan(opts, "Phase 1", "Phase One")
+    assert _resume(opts).status == "blocked"
+    _edit_plan(opts, "Phase One", "Phase 1")
+    # The command given for the first run is used again.
+    resumed = _resume(opts)
+    assert resumed.status == "awaiting_ci_parity"
+    assert resumed.request["ci_cmd"] == "echo ci"
+
+
+def test_ci_owed_survives_until_a_new_request_is_written(repo):
+    opts, _ = _app_check_run(
+        repo, "**App Check:** required", ci_parity_spawn=_scripted_spawner("passed")
+    )
+    _record(opts, "failed: blank page")
+    capped = _resume(opts, max_phases=1)
+    assert capped.status in ("blocked", "awaiting_ci_parity")
+    assert _resume(opts).status == "awaiting_ci_parity"
+
+
+def test_a_skipped_ci_gate_is_not_owed_after_a_failed_app_check(repo):
+    opts, waiting = _app_check_run(repo, "**App Check:** required")
+    assert waiting.status == "awaiting_ci_parity"
+    assert _resume(opts, skip_ci_parity=True).next_action == "run_app_check"
+    _record(opts, "failed: blank page")
+    assert _resume(opts).next_action == "run_app_check"
+
+
+def test_a_phase_added_after_a_pass_needs_the_app_check_again(repo):
+    opts, _ = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    _record(opts)
+    phase = _plan_with_phases(2)
+    _edit_plan(
+        opts, opts.plan_path.read_text().split("### Phase 1", 1)[1], "PLACEHOLDER"
+    )
+    _edit_plan(opts, "PLACEHOLDER", phase.split("### Phase 1", 1)[1])
+    _wire_normal_phase(opts.spawn, "2")
+    result = _resume(opts, autonomous=True, skip_ci_parity=True)
+    assert len(result.state["completed_phases"]) == 2
+    assert result.next_action == "run_app_check"
+
+
+@pytest.mark.parametrize(
+    "gate", [{"skip_ci_parity": True}, {"ci_parity_spawn": _scripted_spawner("passed")}]
+)
+def test_a_field_corrected_after_the_run_holds_it_open(repo, gate):
+    opts, result = _app_check_run(repo, "**App Check:** requierd", **gate)
+    assert result.status == "complete"
+    _edit_plan(opts, "requierd", "required")
+    assert _resume(opts).next_action == "run_app_check"
+    assert _saved(opts)["status"] == "awaiting_user"
+
+
+def test_ci_requested_after_a_passed_app_check_does_not_reopen_it(repo):
+    opts, _ = _app_check_run(repo, "**App Check:** required", autonomous=False)
+    assert _resume(opts).next_action == "run_app_check"
+    _record(opts)
+    done = _resume(
+        opts,
+        run_ci_parity=True,
+        ci_cmd="echo ci",
+        ci_parity_spawn=_scripted_spawner("passed"),
+    )
+    assert done.status == "complete"
+
+
+def test_an_open_app_check_outlives_another_blocker(repo):
+    opts, _ = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    state = _saved(opts)
+    state["blocker"] = "review-gauntlet stopped"
+    conductor_mod._persist_state(opts, state)
+    assert _resume(opts).next_action == "run_app_check"
+
+
+def test_a_fix_after_failed_ci_needs_the_app_check_again(repo):
+    opts, _ = _app_check_run(repo, "**App Check:** required", autonomous=False)
+    _resume(opts)
+    _record(opts)
+    gate = {"run_ci_parity": True, "ci_cmd": "echo ci"}
+    failed = _resume(opts, ci_parity_spawn=_scripted_spawner("failed"), **gate)
+    assert failed.status == "ci_failed"
+    fixed = _resume(opts, ci_parity_spawn=_scripted_spawner("passed"), **gate)
+    assert fixed.next_action == "run_app_check"
+
+
+def test_a_failed_ci_gate_that_was_skipped_is_not_owed(repo):
+    opts, failed = _app_check_run(
+        repo, "**App Check:** required", ci_parity_spawn=_scripted_spawner("failed")
+    )
+    assert failed.status == "ci_failed"
+    assert _resume(opts, skip_ci_parity=True).next_action == "run_app_check"
+    assert _resume(opts).next_action == "run_app_check"
+
+
+@pytest.mark.parametrize("problem", ["", " ", "passed"])
+def test_a_problem_that_says_nothing_is_refused(problem):
+    state: dict = {}
+    with pytest.raises(ValueError):
+        conductor_mod.finish_app_check(state, problem)
+    assert state == {}

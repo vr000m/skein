@@ -34,7 +34,8 @@ Schema:
   "last_updated": "2026-12-13T10:30:00Z",
   "session_id": "<CLAUDE_CODE_SESSION_ID, when set>",
   "status": "awaiting_user | running | paused | blocked | schema_error | complete | awaiting_ci_parity | ci_failed",
-  "blocker": null
+  "blocker": null,
+  "app_check": { "result": "pending" }
 }
 ```
 
@@ -72,6 +73,7 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 - `_check_iteration_bound` — single source of truth for `iteration_count += 1` and the stall/ceiling/legacy-cap check.
 - `_dispatch_ci_parity_if_eligible` — single entry point for the end-of-plan CI-parity gate; called from both the autonomous post-loop and the legacy non-autonomous early-return paths.
 - `_consume_ci_parity_result` — shared consume code path; identical state mutations from the test-injection seam and the production result-file path.
+- `start_app_check(state)`, `finish_app_check(state, problem=None)` and `app_check_is_open(state)`: the App Check states. They write `app_check`: `result` is `passed`, `pending` or what went wrong, and any value but `passed` is an open check. The field is absent when no check was required yet. On a resume with an open check, `_reopen_ci_parity_for_app_check` withdraws the old CI-parity request, because the code may have changed, and keeps `ci_parity_owed` (with the old `ci_cmd` override, or null) in the field until the gate has run again. A new phase or a failed CI-parity gate removes an earlier pass.
 - `_write_ci_parity_result(path, payload_text)` — conductor-owned adapter; orchestrators MUST use this for result-file persistence. Delegates to `_atomic_write_result_file`.
 - `_atomic_write_result_file(path, text)` — tmp-file write + `os.replace`. Crash-safe-vs-partial-write (preflight reads the file with `json.loads`).
 - `reviewer_findings_from_report(text, phase_position, phase_label)` — Step 7 reviewer report to a validated findings list, or `None`.

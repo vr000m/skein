@@ -266,6 +266,7 @@ The two runtimes export different `STATE_FIELDS`. Each list below is that runtim
 Claude `STATE_FIELDS` is exactly the set of fields the Claude conductor writes. It does not include `autonomous`, which only the Codex conductor persists:
 
 ```list conduct-state-fields-claude
+app_check
 base_sha
 blocker
 ci_parity_dispatched
@@ -297,6 +298,7 @@ The Claude conductor writes every field in its list, so the page has no `conduct
 Codex `STATE_FIELDS` lists the fields the Codex conductor writes, including `autonomous` and `paused_stash_rev`.
 
 ```list conduct-state-fields-codex
+app_check
 autonomous
 base_sha
 blocker
@@ -352,6 +354,8 @@ paused
 running
 schema_error
 ```
+
+`app_check` is optional and was added without a version bump. It is an object that exists once a plan with `**App Check:** required` reaches its end. Its `result` is `passed`, `pending`, `failed: <behaviour>` or `could not run: <reason>`. Any value but `passed` means that the run is not finished, whatever `blocker` says. A `--resume` from there withdraws the old CI-parity request. If that gate had passed, `ci_parity_owed` records that it must run again: an object whose `ci_cmd` is the earlier `--ci-cmd` value, or null when the command was detected. `--skip-ci-parity` removes it. A new phase or a failed CI-parity gate removes a `passed` record.
 
 Statuses only a `ConductResult` carries, never written to state (`RESULT_ONLY_STATUSES`):
 

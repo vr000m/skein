@@ -33,6 +33,7 @@ Schema:
   "ci_parity_missing_resume_count": 0,
   "status": "awaiting_user | running | paused | blocked | schema_error | complete | awaiting_ci_parity | ci_failed",
   "blocker": null,
+  "app_check": { "result": "pending" },
   "paused_stash_rev": "<stash commit sha recorded by --pause-phase, or null>"
 }
 ```
@@ -74,6 +75,8 @@ Progress fields:
 - `ci_parity_missing_resume_count` counts consecutive absent-result resume observations and resets on any non-absent outcome.
 
 Helpers cited by the state contract: `_check_iteration_bound`, `_dispatch_ci_parity_if_eligible`, `_consume_ci_parity_result`, `_write_ci_parity_result`, `_atomic_write_result_file`, `_compute_cross_runtime_plan_id`, `reviewer_findings_from_report(text, phase_position, phase_label)`, and `record_completed_phase(state, entry, reviewer_findings)`.
+
+App Check states: `start_app_check(state)`, `finish_app_check(state, problem=None)` and `app_check_is_open(state)`. They write `app_check`: `result` is `passed`, `pending` or what went wrong, and any value but `passed` is an open check. The field is absent when no check was required yet. On a resume with an open check, `_reopen_ci_parity_for_app_check` withdraws the old CI-parity request, because the code may have changed, and keeps `ci_parity_owed` (with the old `ci_cmd` override, or null) in the field until the gate has run again. A new phase or a failed CI-parity gate removes an earlier pass.
 
 Forward-compat contract: future `schema_version` values must add only optional fields or fields with safe defaults for older readers. Required-semantics additions must set `incompatible_with_pre_vN: true`, which older loaders hard-fail. Runtime ownership is represented by the runtime-specific state filename plus `state_author`, not by `schema_version`.
 

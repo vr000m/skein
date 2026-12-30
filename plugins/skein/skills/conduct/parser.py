@@ -32,6 +32,13 @@ VALIDATION_COMMAND_RE = re.compile(r"^\*\*Validation cmd:\*\*\s+`([^`]+)`\s*$")
 IMPL_FILES_RE = re.compile(r"^\*\*Impl files:\*\*\s+(.+?)\s*$")
 TEST_FILES_RE = re.compile(r"^\*\*Test files:\*\*\s+(.+?)\s*$")
 
+# A bold line, or the bullet and table forms that plan headers also use. A form
+# that is missed would drop a required check without a word.
+APP_CHECK_RE = re.compile(
+    r"^\s*(?:[-*+]\s+|\|\s*)?(?:\*\*)?App Check(?:\*\*)?\s*[:|](?:\*\*)?\s*([^\s|]*)",
+    re.IGNORECASE,
+)
+
 CHECKBOX_RE = re.compile(r"^\s*-\s+\[(?P<mark>[ xX])\]")
 
 PROGRESS_ITEM_RE = re.compile(
@@ -54,6 +61,28 @@ class Phase:
     test_command: str | None = None
     validation_command: str | None = None
     is_complete: bool = False
+
+
+def parse_app_check(plan_text: str) -> str:
+    """The plan's ``**App Check:**`` header value, ``none`` when it is absent.
+
+    Only the header counts: the unfenced lines above the first ``## `` heading.
+    The value is the first word, so a note may follow it. It is returned as
+    written; the caller decides what an unknown value means.
+    """
+    fence = ""
+    for line in plan_text.splitlines():
+        run = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            if run and run[1].startswith(fence) and not line.strip(" \t`~"):
+                fence = ""
+        elif run:
+            fence = run[1]
+        elif line.startswith("## "):
+            break
+        elif match := APP_CHECK_RE.match(line):
+            return match[1].strip("`*") or "none"
+    return "none"
 
 
 def _split_checklist(plan_text: str) -> list[str]:
