@@ -4,6 +4,8 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-29
+
 ### Added
 - `deep-review` and `review-plan` (Claude and Codex): `scripts/render-lens-prompts.py` writes each lens's complete prompt to a file under `.<skill>/lenses/<run-id>/`, and the lens is sent only that path. The main session no longer types the diff or the plan into every lens prompt. The script escapes closing `</untrusted-content>` tags in every inserted value, never expands a placeholder found inside one, and refuses an empty diff, a missing or unused value, an unknown revision, a missing plan file, a template with no text, a name that is not one of the skill's lenses, a `--skill` that is not the skill holding the script, a symlinked run directory, a lens named twice, a path with a control character, or a units file that the lens collector would refuse. A units file is always an object keyed by lens, also in a retry. The assigned units stand in their own `<untrusted-content>` block. A failed run leaves no temporary file. It reads templates with LF or CRLF line endings. It uses a review section only when the file holds that heading exactly once, outside code fences and HTML comments. If the heading is there but stands twice, or only in an example, or a fence or comment never ends, it uses the default text and prints a line that says `ambiguous` and gives the line numbers. It needs `python3` 3.9 or newer, so `deep-review`, `review-plan` and every `review-gauntlet` run now need it too.
 - `scripts/assemble-skill.py` prints a split skill with its step files put back in place. The contract tests and parity checks read that text. It refuses a line that sources a step file from the wrong directory or names another file in its marker, a block whose markers do not pair, a step file that includes itself, code in a shell step file before its body marker, and a carriage return in a shell step file.
@@ -20,6 +22,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ### Fixed
 - `review-gauntlet` (Claude and Codex): an auto-chained run stops when the ledger kept for the reviewed scope stores a different scope. Before, it could resume that ledger or return its result without running a gate.
+- `review-gauntlet` (Claude and Codex): in a repository that does not ignore `.gauntlet/` and `.deep-review/`, those directories no longer make a finished round look uncommitted. Before, automatic triage of a root-cause stop refused such a round.
 - `deep-review` (Claude and Codex): branch, range and file names from the user or a pull request are quoted in every command, and each end of a range is resolved to a commit id first.
 - `deep-review` and `review-plan` (Claude and Codex): a decision selection file that cannot be read is reported as `Decision records: degraded (selection file unreadable)` and the lenses run without it.
 - `review-gauntlet`, `conduct`, `dev-plan` and the docs no longer say that Claude cannot start `/code-review`. It is still not a gauntlet gate. They now say to name the review level: `high` by default, `xhigh` for complex or risky changes.
@@ -526,7 +529,8 @@ First public release.
 ### Changed
 - Marketplace renamed from `skein-local` to `skein` in both `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Install command is `/plugin install skein@skein` (Claude) and `codex plugin add skein@skein` (Codex).
 
-[Unreleased]: https://github.com/vr000m/skein/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/vr000m/skein/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/vr000m/skein/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/vr000m/skein/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/vr000m/skein/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/vr000m/skein/compare/v0.16.1...v0.17.0

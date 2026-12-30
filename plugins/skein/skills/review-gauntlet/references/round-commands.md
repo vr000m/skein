@@ -127,7 +127,7 @@ Read `references/target-and-resume.md` if the checkout, run directory or round O
   ```
   **Record the round end OID.** After the applier and fixer finish and the conductor verifies the accepted edits, update `oids.json` before appending the round. Use the verified live HEAD if both the source tree is clean and the claim batch is committed. Use `end_oid: null` if the source tree is dirty or any claimed fix is uncommitted. The fixer brief requires verification and full CI, and leaves committing implicit. A round with no fixer still records its end state. An unchanged HEAD yields a null `fix_oid`, even when there is a claim.
 
-  Source the guard and use the same checkout-bound Git invocation for both the clean-tree check and the end OID. Bind `claim_batch_committed` to `true` if all claimed fixes are committed (including a round with no claims), or `false` otherwise. Then run this block with the selected checkout and round variables.
+  Source the guard and use the same checkout-bound Git invocation for both the clean-tree check and the end OID. Bind `claim_batch_committed` to `true` if all claimed fixes are committed (including a round with no claims), or `false` otherwise. Then run this block with the selected checkout and round variables. Untracked files under `.gauntlet/` and `.deep-review/` are the run's own state and do not make the tree dirty; every other change does.
 
   ```bash
   [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
@@ -137,7 +137,10 @@ Read `references/target-and-resume.md` if the checkout, run directory or round O
   oid_tmp="$round_dir/oids.tmp.tool-out.json"
   gauntlet_state_path_writable "$oid_file" round-oids || exit 1
   gauntlet_state_path_writable "$oid_tmp" round-oids || exit 1
-  source_status="$(gauntlet_clean_git -C "$checkout_root" status --porcelain)" || exit 1
+  source_status="$(gauntlet_clean_git -C "$checkout_root" status --porcelain --untracked-files=no --ignore-submodules=none)" || exit 1
+  if [[ -z "$source_status" ]]; then
+    source_status="$(gauntlet_clean_git -C "$checkout_root" status --porcelain --untracked-files=normal -- . ':(top,exclude).gauntlet' ':(top,exclude).deep-review')" || exit 1
+  fi
   end_oid=""
   if [[ -z "$source_status" && "$claim_batch_committed" == true ]]; then
     end_oid="$(gauntlet_clean_git -C "$checkout_root" rev-parse --verify HEAD)" || exit 1
