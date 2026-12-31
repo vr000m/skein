@@ -14,7 +14,7 @@
 
 # Every leg, one per line: the regular groups in order, then the extra ones.
 ci_legs() {
-	printf '%s\n' core parity-release parity gauntlet-a gauntlet-b gauntlet-c pytest py313
+	printf '%s\n' core parity-release parity gauntlet-a gauntlet-b gauntlet-c pytest docs py313
 }
 
 ci_group_exists() {
@@ -31,15 +31,17 @@ ci_group_exists() {
 # tests/ci/fixtures/timings.txt: tests/release/test-scripts.sh alone takes
 # about ten minutes, so parity-release holds only the slow-leaning release
 # recipe; the release preflight test runs in the lightest regular group, pytest.
+# `docs` holds every test that reads a file ci-select.sh treats as docs-only.
 ci_group_recipes() {
 	case "${1:-}" in
 	core) printf '%s\n' lint check-sync check-decisions check-plan-vocabulary check-trunk-snippet-parity release-baseline-check check-ci-coverage ;;
 	parity-release) printf '%s\n' parity-tests-release ;;
 	parity) printf '%s\n' parity-tests-scripts parity-tests-pytest lens-tests reconciliation-tests ci-tests ;;
 	gauntlet-a) printf '%s\n' gauntlet-tests-a pi-tests ;;
-	gauntlet-b) printf '%s\n' gauntlet-tests-b plugin-tests site-tests ;;
+	gauntlet-b) printf '%s\n' gauntlet-tests-b ;;
 	gauntlet-c) printf '%s\n' gauntlet-tests-c ;;
 	pytest) printf '%s\n' pytest-tests parity-tests-release-preflight ;;
+	docs) printf '%s\n' docs-tests plugin-tests site-tests ;;
 	py313) printf '%s\n' pytest-py313-tests ;;
 	*) return 1 ;;
 	esac

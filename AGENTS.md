@@ -30,6 +30,7 @@ just noqa-probe                  # Diagnostic (not a suite member): does ~/.clau
 just lint-python                 # ruff format --check + ruff check (rule set = ruff defaults at the `SKEIN_CI_RUFF` pin in `ci-tools.env`; docs/ excluded, see ruff.toml)
 just lint                        # lint-python + lint-scripts
 just pytest-tests                # conduct + plan-view + fan-out pytest suites, one invocation per skill per mirror
+just docs-tests                  # Every other test that reads the README, AGENTS.md, the changelog or docs/: what a docs-only change runs besides plugin-tests, site-tests and core
 just pi-tests                    # Pi mirror suites (tests/pi): extension/package guards and the Pi release skill's prose pins
 just site-tests                  # skein.sh site guards: every skill on the site once, graph refs resolve, install commands match README, CSP-clean pages
 just site-build                  # site-tests + `wrangler deploy --dry-run` (validates the bundle, uploads nothing)
@@ -52,7 +53,7 @@ just ci                          # Run the full local lint, sync and test gate
 
 Requires `brew install just jq uv`. The lint recipes use `uv tool run` with the versions in `ci-tools.env`. Action refs float on major tags. See [CI and command contracts](docs/contributor-reference.md#ci-and-command-contracts) for tool pins, suite coverage and the push guard.
 
-- `just ci-fast` runs the core group. `just ci-normal` runs the groups the diff selects: a change outside `release` skips `parity-release`, and one outside `review-gauntlet`, `conduct` and `tests/gauntlet/` skips `gauntlet-c`; shared `scripts/`, the `justfile` and unmapped paths select every group. `just ci` is the full local gate, and `just ci-parallel` runs the same recipes with the groups side by side. The `py313` group runs only in CI.
+- `just ci-fast` runs the core group. `just ci-normal` runs the groups the diff selects: a docs-only change runs `core` and `docs`, a change outside `release` skips `parity-release`, and one outside `review-gauntlet`, `conduct` and `tests/gauntlet/` skips `gauntlet-c`; shared `scripts/`, the `justfile` and unmapped paths select every group. `just ci` is the full local gate, and `just ci-parallel` runs the same recipes with the groups side by side. The `py313` group runs only in CI.
 - A green `ci-complete` proves tests ran only when the `group (<name>)` legs are present. Draft or skipped runs can be green without tests.
 - `scripts/ci-last-full-run.sh <sha> [--max-age-days N]` checks for a successful full CI run on the exact release SHA. Exit codes are 0/1/2/3 for found, absent, invalid invocation or checkout, and lookup or group-map failure. On success stdout contains the run id alone. Its test seams are `SKEIN_TEST_NOW`, `SKEIN_TEST_HEAD` and `SKEIN_TEST_LEGS_FILE`.
 - GitHub can disable the weekly workflow after 60 days without activity. The developer cutting the release checks for a green full run.

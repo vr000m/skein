@@ -9,6 +9,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ### Changed
 - CI: `scripts/ci-select.sh` maps skills to the two slowest groups. A change that cannot affect `parity-release` (the `release` suites) or `gauntlet-c` (the `review-gauntlet` stop-rule suite) skips it, on pull requests, on pushes to `main` and in `just ci-normal`. Shared scripts and paths with no rule still select every group.
+- CI: a change that touches only `README.md`, `AGENTS.md`, `CHANGELOG.md`, `LICENSE`, `site/` or Markdown under `docs/` runs the `core` group and a new `docs` group, which holds the tests that read those files. Markdown under `plugins/`, `docs/state-schema.md` and `docs/decisions/README.md` do not count as docs-only.
 - `just ci-normal` runs its groups side by side.
 - The re-sync round-trip check in `tests/release/test-scripts.sh` runs at most 8 jobs at once, not 40.
 - CI: the large-cluster check in `tests/gauntlet/test-root-cause-stop-rule.sh` runs under a small stack limit on Linux, so it goes over the command-line length limit with about 1,300 files, not 10,500. It took 15 of the 25 minutes of the slowest CI group.

@@ -3,7 +3,10 @@
 # selects, one per line on stdout; every reason goes to stderr only.
 #
 # Selection is a pure function of the changed paths. Rules, applied per path
-# and unioned: `site/**` selects the group that owns `site-tests`; a path that
+# and unioned: `site/**` selects the group that owns `site-tests`; README.md,
+# AGENTS.md, CHANGELOG.md, LICENSE and `docs/**/*.md` select the group that owns
+# `docs-tests`, except docs/state-schema.md (checked against the state writers)
+# and docs/decisions/README.md (bundled into the skills); any other path that
 # heavy_groups_for places selects every group except the slow single-purpose
 # ones it cannot affect; any other path selects every group.
 # Groups the map marks always_on are in every result. Anything this script
@@ -91,6 +94,7 @@ else
 fi
 
 site_group="$(ci_group_owning site-tests)" || select_all "no group owns site-tests"
+docs_group="$(ci_group_owning docs-tests)" || select_all "no group owns docs-tests"
 
 # The slow groups whose tests read one part of the tree. gauntlet-c runs only
 # the root-cause stop-rule suite, parity-release only the release suites.
@@ -110,14 +114,24 @@ heavy_groups_for() {
 	tests/release/* | tests/parity/.release-baseline-meta.json) echo parity-release ;;
 	tests/gauntlet/*) echo gauntlet-c ;;
 	tests/auto-fix/* | tests/lenses/* | tests/parity/* | tests/pi/* | tests/plugin/* | tests/reconciliation/* | tests/site/*) ;;
-	docs/* | README.md | AGENTS.md | CHANGELOG.md) ;;
+	docs/* | README.md | AGENTS.md | CHANGELOG.md | LICENSE) ;;
+	*) return 1 ;;
+	esac
+}
+
+# docs_only PATH: a Markdown file (or LICENSE) that only the `docs` and core
+# groups read. Markdown under plugins/ is skill behaviour and never counts.
+docs_only() {
+	case "$1" in
+	docs/state-schema.md | docs/decisions/README.md) return 1 ;;
+	README.md | AGENTS.md | CHANGELOG.md | LICENSE | docs/*.md) return 0 ;;
 	*) return 1 ;;
 	esac
 }
 
 picked=""
 heavy_picked=""
-beyond_site=0
+beyond_docs=0
 count=0
 classify() {
 	local heavy
@@ -125,8 +139,13 @@ classify() {
 	case "$1" in
 	site/*) picked="$picked $site_group" ;;
 	*)
+		# A type change (a doc turned into a symlink) is not a text edit.
+		if docs_only "$1" && [ "${2:-}" != T ]; then
+			picked="$picked $docs_group"
+			return
+		fi
 		heavy="$(heavy_groups_for "$1")" || select_all "no rule for '$(quote "$1")'"
-		beyond_site=1
+		beyond_docs=1
 		heavy_picked="$heavy_picked $heavy"
 		;;
 	esac
@@ -138,7 +157,7 @@ classify() {
 # for renames and copies. Every path counts.
 while IFS= read -r -d '' status; do
 	IFS= read -r -d '' first || select_all "malformed git diff output"
-	classify "$first"
+	classify "$first" "$status"
 	case "$status" in
 	R* | C*)
 		IFS= read -r -d '' second || select_all "malformed git diff output"
@@ -154,8 +173,8 @@ fi
 
 if [ "$count" -eq 0 ]; then
 	echo "ci-select: empty diff; selecting the always-on groups only" >&2
-elif [ "$beyond_site" -eq 0 ]; then
-	echo "ci-select: only site/ paths changed" >&2
+elif [ "$beyond_docs" -eq 0 ]; then
+	echo "ci-select: only site/ or docs paths changed" >&2
 else
 	skipped=0
 	for leg in $(ci_legs); do
