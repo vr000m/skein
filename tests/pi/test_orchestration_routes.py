@@ -115,6 +115,7 @@ def test_conduct_pointer_is_emitted_only_by_the_healthy_terminal_route():
         "Blocked",
         "Declined",
         "Degraded",
+        "Unmet criterion",
     }
     assert routes.pop("Healthy terminal") == "Print after comment notices"
     assert set(routes.values()) == {"Omit"}, routes

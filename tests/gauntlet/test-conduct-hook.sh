@@ -196,6 +196,41 @@ for ac_mirror in skein skein-codex; do
 	done
 done
 
+# --- Acceptance Check: every criterion gets a result with evidence ---------
+
+for ac_mirror in skein skein-codex; do
+	ac_md="$SKILL_VIEW/plugins/$ac_mirror/skills/conduct/SKILL.md"
+	# shellcheck disable=SC2016  # backticks are literal skill text
+	for ac_pin in \
+		'A `--resume` of a finished run repeats it' \
+		'run nothing and report every criterion as not checked' \
+		'the check could not run or gave no usable result' \
+		'run the Acceptance Check and follow Completion Handback' \
+		'`--test-cmd` does not replace them' \
+		'Run only checks that observe' \
+		'later commits did not go through it' \
+		'Once a tracked file has changed, report the remaining criteria as not checked' \
+		'Never report a criterion as met from reading the code alone' \
+		'never change its expected result, and never leave one out' \
+		'`Acceptance criteria not met: <n> of <total>`' \
+		'Unless a criterion is not met, end the handback with this line:' \
+		'with the same trust as its `Test command:` lines'; do
+		if grep -qF -- "$ac_pin" "$ac_md"; then
+			pass "$ac_mirror conduct acceptance check: $ac_pin"
+		else
+			fail "$ac_mirror conduct acceptance check lacks: $ac_pin"
+		fi
+	done
+	ac_order="$(grep -E '^## (Review Gauntlet Auto-Chain|Acceptance Check|Completion Handback)$' "$ac_md" | tr '\n' '|')"
+	if [[ "$ac_order" == '## Review Gauntlet Auto-Chain|## Acceptance Check|## Completion Handback|' ]]; then
+		pass "$ac_mirror conduct checks acceptance after the gauntlet and before the handback"
+	else
+		fail "$ac_mirror conduct acceptance check is out of order: $ac_order"
+	fi
+	assert_grep "$ROOT_DIR/plugins/$ac_mirror/skills/dev-plan/template.md" 'check: .*; expect: ' \
+		"$ac_mirror plan template asks for a check and an expected result"
+done
+
 # --- /update-docs pointer: healthy terminal handback only ---------------
 
 # section FILE HEADING — the exact heading line through the line before the

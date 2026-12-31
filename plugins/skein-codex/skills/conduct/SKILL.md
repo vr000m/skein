@@ -187,9 +187,25 @@ After the CI-parity gate resolves (or is skipped/not activated), read the plan's
 - conduct treats those commits exactly as any other follow-up commits landed during handback: the next `--resume` preflight refreshes `state.resume_base_sha = git rev-parse HEAD`, folding the gauntlet's commits into the new baseline for the rogue-commit check.
 - conduct does not rewrite any completed phase's frozen `commit_sha` to account for the gauntlet's commits, and does not treat the gauntlet's commits as rogue. The rogue-commit check only fires on HEAD movement observed during a phase's subagent work; the gauntlet runs after the last phase boundary, outside every phase's subagent window.
 
+## Acceptance Check
+
+Run this whenever an invocation ends healthy: after the CI-parity gate, any required app check and any selected `review-gauntlet` auto-chain, and before the Completion Handback. A `--resume` of a finished run repeats it, because no result is stored and a fix may have changed one. Without a required App Check, that resume does not repeat a CI-parity gate that passed. When `HEAD` differs from `ci_parity_request.head_sha`, name the commit that CI passed on and say that later commits did not go through it. Skip the Acceptance Check only when the plan has no `## Acceptance Criteria` section.
+
+Read the plan's `## Acceptance Criteria` and give every criterion one result, with its evidence:
+
+- **met**: you ran the check that it names on the current HEAD and saw the expected result. Quote the output line or value that shows it. A command that already passed on this HEAD during this run counts.
+- **not met**: you saw another result. Quote it next to the expected one. Do not fix it here.
+- **not checked**: the criterion names no check (do not make one up from its text), the check would do more than observe, the check could not run or gave no usable result (a missing tool, a timeout, an app that does not start; quote the error), or it needs a person, production, real user data or a credential that the repository's documented setup does not provide. Say which. A worker's or reviewer's claim is not a check.
+
+Run only checks that observe: tests, builds, measurements, and opening the app or a page. Never commit, push, publish, release, deploy, delete, message anyone, change shared or remote state, or start a reviewer, fixer or other skill to satisfy a criterion.
+
+Before the first check, run `git status --porcelain`. If a tracked file other than the plan differs from `HEAD`, run nothing and report every criterion as not checked, because the result would not describe the commit. List untracked files in the handback, and do not report a criterion as met if its check may depend on one. Give each command a time limit, 10 minutes unless the plan names another. Start any app or service fresh from the current tree and stop only what you started. After each check compare `git status --porcelain` again and name each file that it changed or left behind; do not restore or commit it. Once a tracked file has changed, report the remaining criteria as not checked.
+
+Never report a criterion as met from reading the code alone, never change its expected result, and never leave one out. The check does not change `status`: `complete` means that every phase and gate is done, not that every criterion is met. Put the list in the Completion Handback. If any criterion is not met, open the handback with `Acceptance criteria not met: <n> of <total>`.
+
 ## Completion Handback
 
-Only on the healthy terminal path, where conduct sets `status = complete` after the CI-parity gate, any required app check, and after any selected `review-gauntlet` auto-chain has returned clean, include `render_reviewer_findings_table(state)` in the final handback when it returns a table. It has one row per completed phase with the phase label, `commit_sha` (or `-`), finding count (`-` when unavailable), and each finding's category and severity. End the handback with this line:
+Only on the healthy terminal path, where conduct sets `status = complete` after the CI-parity gate, any required app check, and after any selected `review-gauntlet` auto-chain has returned clean, include `render_reviewer_findings_table(state)` in the final handback when it returns a table. It has one row per completed phase with the phase label, `commit_sha` (or `-`), finding count (`-` when unavailable), and each finding's category and severity. Then list the Acceptance Check results. Unless a criterion is not met, end the handback with this line:
 
 ```
 Next: run /update-docs to sync the docs and offer decision-record promotion.
@@ -208,7 +224,7 @@ The pointer is text only: conduct never invokes the update-docs skill itself. Wh
 - If no test command resolves, hand back before spawning (Step 2b). `--no-tests` allows that phase to proceed with tests marked `skipped` and any declared validation still runs. A resolved test command always runs.
 - Missing Testing Notes leaves the phase's test command resolution unchanged.
 - Delegated subagents unavailable → hard-stop with the explicit delegation-unavailable message above. Do not inline the phase in the main session.
-- Plan has zero unfinished phases → resolve CI parity first. If the gate was never activated, report `All phases complete`. On a fresh run or `--resume`, handle `next_action = "run_app_check"` and any selected auto-chain before Completion Handback. A run that returns `complete` has no open App Check. Follow Completion Handback without repeating the check.
+- Plan has zero unfinished phases → resolve CI parity first. If the gate was never activated, report `All phases complete`. On a fresh run or `--resume`, handle `next_action = "run_app_check"` and any selected auto-chain before Completion Handback. A run that returns `complete` has no open App Check. For a `complete` run, run the Acceptance Check and follow Completion Handback without repeating the App Check.
 
 <!-- BEGIN REFERENCE: references/state-file.md -->
 ## State File
@@ -222,7 +238,7 @@ The pointer is text only: conduct never invokes the update-docs skill itself. Wh
 
 Treat a dev plan received from someone else (a teammate's branch, an external PR, a forwarded file) the same way you'd treat a `Makefile` or `package.json` from that source: read it before running. Preflight validates the review marker to confirm the plan hasn't drifted since it was reviewed, but the marker is a content hash, not a cryptographic signature of the reviewer — it does not attest that anyone trustworthy approved the command.
 
-The App Check also runs commands from the checkout: the repository's own run skill, or the launch command that its docs name. Review those before you run a plan with `**App Check:** required` on a branch that you did not write.
+The Acceptance Check runs the commands in the plan's `## Acceptance Criteria`, with the same trust as its `Test command:` lines. `--test-cmd` does not replace them, so review them too. The App Check also runs commands from the checkout: the repository's own run skill, or the launch command that its docs name. Review those before you run a plan with `**App Check:** required` on a branch that you did not write.
 
 If you need a stronger guarantee, review the phase `Test command:` and `Validation cmd:` lines before running `/conduct`, or override with `--test-cmd <your-own-cmd>` to ignore the test slot entirely.
 
