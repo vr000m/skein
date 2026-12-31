@@ -148,8 +148,16 @@ for ac_mirror in skein skein-codex; do
 		'An instance that was already running may hold old code' \
 		'evidence under `.conduct/app-check/`' \
 		'`start_app_check(opts, attempt_id)`' \
-		'finish_app_check(opts, sys.argv[2], json.load(sys.stdin))' \
-		"<<'APP_CHECK_RESULT'" \
+		'finish_app_check(opts, sys.argv[2], **json.load(sys.stdin))' \
+		'"$PLAN_PATH" "$APP_CHECK_ID" < .conduct/app-check/result.json' \
+		'Use your file-write tool to write one JSON object to `.conduct/app-check/result.json`' \
+		'Never write this file through the shell' \
+		'Do not switch commits during the check.' \
+		'could not run: HEAD changed' \
+		'Immediately before you build or start the app, run `git rev-parse HEAD` and `git status --porcelain`.' \
+		'Immediately after the last behaviour, run `git rev-parse HEAD` and `git status --porcelain` again.' \
+		'If HEAD moves after the comparison, the next resume reopens the check.' \
+		'prepares the evidence folder' \
 		'Keep filenames and app-observed text out of Python source and argv.' \
 		'A pass requires the same HEAD.' \
 		'git check-ignore -q .conduct/app-check/x' \
@@ -162,6 +170,15 @@ for ac_mirror in skein skein-codex; do
 			pass "$ac_mirror conduct app check: $ac_pin"
 		else
 			fail "$ac_mirror conduct app check lacks: $ac_pin"
+		fi
+	done
+	# The helper prepares the folder, and no shell text carries the result.
+	# shellcheck disable=SC2016  # backticks are literal skill text
+	for ac_gone in 'mkdir -p .conduct/app-check' "<<'APP_CHECK_RESULT'"; do
+		if grep -qF -- "$ac_gone" "$ac_md"; then
+			fail "$ac_mirror conduct app check still has: $ac_gone"
+		else
+			pass "$ac_mirror conduct app check dropped: $ac_gone"
 		fi
 	done
 	ac_order="$(grep -E '^## (CI Parity Gate|App Check|Review Gauntlet Auto-Chain)$' "$ac_md" | tr '\n' '|')"
