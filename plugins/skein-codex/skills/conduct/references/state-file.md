@@ -33,7 +33,7 @@ Schema:
   "ci_parity_missing_resume_count": 0,
   "status": "awaiting_user | running | paused | blocked | schema_error | complete | awaiting_ci_parity | ci_failed",
   "blocker": null,
-  "app_check": { "result": "pending" },
+  "app_check": { "result": "pending", "head_sha": "<git HEAD>", "attempt_id": "<opaque id>" },
   "paused_stash_rev": "<stash commit sha recorded by --pause-phase, or null>"
 }
 ```
@@ -76,7 +76,11 @@ Progress fields:
 
 Helpers cited by the state contract: `_check_iteration_bound`, `_dispatch_ci_parity_if_eligible`, `_consume_ci_parity_result`, `_write_ci_parity_result`, `_atomic_write_result_file`, `_compute_cross_runtime_plan_id`, `reviewer_findings_from_report(text, phase_position, phase_label)`, and `record_completed_phase(state, entry, reviewer_findings)`.
 
-App Check states: `start_app_check(state)`, `finish_app_check(state, problem=None)` and `app_check_is_open(state)`. They write `app_check`: `result` is `passed`, `pending` or what went wrong, and any value but `passed` is an open check. The field is absent when no check was required yet. On a resume with an open check, `_reopen_ci_parity_for_app_check` withdraws the old CI-parity request, because the code may have changed, and keeps `ci_parity_owed` (with the old `ci_cmd` override, or null) in the field until the gate has run again. A new phase or a failed CI-parity gate removes an earlier pass.
+App Check stores `result` (`pending`, `passed` or a problem string). `app_check_is_open(state)` is true when the field exists and its result is `pending` or a problem string. A check offered by conduct has an opaque `attempt_id` and the current `head_sha`. The field is optional. An earlier pass without a matching HEAD cannot complete a required check. A new phase or failed CI removes an earlier pass.
+
+`start_app_check(opts, attempt_id)` claims the check and returns a new ID. It saves `head_sha` and sets `started`. `finish_app_check(opts, attempt_id, problem=None)` saves and returns the result state. Both helpers lock and reload the existing run. Only the current attempt can record a result. A pass requires the same HEAD. Recording a result retires the attempt and removes `started`.
+
+On resume, `_reopen_ci_parity_for_app_check` reconciles CI for an open check. The check keeps `ci_parity_owed` with the command override or null until CI returns a new result or the gate is skipped. A matched CI pass with the same HEAD and command remains valid when all phases are done.
 
 Forward-compat contract: future `schema_version` values must add only optional fields or fields with safe defaults for older readers. Required-semantics additions must set `incompatible_with_pre_vN: true`, which older loaders hard-fail. Runtime ownership is represented by the runtime-specific state filename plus `state_author`, not by `schema_version`.
 

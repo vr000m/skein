@@ -69,14 +69,10 @@ class StateLock:
     def release(self) -> None:
         if self._fd is not None:
             try:
-                fcntl.flock(self._fd, fcntl.LOCK_UN)  # type: ignore[union-attr]
+                self.path.unlink(missing_ok=True)
             finally:
                 os.close(self._fd)
                 self._fd = None
-                try:
-                    self.path.unlink()
-                except FileNotFoundError:
-                    pass
         if self._lockdir is not None:
             try:
                 pid_file = self._lockdir / "pid"
@@ -95,19 +91,31 @@ class StateLock:
         self.release()
 
     def _acquire_flock(self) -> None:
-        fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR | _nofollow_flag(), 0o644)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
-        except OSError as err:
-            os.close(fd)
-            if err.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-                raise LockError(f"Lock held: {self.path}") from None
-            raise
-        os.ftruncate(fd, 0)
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.write(fd, f"{os.getpid()}\n".encode())
-        os.fsync(fd)
-        self._fd = fd
+        while True:
+            fd = os.open(
+                str(self.path), os.O_CREAT | os.O_RDWR | _nofollow_flag(), 0o644
+            )
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
+                # A previous owner may have retired this inode since the open.
+                try:
+                    named = self.path.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if not os.path.samestat(os.fstat(fd), named):
+                    continue
+                os.ftruncate(fd, 0)
+                os.write(fd, f"{os.getpid()}\n".encode())
+                os.fsync(fd)
+                self._fd = fd
+                return
+            except OSError as err:
+                if err.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise LockError(f"Lock held: {self.path}") from None
+                raise
+            finally:
+                if self._fd != fd:
+                    os.close(fd)
 
     def _acquire_mkdir(self) -> None:
         lockdir = self.path.with_suffix(self.path.suffix + ".lockdir")

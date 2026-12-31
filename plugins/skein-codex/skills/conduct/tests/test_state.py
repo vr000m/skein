@@ -1320,6 +1320,34 @@ def test_lock_contention_raises(tmp_path: Path):
         first.release()
 
 
+def test_flock_rejects_a_retired_inode(tmp_path: Path, monkeypatch):
+    from conduct import lock
+
+    if lock.fcntl is None:
+        pytest.skip("fcntl is unavailable")
+    path = tmp_path / "state.json.lock"
+    first = StateLock(path)
+    first.acquire()
+    replacement = StateLock(path)
+    flock = lock.fcntl.flock
+    retired = False
+
+    def replace_before_acquire(fd, operation):
+        nonlocal retired
+        if not retired:
+            retired = True
+            first.release()
+            replacement.acquire()
+        return flock(fd, operation)
+
+    monkeypatch.setattr(lock.fcntl, "flock", replace_before_acquire)
+    try:
+        with pytest.raises(LockError), StateLock(path):
+            pytest.fail("acquired a lock on the retired inode")
+    finally:
+        replacement.release()
+
+
 def test_old_flock_lockfile_does_not_split_lock_ownership(tmp_path: Path):
     lockfile = tmp_path / "state.json.lock"
     first = StateLock(lockfile)
