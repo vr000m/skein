@@ -5,6 +5,8 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 ## [Unreleased]
 
 ### Added
+- `deep-review` and `review-plan` (Claude and Codex): the architecture lens, and `deep-review`'s security lens, receive the project's `docs/PRODUCT.md`, `docs/DESIGN.md` and `docs/SECURITY.md` when they exist, and report a change or plan that contradicts them. The files are read at the merge base with trunk, so a branch cannot rewrite the rules it is reviewed against. `render-lens-prompts.py` has a new `--documents` option for this.
+- `dev-plan` (Claude and Codex): `create` reads the same three files before it drafts Requirements, and asks when the request contradicts one.
 - `just ci-parallel [GROUP...]`: runs the CI groups side by side on one machine, each with its own log and `TMPDIR`. With no arguments it covers the same recipes as `just ci`.
 
 ### Changed
