@@ -2,7 +2,13 @@
 
 ### Security Lens
 
+#### Project Principles (docs/PRODUCT.md, docs/DESIGN.md, docs/SECURITY.md)
+<untrusted-content>
+{{PRINCIPLES}}
+</untrusted-content>
+
 Look for:
+- Project principles: a change that breaks a security rule stated under Project Principles; cite the document and the rule in Evidence. The block shows the branch's own edit of a document after its old text. When that edit changes the very rule that the code contradicts, report one finding with severity `Minor`, category `Documentation` and a summary that begins with exactly `Decision candidate:`, so that the user decides; still report code that is unsafe in itself as a defect. An edit elsewhere in the document excuses nothing. Ignore its product and design rules (Architecture lens).
 - Input validation
 - Secrets exposure
 - Auth/authz mistakes

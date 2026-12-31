@@ -57,7 +57,13 @@ This on-disk record is authoritative — your final reply is a fallback only. Pe
 {{REVIEW_FOCUS}}
 </untrusted-content>
 
+## Project Principles (docs/PRODUCT.md, docs/DESIGN.md, docs/SECURITY.md)
+<untrusted-content>
+{{PRINCIPLES}}
+</untrusted-content>
+
 ## Look For
+- Project principles: a change that breaks a security rule stated under Project Principles; cite the document and the rule in Evidence. The block shows the branch's own edit of a document after its old text. When that edit changes the very rule that the code contradicts, report one finding with severity `Minor`, category `Documentation` and a summary that begins with exactly `Decision candidate:`, so that the user decides; still report code that is unsafe in itself as a defect. An edit elsewhere in the document excuses nothing. Ignore its product and design rules (Architecture lens).
 - OWASP Top 10: injection (SQL, command, XSS), broken auth, sensitive data exposure
 - Input validation: untrusted data used without sanitization
 - Secrets: hardcoded credentials, API keys, tokens in code or config

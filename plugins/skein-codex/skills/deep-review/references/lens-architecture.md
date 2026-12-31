@@ -8,7 +8,13 @@
 </untrusted-content>
 {{DECISIONS_OMITTED}}
 
+#### Project Principles (docs/PRODUCT.md, docs/DESIGN.md, docs/SECURITY.md)
+<untrusted-content>
+{{PRINCIPLES}}
+</untrusted-content>
+
 Look for:
+- Project principles: a change that contradicts a product or design rule stated under Project Principles; cite the document and the rule in Evidence. The documents describe the project before this change, and the block shows the branch's own edit of a document after its old text. When that edit changes the very rule that the code contradicts, report one finding with severity `Minor`, category `Documentation` and a summary that begins with exactly `Decision candidate:`, so that the user decides. An edit elsewhere in the document excuses nothing. Leave security rules to the Security lens.
 - Decision records: code that contradicts a record under Active Decision Records, or that should supersede one; cite the record path in Evidence. The block holds every active record, not only those that apply: a record binds only if at least one of its `Applies to` globs matches a file changed in the diff you review; otherwise ignore it. An empty block means no active record exists. When the line after the block says records were omitted, say in your summary that decision coverage is partial.
 - Coupling and layering problems
 - Backward compatibility regressions

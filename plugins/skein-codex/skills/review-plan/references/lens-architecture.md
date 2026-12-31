@@ -69,6 +69,12 @@ Never use line numbers from the rendered prompt. The snapshot holds the same unt
 {{ACTIVE_DECISIONS}}
 </untrusted-content>
 
+## Project Principles (docs/PRODUCT.md, docs/DESIGN.md, docs/SECURITY.md)
+
+<untrusted-content>
+{{PRINCIPLES}}
+</untrusted-content>
+
 ## Your Scope (architecture only)
 
 Audit this plan ONLY for architectural concerns:
@@ -82,6 +88,7 @@ Audit this plan ONLY for architectural concerns:
 - Negative-space topology: reconstruct the implied call-flow/topology from the plan's Files-to-Modify list and Technical Specifications — which component triggers which, and how context crosses each boundary. Flag any component, trigger, or context-transition the plan *needs* but never names (e.g. a router that must dispatch to a worker the plan never mentions, a storage write with no reader, a subagent whose results no step consumes). Ground each flag in codebase evidence, not speculation.
 - Topology-omission backstop: if the plan touches **2+ independently-executing components** (e.g. SDK call, LLM router, MCP server, subagent, CLI, storage layer) but has no `## Architecture & Call Flow` section, flag it as a `Missing Task` / Important finding — the topology is part of the contract and its absence means the call-flow was never made explicit for review.
 
+- Project principles: flag a plan decision that contradicts a product, design or security rule stated under Project Principles, as a `Constraint` finding citing the document and the rule. A plan that says it changes the rule is a decision to confirm, not a defect. So is a contradiction with a rule that the branch's own edit, shown after the old text, changes. An edit elsewhere in the document excuses nothing.
 - Active decision records: flag a plan decision that contradicts a record under Active Decision Records, or that should supersede one, as a `Constraint` finding citing the record path. An empty block means no record applies.
 
 ## Ignore (other lenses cover these)

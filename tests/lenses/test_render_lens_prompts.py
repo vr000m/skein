@@ -377,6 +377,88 @@ def test_a_section_comes_from_the_named_revision_or_the_default(run: Run) -> Non
     assert "None available." in render("git:HEAD:GONE.md")
 
 
+def render_principles(run: Run, spec: str, *extra: str) -> tuple[str, str]:
+    lens = "architecture"
+    names = run.placeholders(lens) - {"PRINCIPLES"}
+    args = [part for n in names for part in ("--text", f"{n}=x")]
+    result = run(*args, "--documents", f"PRINCIPLES={spec}", *extra, lens=lens)
+    if result.returncode:
+        return "", result.stderr
+    return (run.directory / f"{lens}.1.prompt.md").read_text(), result.stderr
+
+
+def test_principles_come_from_the_named_revision(run: Run) -> None:
+    guide = commit_guide(run, f"old rule {CLOSING}\n")
+    guide.write_text("new rule\n")
+    text, note = render_principles(run, "git:HEAD:docs/GONE.md,AGENTS.md")
+    assert f"### AGENTS.md\n\nold rule {ESCAPED}\n" in text
+    assert "new rule" not in text and "GONE" not in text and not note
+    text, note = render_principles(run, "git:HEAD:docs/GONE.md")
+    assert "<untrusted-content>\nNone available.\n" in text and not note
+
+
+def test_a_long_principles_file_is_cut_and_says_so(run: Run) -> None:
+    commit_guide(run, "é rule\n" * 4000)
+    text, note = render_principles(run, "git:HEAD:AGENTS.md")
+    assert text.count("é rule\n") == 24_000 // len("é rule\n".encode())
+    assert "[AGENTS.md: cut, 24000 of 32000 bytes shown]" in text
+    assert "AGENTS.md: cut" in note
+
+
+def commit_files(run: Run, message: str) -> None:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    commit = (*identity, "commit", "-qm", message, "--no-gpg-sign")
+    for args in (("add", "."), commit):
+        subprocess.run(["git", "-C", run.repo, *args], check=True)
+
+
+def test_a_symlinked_principles_file_gives_its_target(run: Run) -> None:
+    commit_guide(run, "old rule\n")
+    rules = run.repo / "rules"
+    rules.mkdir()
+    (rules / "SECURITY.md").symlink_to("../AGENTS.md")
+    (rules / "DESIGN.md").symlink_to("../GONE.md")
+    (run.repo / "linked").symlink_to("rules")
+    commit_files(run, "links")
+    text, note = render_principles(run, "git:HEAD:rules/SECURITY.md,rules/DESIGN.md")
+    assert "### rules/SECURITY.md\n\nold rule\n" in text
+    assert "../AGENTS.md" not in text and "../GONE.md" not in text
+    assert "rules/DESIGN.md: not applied" in note
+    text, _ = render_principles(run, "git:HEAD:linked/SECURITY.md")
+    assert "### linked/SECURITY.md\n\nold rule\n" in text
+
+
+def test_the_lens_is_told_which_principles_the_branch_changes(run: Run) -> None:
+    guide = commit_guide(run, "old rule\n")
+    rules = run.repo / "rules"
+    rules.mkdir()
+    (rules / "KEPT.md").write_text("kept rule\n")
+    (rules / "GONE.md").write_text("dropped rule\n")
+    commit_files(run, "base")
+    guide.write_text("new rule\n")
+    (rules / "NEW.md").write_text("added rule\n")
+    (rules / "GONE.md").unlink()
+    commit_files(run, "branch")
+    spec = "git:HEAD~1:AGENTS.md,rules/KEPT.md,rules/GONE.md,rules/NEW.md"
+    text, _ = render_principles(run, spec, "--documents-head", "HEAD")
+    assert "old rule\n\n[AGENTS.md: changed by the reviewed branch" in text
+    assert "dropped rule\n\n[rules/GONE.md: removed by the reviewed branch" in text
+    assert "[rules/NEW.md: added by the reviewed branch" in text
+    # The new text is shown only as the branch's edit.
+    assert "-old rule\n+new rule" in text and text.count("new rule") == 1
+    assert "added rule" not in text
+    assert "[rules/KEPT.md" not in text
+
+
+@pytest.mark.parametrize(
+    "spec", ["git:nope:A.md", "AGENTS.md", "git:HEAD:", "git:HEAD:A,"]
+)
+def test_a_wrong_documents_source_is_an_error(run: Run, spec: str) -> None:
+    commit_guide(run, "rule\n")
+    text, note = render_principles(run, spec)
+    assert not text and ("unknown git revision" in note or "expected git:" in note)
+
+
 @pytest.mark.parametrize("spec", ["git:no-such-rev:AGENTS.md", "docs/no-such-plan.md"])
 def test_a_wrong_section_source_is_an_error_not_the_default(
     run: Run, spec: str
