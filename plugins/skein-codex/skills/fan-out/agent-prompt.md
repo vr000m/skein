@@ -162,6 +162,10 @@ ALL checks must pass with zero errors. If anything fails, go back to Phase 4.
 
 Do NOT run `git push`; commit on your branch only. The conductor decides whether anything is pushed.
 
+If a permission check or the sandbox denies an action, do not try to get around the denial.
+Finish another way within the task, or leave that part undone. Set the status to PARTIAL
+when a denied action leaves part of the task undone.
+
 1. Write a summary file at the root of your worktree as `.fan-out-result.md`:
 
    ```markdown
@@ -200,6 +204,10 @@ Do NOT run `git push`; commit on your branch only. The conductor decides whether
    - [methods you wrote that MUST be called by orchestration code, e.g. close(), cleanup(), delete()]
    - [assumptions about call order or resource lifecycle the integration phase must honor]
    - [or "None — no cross-component dependencies"]
+
+   ## Blocked Actions
+   - [each action that a permission check or the sandbox denied, and what you did instead]
+   - [or "None"]
 
    ## Remaining Concerns
    - [anything the integration phase should watch for]

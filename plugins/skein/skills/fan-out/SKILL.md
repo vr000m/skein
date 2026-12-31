@@ -1,7 +1,7 @@
 ---
 name: fan-out
 description: Fans out independent tasks from a dev-plan to parallel Claude agents running in isolated git worktrees, then merges and verifies the results. Use after planning when 2+ tasks can run independently, or when the user says "fan out", "parallelize this", or "/fan-out".
-argument-hint: "[plan-file | status | logs N | cancel [N] | merge | cleanup] [--dry-run] [--max-agents N] [--model MODEL] [--effort LEVEL]"
+argument-hint: "[plan-file | status | logs N | cancel [N] | merge | cleanup] [--dry-run] [--max-agents N] [--model MODEL] [--effort LEVEL] [--permission-mode auto|bypassPermissions]"
 ---
 
 # Fan Out: Parallel Agent Orchestration
@@ -200,6 +200,7 @@ re-hash the plan just to get past the guard.
    ```bash
    PID=$("${CLAUDE_PLUGIN_ROOT}/skills/fan-out/fan-out.sh" spawn "$WORKTREE" "$PROMPT_FILE" "$WORKTREE/fan-out.log" --model sonnet --effort medium)
    ```
+   Workers start in Claude Code's auto permission mode. If the user gave a `--permission-mode` in this invocation, pass that value on, also when it is `auto`: it wins over `FANOUT_PERMISSION_MODE`. Otherwise pass none. `spawn` checks that a session really gets auto mode. If it reports that auto mode is missing or refused, stop and show the user its message. If other workers have already started, do step 4 for them first, so that `status` and `cancel` can find them. Never switch to bypass yourself. `spawn` prints the mode in use on stderr.
 
 4. **Record state**: After spawning all agents, run this from the checkout that started fan-out.
    ```bash
@@ -243,6 +244,7 @@ re-hash the plan just to get past the guard.
      Worktree: <path>
      Log:      <path>/fan-out.log
      PID:      <pid>
+     Mode:     <permission mode that spawn printed>
 
    To check status:  /fan-out status
    To view logs:     /fan-out logs 1
@@ -367,7 +369,7 @@ gone, run `fan-out.sh cleanup` from a checkout root to revisit the shared record
 
 Read the log file for agent N:
 ```bash
-tail -100 <worktree>/fan-out.log
+tail -100 <log_file of agent N in .fan-out-state.json>
 ```
 
 ### Canceling (on `/fan-out cancel [N]`)
@@ -379,6 +381,7 @@ tail -100 <worktree>/fan-out.log
 ## Defaults
 
 - **Model**: `--model sonnet --effort medium` (mechanical — the worker executes an already-scoped task under the two-tier policy, `AGENTS.md` Model/Effort Policy). Override with `--model opus` for genuinely hard tasks; when overriding, add a one-line why-note in the invocation (e.g. "opus: slice touches concurrency-sensitive locking logic").
+- **Permission mode**: `auto`. A classifier checks each worker action and blocks the risky ones, such as a force push, a production deploy or running a downloaded script. `--permission-mode bypassPermissions` or `FANOUT_PERMISSION_MODE=bypassPermissions` turns every check off: use it only in an isolated container or VM.
 - **Max agents**: 5 (override with `--max-agents 3`)
 - **Worktree location**: `../<repo-name>-fanout-<slug>`, with a base digest suffix for bases other than `main`
 - **Branch naming**: `fanout/<base-slug>-<slug>`, with a base digest suffix when normalization or the base/task split could cause collisions
@@ -401,7 +404,8 @@ Integration seams are surfaced at three points in the workflow:
 
 ## Constraints
 
-- Agents run non-interactively with `--dangerously-skip-permissions` — only use on trusted code
+- Agents run non-interactively, so nobody can approve an action that auto mode blocks: the worker has to finish another way or report the task incomplete. If a worker's log or result shows blocked actions, name them to the user and let the user decide how to rerun that task. To rerun it, call only `spawn`, with the existing worktree and prompt file and a new log file, and put the new PID and log path in the state file. `spawn` deletes the earlier `.fan-out-result.md`, so show it to the user first. Do not run `setup` again for it: `setup` deletes the worktree with its uncommitted work and resets the branch.
+- Auto mode lowers the risk but does not remove it — only use on trusted code
 - Agents cannot ask clarifying questions — task descriptions must be self-contained
 - No shared state between agents — if task B needs output from task A, they cannot be parallelized
 - `.fan-out-state.json` is in this repo's `.gitignore`; a project adopting the skill should ignore it too
