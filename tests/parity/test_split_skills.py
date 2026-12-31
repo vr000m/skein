@@ -697,7 +697,7 @@ SHARED_RULES: dict[str, list[tuple[str, str | Pair, str | tuple[str, ...]]]] = {
             ("new run", "--resume with a phase left", "--resume in the CI gate"),
         ),
         (
-            "and its `ci_cmd` as `command_run`",
+            "`HEAD changed during CI parity; no result was written`",
             "ci-parity",
             ("new run", "--resume in the CI gate"),
         ),
