@@ -22,14 +22,27 @@ In production the conductor does NOT call runtime tools directly from inside the
 
 Conduct itself ensures `.conduct/` exists on the dispatch path (idempotent `mkdir -p`-style) — orchestrators do not have to.
 
+### CI debt under an open App Check
+
+On `--resume` with an open App Check, conduct first settles what the gate still owes:
+
+- Request outstanding, gate failed or schema error: owed. An outstanding request for the current HEAD and command stands. Otherwise conduct withdraws it and dispatches a new one.
+- Gate passed for the current HEAD and command, with every phase done: the result still holds. Conduct does not run CI again and returns `run_app_check`.
+- Gate passed for an older HEAD, a different `--ci-cmd`, or with unfinished phases: owed.
+- Gate skipped or never requested: not owed. `--skip-ci-parity` clears the debt.
+
+The debt, with any `--ci-cmd` override, is saved in `app_check.ci_parity_owed` before the request is withdrawn. It stays until CI reports a new result or the gate is skipped.
+
+If HEAD moves while a gate runs in the same turn, its pass is not used: conduct blocks with the debt saved.
+
 ### Five-sub-case preflight on `--resume`
 
 Use Suggested Conduct Commands in `SKILL.md` for every handback command. Before a handback, Read Step 9b in `references/phase-loop.md` for the summary and the state it saves.
 
 When state status is `awaiting_ci_parity`, preflight computes `result_path = <repo-root>/.conduct/ci-parity-result-<plan-id>.json` and branches:
 
-1. **Present + regular non-symlink + valid + matches state** (parses, schema OK, `plan_id` matches, `request_written_at_unix` echoed back matches `state["ci_parity_request"]["request_written_at_unix"]`, `command_run` matches the stored `ci_cmd`, mtime from the same opened file descriptor ≥ `state["ci_parity_request_written_at"]`) → call `_consume_ci_parity_result(state, opts, report)`. On `passed`: `status=complete`, append summary. On `failed`: `status=ci_failed`, persist `ci_parity_result`, set blocker, handback. Move the file to `ci-parity-result-<plan-id>.consumed-<unix>.json` for post-mortem.
-2. **Present but stale** (any of: `plan_id` disagrees, file mtime older than `ci_parity_request_written_at`, `request_written_at_unix` field mismatches state, `command_run` mismatches state) → ignore the file, re-emit `awaiting_ci_parity` with the same request (idempotent re-dispatch).
+1. **Present + regular non-symlink + valid + matches state** (parses, schema OK, `plan_id` matches, `request_written_at_unix` echoed back matches `state["ci_parity_request"]["request_written_at_unix"]`, `command_run` matches the stored `ci_cmd`) → call `_consume_ci_parity_result(state, opts, report)`. On `passed`: finish through `_finish_or_hold` (`status=complete`, or `awaiting_user` for a required App Check), append summary. On `failed`: `status=ci_failed`, persist `ci_parity_result`, set blocker, handback. Move the file to `ci-parity-result-<plan-id>.consumed-<unix>.json` for post-mortem.
+2. **Present but stale** (any of: `plan_id` disagrees, `request_written_at_unix` field mismatches state, `command_run` mismatches state) → ignore the file, re-emit `awaiting_ci_parity` with the same request (idempotent re-dispatch).
 3. **Present but unreadable, symlink/non-regular, over the size cap, malformed, or schema-invalid** (including a report the JSON parser rejects, such as one with an integer past Python's digit limit or nesting past the recursion limit, a report holding NaN, an infinite number such as `1e309` or a lone surrogate, which the state file cannot store, or one larger than 64 KiB as indented state JSON, which would push the state file past the loader's 1 MiB read cap) → `status=schema_error`, blocker `ci-parity result file malformed/unreadable at <path>`, file preserved for inspection.
 4. **Absent active file BUT matching `.consumed-<unix>.json` exists** whose `plan_id`, `request_written_at_unix`, and `command_run` match state's request → TOCTOU recovery: another `--resume` consumed the file already. Run `_consume_ci_parity_result` against the consumed file's payload (canonical state mutation); skip the move (the file is already at the consumed name).
 5. **Absent** (no consumed match) → `state["ci_parity_missing_resume_count"] += 1`. At ≥3 → handback with blocker `ci-parity result file missing after 3 resume attempts; pass --skip-ci-parity to abandon gate`. Else re-emit `awaiting_ci_parity` with the same request.

@@ -50,6 +50,7 @@ from conductor import (
     detect_lint_command,
     pause_phase,
 )
+from lock import StateLock
 from marker import marker_is_stale, write_marker
 from runner import (
     TestResult as _TestResult,
@@ -1306,6 +1307,24 @@ def test_abort_run_deletes_state_without_touching_tree(repo):
     assert plan.exists()
     stash = _git(["stash", "list"], repo).stdout
     assert "conduct-" not in stash
+
+
+def test_abort_run_refuses_when_state_lock_held(repo):
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    (repo / ".conduct").mkdir()
+    state_file = _state_file_for(plan, repo)
+    state_file.write_text("{}")
+    opts = ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
+    lockfile = state_file.with_suffix(state_file.suffix + ".lock")
+    with StateLock(lockfile):
+        result = abort_run(opts)
+        assert result.status == "blocked"
+        assert result.summary == "lock held by active conduct run"
+        assert state_file.exists()
+        assert lockfile.exists()
+    assert abort_run(opts).status == "aborted"
+    assert not state_file.exists()
+    assert not lockfile.exists()
 
 
 @pytest.mark.parametrize("no_tests", [False, True])

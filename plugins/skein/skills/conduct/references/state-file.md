@@ -35,7 +35,7 @@ Schema:
   "session_id": "<CLAUDE_CODE_SESSION_ID, when set>",
   "status": "awaiting_user | running | paused | blocked | schema_error | complete | awaiting_ci_parity | ci_failed",
   "blocker": null,
-  "app_check": { "result": "pending" }
+  "app_check": { "result": "pending", "head_sha": "<git HEAD>", "attempt_id": "<opaque id>" }
 }
 ```
 
@@ -63,8 +63,8 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 ### Fields introduced for the CI-parity gate (schema_version 2)
 
 - **`ci_parity_request`** — dict with `{plan_path, base_sha, head_sha, ci_entrypoint_kind, ci_cmd, repo_root, plan_id, request_written_at_unix}`. Written on dispatch; read back by preflight to validate the result file (`plan_id` + `request_written_at_unix` echo).
-- **`ci_parity_request_written_at`** — float unix timestamp captured at dispatch. The mtime of the result file MUST be ≥ this value, otherwise the file is classified stale (sub-case 2).
-- **`ci_parity_result`** — parsed CI-parity JSON after consume. Persisted on both `passed` (status → `complete`) and `failed` (status → `ci_failed`) outcomes.
+- **`ci_parity_request_written_at`** — float unix timestamp captured at dispatch. The result file must echo it as `request_written_at_unix`; its mtime is not checked.
+- **`ci_parity_result`** — parsed CI-parity JSON after consume. Persisted on both `passed` (status → `complete`, or `awaiting_user` for a required App Check) and `failed` (status → `ci_failed`) outcomes.
 - **`ci_parity_dispatched`** — bool flag preventing the gate from re-dispatching across `--resume` invocations after a successful consume. The single-dispatch invariant lives here.
 - **`ci_parity_missing_resume_count`** — int counter for the five-sub-case absent path. Resets to 0 on ANY non-absent outcome (consume, TOCTOU recovery, stale-ignore, malformed). Hits handback at 3.
 
@@ -73,7 +73,10 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 - `_check_iteration_bound` — single source of truth for `iteration_count += 1` and the stall/ceiling/legacy-cap check.
 - `_dispatch_ci_parity_if_eligible` — single entry point for the end-of-plan CI-parity gate; called from both the autonomous post-loop and the legacy non-autonomous early-return paths.
 - `_consume_ci_parity_result` — shared consume code path; identical state mutations from the test-injection seam and the production result-file path.
-- `start_app_check(state)`, `finish_app_check(state, problem=None)` and `app_check_is_open(state)`: the App Check states. They write `app_check`: `result` is `passed`, `pending` or what went wrong, and any value but `passed` is an open check. The field is absent when no check was required yet. On a resume with an open check, `_reopen_ci_parity_for_app_check` withdraws the old CI-parity request, because the code may have changed, and keeps `ci_parity_owed` (with the old `ci_cmd` override, or null) in the field until the gate has run again. A new phase or a failed CI-parity gate removes an earlier pass.
+- `start_app_check(opts, attempt_id)` and `finish_app_check(opts, attempt_id, problem=None)`: the only writers of an App Check result. Each takes the state lock, reloads the state and refuses unless `attempt_id` still owns the live run, so an aborted, restarted or resumed run is never overwritten. `start_app_check` saves `head_sha` and `started` and returns a new ID. `finish_app_check` returns the saved state and removes `attempt_id` and `started`. A pass requires the same HEAD.
+- `app_check_passed(state, *, head_sha=None)` and `app_check_is_open(state)`: the one test for a pass, and its opposite for a required check. `app_check` holds `result` (`passed`, `pending` or what went wrong), and any value but `passed` is an open check. The field is absent when the plan requires no check. A new phase, a new HEAD or a failed CI-parity gate voids an earlier pass.
+- `_finish_or_hold` and `_terminal_result`: every healthy end of a run. They set and return `complete`, or hold the run as `awaiting_user` with `run_app_check` for a new attempt.
+- `_reopen_ci_parity_for_app_check`: on a resume with an open check, keeps `ci_parity_owed` (with the `ci_cmd` override, or null) in the field until the gate has a new result or is skipped.
 - `_write_ci_parity_result(path, payload_text)` — conductor-owned adapter; orchestrators MUST use this for result-file persistence. Delegates to `_atomic_write_result_file`.
 - `_atomic_write_result_file(path, text)` — tmp-file write + `os.replace`. Crash-safe-vs-partial-write (preflight reads the file with `json.loads`).
 - `reviewer_findings_from_report(text, phase_position, phase_label)` — Step 7 reviewer report to a validated findings list, or `None`.
@@ -92,6 +95,7 @@ Future schema versions MUST add only optional fields, or fields with documented 
 
 - Primary: `lock.py` acquires `fcntl.flock` on `<state-file>.lock` fd.
 - Fallback if Python is unavailable: atomic `mkdir <state-file>.lockdir`.
-- Stale locks older than 1 hour are broken with a warning.
+- An flock ends with its holder, so conduct never breaks a lockfile by age. A fallback lockdir older than 1 hour with no live holder is broken with a warning.
+- `--abort-run` deletes state and unlinks the lockfile only while it holds the lock. If another session holds it, the abort returns `blocked` and changes nothing.
 - `flock(1)` is NOT used — unavailable by default on macOS.
 - Two `/conduct` invocations on the same plan in the same worktree race on the same lock. Sibling worktrees resolve to distinct repo-roots via `git rev-parse --show-toplevel` and therefore distinct state files.

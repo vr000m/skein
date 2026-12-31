@@ -5,8 +5,9 @@ Linux with no external dependency. ``flock(1)`` is not used because it is not
 present on macOS by default. Fallback if ``fcntl`` is unavailable: atomic
 ``mkdir`` lockdir.
 
-Stale locks older than ``STALE_SECONDS`` are broken with a warning printed to
-stderr.
+Fallback ``mkdir`` locks older than ``STALE_SECONDS`` are broken with a warning
+printed to stderr. An flock ends with its holder, so a lockfile is never broken
+by age.
 
 CLI usage:
 
@@ -56,18 +57,16 @@ class StateLock:
 
     def acquire(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._break_stale()
 
         if fcntl is not None:
             self._acquire_flock()
         else:
+            self._break_stale_lockdir()
             self._acquire_mkdir()
 
     def release(self) -> None:
-        # Do NOT unlink the lockfile on release. Unlinking between LOCK_UN and
-        # the next acquirer's O_CREAT opens a race where two processes can
-        # flock distinct inodes under the same path. The stale-break sweeper
-        # handles left-over lockfiles on the next acquire.
+        # Do NOT unlink the lockfile after LOCK_UN: the next acquirer may
+        # already hold it. Only a holder may unlink it, as abort_run does.
         if self._fd is not None:
             try:
                 fcntl.flock(self._fd, fcntl.LOCK_UN)  # type: ignore[union-attr]
@@ -95,17 +94,29 @@ class StateLock:
         self.release()
 
     def _acquire_flock(self) -> None:
-        fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR, 0o644)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
-        except OSError as err:
-            os.close(fd)
-            if err.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-                raise LockError(f"Lock held: {self.path}") from None
-            raise
-        os.write(fd, f"{os.getpid()}\n".encode())
-        os.fsync(fd)
-        self._fd = fd
+        while True:
+            fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
+                # A previous holder may have unlinked this inode since the open.
+                try:
+                    named = self.path.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if not os.path.samestat(os.fstat(fd), named):
+                    continue
+                os.ftruncate(fd, 0)
+                os.write(fd, f"{os.getpid()}\n".encode())
+                os.fsync(fd)
+                self._fd = fd
+                return
+            except OSError as err:
+                if err.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise LockError(f"Lock held: {self.path}") from None
+                raise
+            finally:
+                if self._fd != fd:
+                    os.close(fd)
 
     def _acquire_mkdir(self) -> None:
         lockdir = self.path.with_suffix(self.path.suffix + ".lockdir")
@@ -116,92 +127,42 @@ class StateLock:
         (lockdir / "pid").write_text(f"{os.getpid()}\n")
         self._lockdir = lockdir
 
-    def _break_stale(self) -> None:
-        candidates: list[Path] = []
-        if self.path.exists():
-            candidates.append(self.path)
+    def _break_stale_lockdir(self) -> None:
         lockdir = self.path.with_suffix(self.path.suffix + ".lockdir")
-        if lockdir.exists():
-            candidates.append(lockdir)
-
-        now = time.time()
-        for candidate in candidates:
-            try:
-                # Use lstat so a symlink doesn't mask a live target.
-                st = candidate.lstat()
-            except FileNotFoundError:
-                continue
-            # Refuse to break a lock whose entry is a symlink — that is almost
-            # certainly an attack or a misconfigured workspace, not a stale
-            # lock we should silently remove.
-            if candidate.is_symlink():
-                sys.stderr.write(
-                    f"conduct: refusing to break symlinked lock entry {candidate}\n"
-                )
-                continue
-            age = now - st.st_mtime
-            if age <= STALE_SECONDS:
-                continue
-            if not _holder_is_dead(candidate):
-                # PID recorded in the lockfile/pid file is still alive, or
-                # another process holds flock. Don't break.
-                continue
+        try:
+            # lstat, so a symlink does not mask a live target.
+            age = time.time() - lockdir.lstat().st_mtime
+        except FileNotFoundError:
+            return
+        # A symlinked lock entry is an attack or a misconfigured workspace, not
+        # a stale lock to remove silently.
+        if lockdir.is_symlink():
             sys.stderr.write(
-                f"conduct: breaking stale lock {candidate} (age={int(age)}s)\n"
+                f"conduct: refusing to break symlinked lock entry {lockdir}\n"
             )
-            if candidate.is_dir():
-                for child in candidate.iterdir():
-                    if child.is_symlink():
-                        continue
-                    try:
-                        child.unlink()
-                    except FileNotFoundError:
-                        pass
-                try:
-                    candidate.rmdir()
-                except OSError:
-                    pass
-            else:
-                try:
-                    candidate.unlink()
-                except FileNotFoundError:
-                    pass
+            return
+        if age <= STALE_SECONDS or not _holder_is_dead(lockdir):
+            return
+        sys.stderr.write(f"conduct: breaking stale lock {lockdir} (age={int(age)}s)\n")
+        for child in lockdir.iterdir():
+            if not child.is_symlink():
+                child.unlink(missing_ok=True)
+        try:
+            lockdir.rmdir()
+        except OSError:
+            pass
 
 
-def _holder_is_dead(candidate: Path) -> bool:
-    """Best-effort: True if no live process claims this lock.
-
-    For fcntl lockfiles: probe ``flock(LOCK_EX|LOCK_NB)``. Success = no holder.
-    For mkdir lockdirs: read ``pid`` file and ``os.kill(pid, 0)``.
-    """
+def _holder_is_dead(lockdir: Path) -> bool:
+    """Best-effort: True if no live process claims this ``mkdir`` lock."""
     try:
-        if candidate.is_file() and fcntl is not None:
-            fd = os.open(str(candidate), os.O_RDWR | os.O_NOFOLLOW)
-            try:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
-                    fcntl.flock(fd, fcntl.LOCK_UN)  # type: ignore[union-attr]
-                    return True  # nobody holds it
-                except OSError:
-                    return False
-            finally:
-                os.close(fd)
-        if candidate.is_dir():
-            pid_file = candidate / "pid"
-            try:
-                pid = int(pid_file.read_text().strip())
-            except (FileNotFoundError, ValueError):
-                return True
-            try:
-                os.kill(pid, 0)
-                return False  # signal delivered → process exists
-            except ProcessLookupError:
-                return True
-            except PermissionError:
-                return False  # exists but owned by another user
-    except OSError:
-        pass
-    return True
+        pid = int((lockdir / "pid").read_text().strip())
+        os.kill(pid, 0)
+    except PermissionError:
+        return False  # exists but owned by another user
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 def _cli_acquire(path: str) -> int:

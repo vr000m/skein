@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from marker import last_marker_index
+from marker import FENCE_RE, last_marker_index
 
 # A phase title with its optional trailing parenthetical split off. Heading and
 # Progress titles both go through this one pattern, so they agree on where the
@@ -66,21 +66,43 @@ class Phase:
 def parse_app_check(plan_text: str) -> str:
     """The plan's ``**App Check:**`` header value, ``none`` when it is absent.
 
-    Only the header counts: the unfenced lines above the first ``## `` heading.
+    Only the visible header above both the first heading and review marker counts.
     The value is the first word, so a note may follow it. It is returned as
     written; the caller decides what an unknown value means.
     """
+    lines = plan_text.splitlines()
+    marker = last_marker_index(lines)
+    if marker is None:
+        marker = last_marker_index(lines, include_placeholder=True)
     fence = ""
-    for line in plan_text.splitlines():
-        run = re.match(r" {0,3}(`{3,}|~{3,})", line)
-        if fence:
-            if run and run[1].startswith(fence) and not line.strip(" \t`~"):
+    in_comment = False
+    for line in lines[:marker]:
+        indented = line.expandtabs(4).startswith("    ")
+        if not in_comment and not indented and (match := FENCE_RE.match(line)):
+            tail = line[match.start(1) :]
+            rest = tail.lstrip(tail[0])
+            run = tail[: len(tail) - len(rest)]
+            if not fence:
+                fence = run
+            elif run.startswith(fence) and not rest.strip():
                 fence = ""
-        elif run:
-            fence = run[1]
-        elif line.startswith("## "):
+            continue
+        if fence or (indented and not in_comment):
+            continue
+        visible = ""
+        while line:
+            if in_comment:
+                _, end, line = line.partition("-->")
+                in_comment = not end
+            else:
+                text, start, line = line.partition("<!--")
+                visible += text
+                in_comment = bool(start)
+        if indented:
+            continue
+        if visible.lstrip(" ").startswith("## "):
             break
-        elif match := APP_CHECK_RE.match(line):
+        if match := APP_CHECK_RE.match(visible):
             return match[1].strip("`*") or "none"
     return "none"
 
