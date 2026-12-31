@@ -32,8 +32,13 @@ pass() {
 # The bundler runs in a scratch root, never in this checkout: it replaces every
 # bundled file and deletes strays, while the other groups of `just ci-parallel`
 # read the same tree.
-exec_files() (
-	cd "$1" && find . -type f -perm -u+x -not -path '*/__pycache__/*' | LC_ALL=C sort
+# Files only, never directories: the bundler leaves an empty lib/ for a skill
+# with no lib file, and git does not check empty directories out.
+tree_state() (
+	cd "$1" || exit 1
+	find . ! -type d -not -path '*/__pycache__/*' -exec cksum {} + | LC_ALL=C sort
+	echo executable:
+	find . -type f -perm -u+x -not -path '*/__pycache__/*' | LC_ALL=C sort
 )
 rebundle_root="$(mktemp -d)"
 trap 'rm -rf "$rebundle_root"' EXIT
@@ -45,9 +50,7 @@ for fresh in "$rebundle_root"/plugins/*/skills/*/scripts; do
 	[[ -d "$fresh" ]] || continue
 	rebundled=$((rebundled + 1))
 	rel="${fresh#"$rebundle_root"/}"
-	if [[ ! -d "$ROOT_DIR/$rel" ]] ||
-		! diff -r -x __pycache__ "$fresh" "$ROOT_DIR/$rel" >/dev/null ||
-		[[ "$(exec_files "$fresh")" != "$(exec_files "$ROOT_DIR/$rel")" ]]; then
+	if [[ ! -d "$ROOT_DIR/$rel" || "$(tree_state "$fresh")" != "$(tree_state "$ROOT_DIR/$rel")" ]]; then
 		rebundle_drift="$rebundle_drift $rel"
 	fi
 done
