@@ -3515,6 +3515,7 @@ def test_app_check_report_rejects_wrong_observed_head(repo):
     resumed = _resume(opts)
     assert resumed.status == "awaiting_ci_parity"
     assert "head_sha mismatch" in resumed.summary
+    assert resumed.request == request
 
 
 def test_legacy_fresh_ci_skip_accepts_ordinary_stale_plan(repo):
@@ -3669,23 +3670,29 @@ def test_new_ci_debt_supersedes_previous_skip_before_dispatch(repo, monkeypatch)
     assert _resume(opts).request["ci_cmd"] == "echo ci"
 
 
-def test_added_phase_after_skip_starts_owing_saved_autonomous_ci(repo, monkeypatch):
+def test_saved_autonomous_counts_only_after_an_added_phase_clears_the_skip(
+    repo, monkeypatch
+):
     opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
     assert held.next_action == "run_app_check"
     first = "- [ ] task 1"
     _edit_plan(opts, first, first + _plan_with_phases(2).partition(first)[2])
     _wire_normal_phase(opts.spawn, "2")
     original = conductor._persist_state
-    phase_state = []
+    phase_states = []
 
     def record(options, state):
         original(options, state)
-        phase_state.append(_saved(opts).get("ci_parity_owed"))
+        phase_states.append(_saved(opts))
 
     with monkeypatch.context() as patch:
         patch.setattr(conductor, "_persist_state", record)
+        assert _resume(opts, max_phases=1).status == "blocked"
+        assert _saved(opts)["ci_parity_skipped"] is True
         assert _resume(opts).status == "awaiting_user"
-    assert phase_state and all(debt == {"ci_cmd": None} for debt in phase_state)
+    assert phase_states and all("ci_parity_owed" not in state for state in phase_states)
+    assert "ci_parity_skipped" not in _saved(opts)
+    assert _resume(opts, ci_cmd="echo ci").status == "awaiting_ci_parity"
 
 
 def test_plan_deleted_before_marker_refresh_fails_preflight(repo, monkeypatch):
@@ -3879,3 +3886,122 @@ def test_resume_for_another_plan_does_not_touch_paused_stash(repo):
         in _git(["stash", "list", "--format=%H"], repo).stdout.splitlines()
     )
     assert (repo / "README.md").read_text() == "seed\n"
+
+
+@pytest.mark.parametrize("saved_autonomous", [False, True])
+def test_a_skipped_request_is_not_owed_before_an_added_phase(repo, saved_autonomous):
+    opts, waiting = _app_check_run(repo, "**App Check:** requierd")
+    assert waiting.status == "awaiting_ci_parity"
+    assert _resume(opts, skip_ci_parity=True).status == "complete"
+    state = _saved(opts)
+    assert state["ci_parity_request"] == waiting.request
+    state["autonomous"] = saved_autonomous
+    conductor._persist_state(opts, state)
+    _edit_plan(opts, "requierd", "required")
+    first = "- [ ] task 1"
+    _edit_plan(opts, first, first + _plan_with_phases(2).partition(first)[2])
+    _wire_normal_phase(opts.spawn, "2")
+
+    assert _resume(opts, max_phases=1).status == "blocked"
+    state = _saved(opts)
+    assert "ci_parity_owed" not in state
+    assert state["ci_parity_skipped"] is True
+    assert state["ci_parity_request"] is None
+
+    assert _resume(opts).status == "awaiting_user"
+    assert "ci_parity_skipped" not in _saved(opts)
+    resumed = _resume(opts, ci_cmd="echo ci")
+    assert resumed.next_action == (
+        "dispatch_ci_parity" if saved_autonomous else "run_app_check"
+    )
+
+
+@pytest.mark.parametrize("field", ["", "**App Check:** required"])
+def test_ci_run_on_a_commit_made_after_the_request_can_finish(repo, field):
+    opts, waiting = _app_check_run(repo, field)
+    _git(["commit", "--allow-empty", "-qm", "after dispatch"], repo)
+    conductor.run_ci_parity(waiting.request)
+    again = _resume(opts)
+    assert again.status == "awaiting_ci_parity"
+    assert again.request["head_sha"] == conductor._head_sha(repo)
+    assert (
+        again.request["request_written_at_unix"]
+        != waiting.request["request_written_at_unix"]
+    )
+    assert (
+        _saved(opts)["ci_parity_request_written_at"]
+        == again.request["request_written_at_unix"]
+    )
+
+    conductor.run_ci_parity(conductor.load_ci_parity_request(opts))
+    done = _resume(opts)
+    assert done.status == ("awaiting_user" if field else "complete")
+    if field:
+        assert done.next_action == "run_app_check"
+
+
+def test_wrong_ci_command_keeps_the_request_when_head_has_moved(repo):
+    opts, waiting = _app_check_run(repo, "")
+    _git(["commit", "--allow-empty", "-qm", "after dispatch"], repo)
+    request = waiting.request
+    conductor._write_ci_parity_result(
+        conductor._ci_parity_result_path(opts, request["plan_id"]),
+        _ci_parity_report(
+            request["plan_id"],
+            request["request_written_at_unix"],
+            "passed",
+            command_run="wrong command",
+            head_sha=conductor._head_sha(repo),
+        ),
+    )
+    resumed = _resume(opts)
+    assert "command_run mismatch" in resumed.summary
+    assert resumed.request == request
+    assert _saved(opts)["ci_parity_request"] == request
+
+
+@pytest.mark.parametrize(
+    ("line", "value"),
+    [
+        ("App Check: required", "required"),
+        ("*App Check:* required", "none"),
+        ("***App Check:*** required", "none"),
+        ("__App Check:__ required", "none"),
+        ("`App Check`: required", "none"),
+        ("**App-Check:** required", "none"),
+        ("**App Check** required", "none"),
+        ("**App Check** = required", "none"),
+        ("### App Check", "none"),
+        ("| App Check: required |", "none"),
+        ("| `App Check` | required |", "none"),
+        ("<!-- **App Check:** required -->", "none"),
+        ("~~**App Check:** required~~", "none"),
+    ],
+)
+def test_a_nonstandard_app_check_field_warns_with_its_line(line, value, capsys):
+    assert conductor.parse_app_check(f"# Plan\n\n{line}\n") == value
+    assert "nonstandard App Check field on line 3" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "The App Check is optional.",
+        "App Check is optional for libraries.",
+        "App Check required for UI plans only.",
+        "**App Check** runs last.",
+        "`app_check` is a state key.",
+        "See App Check: it is good",
+        "- App Checks: many",
+    ],
+)
+def test_app_check_prose_does_not_warn(line, capsys):
+    assert conductor.parse_app_check(f"# Plan\n{line}\n") == "none"
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("fill", [" ", " -", " *", " _"])
+def test_a_long_app_check_line_is_read_in_linear_time(fill):
+    started = time.perf_counter()
+    assert conductor.parse_app_check(f"# Plan\nApp Check{fill * 40000}x\n") == "none"
+    assert time.perf_counter() - started < 2

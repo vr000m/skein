@@ -37,8 +37,13 @@ _APP_CHECK_KEY = r"(?:\*\*)?App Check(?:\*\*)?"
 _HEADER_PREFIX = re.compile(
     r"^\s*(?:(?:>\s*|(?:[-*+]|[0-9]+[.)]|\[[ xX]\]|#{3,6})\s+))*"
 )
+# Any other line that starts with the field's name and gives it a value, or
+# stops there. Prose goes on with another word.
 _FIELD_LIKE = re.compile(
-    r"^(?:\|\s*)?(?:\*{0,2})App Check(?:\*{0,2})(?:\s*[:|]|\s*$)", re.IGNORECASE
+    r"^(?:<!--|<\w[^>]*>|[^\w<]|_)*App[\s_-]*Check"
+    r"(?:</?\w[^>]*>|\([^)]*\)|[*_`~\s])*"
+    r"(?:[:=|]|(?:[-–—][-–—\s]*)?(?:none|required)\W*$|(?:-->\s*)?$)",
+    re.IGNORECASE,
 )
 _UNBOLD_FIELD = re.compile(r"^App Check\s*:", re.IGNORECASE)
 APP_CHECK_RE = re.compile(

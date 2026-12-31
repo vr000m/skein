@@ -1338,12 +1338,12 @@ def _reopen_ci_parity(
     if opts.skip_ci_parity and phases_done:
         return opts, False
     skipped = state.get("ci_parity_skipped") and not owed
-    if skipped and phases_done and not explicit_request:
+    if skipped and not explicit_request:
         if request:
             _withdraw_ci_parity_request(state)
             state["ci_parity_skipped"] = True
             state["ci_parity_dispatched"] = True
-        return opts, phases_done and not owed
+        return opts, phases_done
 
     current = (
         phases_done
@@ -1795,6 +1795,17 @@ def _skip_ci_parity(state: dict, app_check_required: bool) -> None:
 def _stale_ci_parity_result(
     opts: ConductOptions, state: dict, request: dict, mismatch: str
 ) -> ConductResult:
+    if mismatch == "head_sha mismatch":
+        head_sha = _head_sha(opts.repo_root)
+        if request.get("head_sha") != head_sha:
+            # A fresh report can only describe the current commit.
+            written_at = time.time()
+            request = request | {
+                "head_sha": head_sha,
+                "request_written_at_unix": written_at,
+            }
+            state["ci_parity_request"] = request
+            state["ci_parity_request_written_at"] = written_at
     state.update(status="awaiting_ci_parity", ci_parity_missing_resume_count=0)
     _persist_state(opts, state)
     return ConductResult(
