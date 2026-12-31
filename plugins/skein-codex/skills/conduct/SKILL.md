@@ -21,7 +21,7 @@ Helper modules for preflight and state handling:
 
 - `parser.py` — phase-heading regex, `Test command:` / `Validation cmd:` regexes, phase-overlap check.
 - `marker.py` — review-marker regex, contract/workspace split, hash compute, staleness check.
-- `lock.py` — `fcntl.flock` advisory lock with atomic-`mkdir` fallback and 1-hour stale-break.
+- `lock.py` — `fcntl.flock` advisory lock with an atomic-`mkdir` fallback. Remove an abandoned lockdir by hand after checking that the owner has exited.
 - `schema.py` — last-fenced-block extraction + role-specific report validation (raises `SchemaError`). Stdlib only.
 - `runner.py` — test-command subprocess wrapper with portable wall-clock timeout via a dedicated subprocess session plus explicit process-group termination. Returns `TestResult(returncode, output, timed_out, duration_seconds)`.
 - `progress.py` — fix-loop progress signatures. It probes `git diff --cached --stat -w` once per process and falls back to sorted `--name-only` canonicalisation with a one-shot warning if local git rejects that flag combination.
@@ -111,7 +111,7 @@ Before any phase runs, validate:
 
 For each unfinished phase, execute steps 1–9. Acquire the state-file lock before any state mutation.
 
-**On entering a phase**: save `running` with no blocker, drop any earlier App Check pass and withdraw a consumed CI request before it can be reused. Keep any CI debt. Reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to 0 only when `current_phase_title` differs from the phase title (absent counts as different). Persist before Step 1. A resumed phase with the same title keeps its counters. The reset keeps iterations from the previous phase from counting toward the new phase's fix-loop cap.
+**On entering a phase**: save `running` with no blocker, drop any earlier App Check pass and withdraw any earlier CI request before it can be reused. Clear the explicit CI skip and keep any CI debt. Reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to 0 only when `current_phase_title` differs from the phase title (absent counts as different). Persist before Step 1. A resumed phase with the same title keeps its counters. The reset keeps iterations from the previous phase from counting toward the new phase's fix-loop cap.
 
 <!-- BEGIN REFERENCE: references/phase-loop.md -->
 **At the start of every phase, make sure you hold the text of [references/phase-loop.md](references/phase-loop.md); read it if you do not.** The steps in order:
@@ -132,17 +132,17 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 - `--autonomous` implies the gate.
 - `--run-ci-parity` enables the gate on legacy one-phase-per-resume runs.
-- `--skip-ci-parity` resolves the gate with a skip summary once all phases are done. It leaves any result file on disk. An open or required App Check clears CI debt and withdraws the skipped request. Otherwise, keep the existing request.
+- `--skip-ci-parity` resolves the gate with a skip summary once all phases are done. It leaves any result file on disk. Record the explicit skip. A required App Check clears CI debt and withdraws the skipped request. Otherwise, keep the existing request.
 
 <!-- BEGIN REFERENCE: references/ci-parity.md -->
 ### Dispatch and resume protocol
 
-**When the gate fires, the stored status is `awaiting_ci_parity` or `ci_failed`, or an App Check is open on resume, read [references/ci-parity.md](references/ci-parity.md)** for entrypoint detection, dispatch, resume, skip and handback.
+**When the gate fires, the stored status is `awaiting_ci_parity` or `ci_failed`, or the plan requires App Check on resume, read [references/ci-parity.md](references/ci-parity.md)** for entrypoint detection, dispatch, resume, skip and handback.
 <!-- END REFERENCE -->
 
 ## App Check
 
-During preflight under the state lock, read the reviewed `**App Check:**` header field (values `none | required`, default `none`) once. Use that value after CI parity resolves.
+During preflight under the state lock, read the reviewed `**App Check:**` header field (values `none | required`, default `none`) once. Use that value after CI parity resolves. Read field-shaped lines above the review marker and the first column-zero level-two heading. Any `required` wins. Report conflicts and unknown values with their line numbers.
 
 - **Absent field or `none`**: skip the check. Nothing changes.
 - **`required`**: run the changed app and confirm that the change works in it. Continue only when the result is `passed`. A `failed` or `could not run` result hands back as `awaiting_user`, also under `--autonomous`, and is never folded into `complete`. The conductor holds the run for it: `status` is `awaiting_user`, `blocker` is `app check pending` and `next_action` is `run_app_check` until you record a result.

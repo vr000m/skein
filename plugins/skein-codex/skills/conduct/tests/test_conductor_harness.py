@@ -1984,6 +1984,55 @@ def test_abort_run_refuses_when_state_lock_held(repo):
         lock.release()
 
 
+@pytest.mark.parametrize("owner_written", [True, False])
+def test_abort_run_cannot_remove_fallback_lock_before_state(
+    repo, monkeypatch, owner_written
+):
+    monkeypatch.setattr("conduct.lock.fcntl", None)
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    state_file = _state_file(repo, plan)
+    lockfile = state_file.with_suffix(state_file.suffix + ".lock")
+    lockdir = lockfile.with_suffix(lockfile.suffix + ".lockdir")
+    with StateLock(lockfile):
+        if not owner_written:
+            (lockdir / "pid").unlink()
+        result = abort_run(
+            ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
+        )
+        assert result.status == "blocked"
+        assert "remove" in result.diagnostic
+        assert lockdir.is_dir()
+        assert not state_file.exists()
+    assert not lockdir.exists()
+
+
+def test_abort_run_leaves_next_fallback_owner_lock_intact(repo, monkeypatch):
+    monkeypatch.setattr("conduct.lock.fcntl", None)
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    state_file = _state_file(repo, plan)
+    lockfile = state_file.with_suffix(state_file.suffix + ".lock")
+    lockdir = lockfile.with_suffix(lockfile.suffix + ".lockdir")
+    next_owner = StateLock(lockfile)
+    release = StateLock.release
+
+    def release_and_acquire(lock):
+        release(lock)
+        next_owner.acquire()
+
+    try:
+        with monkeypatch.context() as context:
+            context.setattr(StateLock, "release", release_and_acquire)
+            assert (
+                abort_run(
+                    ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
+                ).status
+                == "aborted"
+            )
+        assert (lockdir / "pid").is_file()
+    finally:
+        next_owner.release()
+
+
 def test_abort_run_does_not_delete_other_plan_state_with_same_basename(repo):
     plan_a = _scratch_plan(repo, PLAN_ONE_PHASE)
     other_dir = repo / "tmp"

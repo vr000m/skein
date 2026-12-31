@@ -22,7 +22,7 @@ The marker acts as a **contract / workspace divider**. Everything above the mark
 - If marker absent → hard-stop with: `Run: /review-plan <plan-path>` and exit.
 - If hash mismatches (stale marker):
   - **Initial run** (no `--resume`): hard-stop with the same message. A stale marker before the first phase means the plan drifted between `/review-plan` and `/conduct`; re-review.
-  - **`--resume`**: rewrite the marker in place with today's date and the new hash, log `conduct: review marker auto-refreshed on resume (was <iso> @ <old12>, now @ <new12>)` to stderr, and proceed. By construction workspace edits below the marker do not affect the hash, so a stale marker on resume always means a phase legitimately amended the contract section above the marker — refreshing preserves the divider invariant without forcing a re-review mid-run. State's `plan_content_hash` is resynced to the new value on the same load. A stored `plan_content_hash` that equals the masked or the unmasked hash of the current plan counts as matching.
+  - **`--resume`**, including with `--skip-ci-parity`: rewrite the stale marker and log `conduct: review marker auto-refreshed on resume (was <iso> @ <old12>, now @ <new12>)` to stderr. A saved `app_check` record requires a fresh review if the edited header no longer says `required`. State's `plan_content_hash` is resynced to the new value on the same load. A stored `plan_content_hash` that equals the masked or the unmasked hash of the current plan counts as matching.
 
 ### 3. Optional pre-commit health check
 

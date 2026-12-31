@@ -8,9 +8,10 @@ can either invoke this module or inline the equivalent logic.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 
-from conduct.marker import FENCE_RE, last_marker_index
+from conduct.marker import last_marker_index
 
 # A phase title with its optional trailing parenthetical split off. Heading and
 # Progress titles both go through this one pattern, so they agree on where the
@@ -32,10 +33,11 @@ VALIDATION_COMMAND_RE = re.compile(r"^\*\*Validation cmd:\*\*\s+`([^`]+)`\s*$")
 IMPL_FILES_RE = re.compile(r"^\*\*Impl files:\*\*\s+(.+?)\s*$")
 TEST_FILES_RE = re.compile(r"^\*\*Test files:\*\*\s+(.+?)\s*$")
 
-# A bold line, or the bullet and table forms that plan headers also use. A form
-# that is missed would drop a required check without a word.
+_APP_CHECK_KEY = r"(?:\*\*)?App Check(?:\*\*)?"
 APP_CHECK_RE = re.compile(
-    r"^\s*(?:[-*+]\s+|\|\s*)?(?:\*\*)?App Check(?:\*\*)?\s*[:|](?:\*\*)?\s*([^\s|]*)",
+    rf"^\s*(?:[-*+]\s+)?(?:"
+    rf"\|\s*{_APP_CHECK_KEY}\s*(?::(?:\*\*)?\s*)?\|\s*:?\s*"
+    rf"|{_APP_CHECK_KEY}\s*:(?:\*\*)?\s*)([^\s|]*)",
     re.IGNORECASE,
 )
 
@@ -64,47 +66,29 @@ class Phase:
 
 
 def parse_app_check(plan_text: str) -> str:
-    """The plan's ``**App Check:**`` header value, ``none`` when it is absent.
-
-    Only the visible header above both the first heading and review marker counts.
-    The value is the first word, so a note may follow it. It is returned as
-    written; the caller decides what an unknown value means.
-    """
+    """Require the check when any header field asks for it."""
     lines = plan_text.splitlines()
     marker = last_marker_index(lines)
     if marker is None:
         marker = last_marker_index(lines, include_placeholder=True)
-    fence = ""
-    in_comment = False
-    for line in lines[:marker]:
-        indented = line.expandtabs(4).startswith("    ")
-        if not in_comment and not indented and (match := FENCE_RE.match(line)):
-            tail = line[match.start(1) :]
-            rest = tail.lstrip(tail[0])
-            run = tail[: len(tail) - len(rest)]
-            if not fence:
-                fence = run
-            elif run.startswith(fence) and not rest.strip():
-                fence = ""
-            continue
-        if fence or (indented and not in_comment):
-            continue
-        visible = ""
-        while line:
-            if in_comment:
-                _, end, line = line.partition("-->")
-                in_comment = not end
-            else:
-                text, start, line = line.partition("<!--")
-                visible += text
-                in_comment = bool(start)
-        if indented:
-            continue
-        if visible.lstrip(" ").startswith("## "):
+
+    fields = []
+    for number, line in enumerate(lines[:marker], start=1):
+        if line.startswith("## "):
             break
-        if match := APP_CHECK_RE.match(visible):
-            return match[1].strip("`*") or "none"
-    return "none"
+        if match := APP_CHECK_RE.match(line):
+            fields.append((number, match[1].strip("`*")))
+
+    values = {value for _, value in fields}
+    if len(values) > 1 or values - {"none", "required"}:
+        issues = []
+        if len(values) > 1:
+            issues.append("conflicting App Check values")
+        if values - {"none", "required"}:
+            issues.append("unknown App Check value")
+        details = ", ".join(f"line {number}: {value!r}" for number, value in fields)
+        print(f"conduct: {', '.join(issues)} ({details})", file=sys.stderr)
+    return "required" if "required" in values else "none"
 
 
 def _split_checklist(plan_text: str) -> list[str]:

@@ -6,9 +6,10 @@ Run it in the main session, not in a worker. It observes only: do not edit, stag
 
 ### Check the tree first
 
-Start only from a `run_app_check` handback. From the repository root, supply the shell-quoted plan path and the `state["app_check"]["attempt_id"]` from the handback. Keep the new ID printed by the command for recording the result.
+Start only from a `run_app_check` handback. From the repository root, supply the shell-quoted plan path and the `state["app_check"]["attempt_id"]` from the handback. Keep the new ID and commit printed by the command.
 
 ```bash
+: "${SKILL_DIR:?set SKILL_DIR to the conduct skill directory}"
 PLAN_PATH='<plan path>'
 APP_CHECK_ID='<attempt_id from the handback>'
 PYTHONPATH="$(dirname "$SKILL_DIR")" python3 -P -c '
@@ -17,16 +18,15 @@ import sys
 from conduct.conductor import ConductOptions, start_app_check
 
 opts = ConductOptions(plan_path=Path(sys.argv[1]), repo_root=Path.cwd(), spawn=lambda _: "")
-print(start_app_check(opts, sys.argv[2]))
+attempt_id, head_sha = start_app_check(opts, sys.argv[2])
+print(attempt_id)
+print(head_sha)
 ' "$PLAN_PATH" "$APP_CHECK_ID"
 ```
 
-If the command refuses, stop and follow its diagnostic. The helper owns the state lock and saves the HEAD it checked.
+If the command refuses, stop and follow its diagnostic. The helper owns the state lock and prepares the evidence folder. It refuses unsafe paths and uses `git check-ignore -q .conduct/app-check/x` to decide whether to write an ignore rule. Claiming a new attempt clears any previous `result.json` under the lock.
 
-The check must describe the commit that conduct hands back. Run `git status --porcelain`:
-
-- A tracked file other than the plan differs from `HEAD`: do not start the app. The result is `could not run: uncommitted changes in <files>`. Tell the user to commit them before `--resume`.
-- Untracked files: continue, and list them in the handback, because the app may depend on them.
+The check must describe the commit that conduct hands back. Do not switch commits during the check.
 
 ### Choose how to run the app
 
@@ -39,6 +39,12 @@ Codex has no built-in equivalent of Claude Code's `/verify` or `/run`. Do not re
 
 ### Start a fresh instance
 
+Immediately before you build or start the app, run `git rev-parse HEAD` and `git status --porcelain`. Compare HEAD with the commit printed at start and save the porcelain output for the final comparison.
+
+- If HEAD differs, stop the check. The result is `could not run: HEAD changed`.
+- If a tracked file other than the plan differs from HEAD, stop the check. The result is `could not run: uncommitted changes in <files>`. Tell the user to commit them before `--resume`.
+- If there are untracked files, continue and list them in the handback. The app may depend on them.
+
 Build and start the app from the current tree. An instance that was already running may hold old code: do not use it, and do not stop it. Start yours on another port or data directory. Before you look at anything, confirm that the address answers from the process you started, for example by its process id, its port or its startup log. If you cannot confirm that, the result is `could not run`.
 
 ### Choose what to look at
@@ -47,34 +53,26 @@ From the plan's Objective and Acceptance Criteria and from the files changed sin
 
 The list needs at least one behaviour. If you cannot name one, the result is `could not run: no observable behaviour`, and the user decides whether the field should be `none`.
 
-Drive each behaviour through the app's real surface: the page, the command or the endpoint. Record what you ran and what you saw: the output line, the response, or a screenshot path. Before writing evidence, check the folder's ignore rule from the repository root:
-
-```bash
-mkdir -p .conduct/app-check
-if ! git check-ignore -q .conduct/app-check/x; then
-  printf '%s\n' '*' > .conduct/app-check/.gitignore
-fi
-```
-
-Write logs, screenshots and other evidence under `.conduct/app-check/`. Redact secrets and credentials from saved evidence, including screenshots and logs.
+Drive each behaviour through the app's real surface: the page, the command or the endpoint. Record what you ran and what you saw: the output line, the response, or a screenshot path. Write evidence under `.conduct/app-check/`. Redact secrets and credentials from saved evidence, including screenshots and logs.
 
 ### Limits
 
 - Use a local or development instance only. Never use production, real user data, or a credential that the repository's documented setup does not already provide.
 - Stop every process that you started, and only those.
-- Leave the tree as you found it, because `review-gauntlet` runs next. Compare `git status --porcelain` with the first run. Move a new file that the run left, such as a recipe from a run skill, into `.conduct/app-check/` and name it in the handback. If a tracked file changed, do not restore it: the result is `failed: the run changed <file>`.
+- Immediately after the last behaviour, run `git rev-parse HEAD` and `git status --porcelain` again. If HEAD differs from the commit printed at start, stop the check and record `could not run: HEAD changed`. Compare the porcelain output with the first run. Leave the tree as you found it for `review-gauntlet`. Move a new file that the run left, such as a recipe from a run skill, into `.conduct/app-check/` and name it in the handback. If a tracked file changed, do not restore it: the result is `failed: the run changed <file>`.
 
 ### Result
 
-Supply the shell-quoted plan path and the ID printed by the start command. The helper reloads and saves state under the lock.
+Supply the shell-quoted plan path and the ID printed by the start command. The helper reloads and saves state under the lock. Before recording a pass, it checks the current plan and asks you to resume if the recorded phases no longer fit or any phase is unfinished.
 
-- **passed**: you saw at least one listed behaviour and every listed behaviour worked. If the plan selects `review-gauntlet`, run it and keep the check open until it returns clean. If it committed fixes, resume conduct, reconcile CI parity and run the check once more on the new HEAD. Reuse the clean gauntlet outcome for that check. Then record JSON `null`.
-- **failed**: a behaviour was wrong or missing. Do not fix it here. Record a JSON string beginning with `failed: ` and hand back.
-- **could not run**: the app did not start, there is no way to run it here, or a behaviour could not be reached. This is never a pass. Record a JSON string beginning with `could not run: ` and hand back.
+- **passed**: you saw at least one listed behaviour and every listed behaviour worked. If the plan selects `review-gauntlet`, run it and keep the check open until it returns clean. If it committed fixes, resume conduct, reconcile CI parity and run the check once more on the new HEAD. Reuse the clean gauntlet outcome for that check. Then record outcome `passed` without a reason.
+- **failed**: a behaviour was wrong or missing. Do not fix it here. Record outcome `failed` with a reason and hand back.
+- **could not run**: the app did not start, there is no way to run it here, or a behaviour could not be reached. This is never a pass. Record outcome `could not run` with a reason and hand back.
 
-Pass the problem as JSON data on stdin. Use a quoted heredoc with a single JSON value or replace the heredoc with `< .conduct/app-check/problem.json`. Keep filenames and app-observed text out of Python source and argv.
+Use your file-write tool to write one JSON object to `.conduct/app-check/result.json`, for example `{"outcome": "failed", "reason": "the page is blank"}`. For a pass, write `{"outcome": "passed"}`. Never write this file through the shell. The finish command reads it on stdin. Keep filenames and app-observed text out of Python source and argv.
 
 ```bash
+: "${SKILL_DIR:?set SKILL_DIR to the conduct skill directory}"
 PLAN_PATH='<plan path>'
 APP_CHECK_ID='<ID printed by the start command>'
 PYTHONPATH="$(dirname "$SKILL_DIR")" python3 -P -c '
@@ -84,10 +82,11 @@ import sys
 from conduct.conductor import ConductOptions, finish_app_check
 
 opts = ConductOptions(plan_path=Path(sys.argv[1]), repo_root=Path.cwd(), spawn=lambda _: "")
-finish_app_check(opts, sys.argv[2], json.load(sys.stdin))
-' "$PLAN_PATH" "$APP_CHECK_ID" <<'APP_CHECK_RESULT'
-"failed: the page is blank"
-APP_CHECK_RESULT
+result = finish_app_check(opts, sys.argv[2], **json.load(sys.stdin))
+for value in (result.summary, result.next_command, result.diagnostic):
+    if value:
+        print(value)
+' "$PLAN_PATH" "$APP_CHECK_ID" < .conduct/app-check/result.json
 ```
 
-Both problem handbacks leave `status = "awaiting_user"` with the blocker `app check <problem>`. Read Step 9b in `references/phase-loop.md` for its shape. Include the list of behaviours with what you saw for each. The user can commit a fix and rerun with `--resume`. Conduct reruns CI parity when it is owed, then offers the check again. The user can also set the field to `none` and resume. Do not change the field yourself.
+Both problem handbacks leave `status = "awaiting_user"` with the blocker `app check <problem>`. Read Step 9b in `references/phase-loop.md` for its shape. Include the list of behaviours with what you saw for each. The user can commit a fix and rerun with `--resume`. Conduct reruns CI parity when it is owed, then offers the check again. The user can also set the field to `none` and resume with a valid review marker. Do not change the field yourself.

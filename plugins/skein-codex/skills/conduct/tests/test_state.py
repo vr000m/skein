@@ -20,7 +20,6 @@ import pytest
 
 from conduct import conductor
 from conduct.lock import (
-    STALE_SECONDS,
     LockError,
     StateLock,
     lock_is_held,
@@ -1352,7 +1351,7 @@ def test_old_flock_lockfile_does_not_split_lock_ownership(tmp_path: Path):
     lockfile = tmp_path / "state.json.lock"
     first = StateLock(lockfile)
     first.acquire()
-    old = time.time() - (STALE_SECONDS + 60)
+    old = time.time() - (2 * 60 * 60)
     os.utime(lockfile, (old, old))
     try:
         with pytest.raises(LockError):
@@ -1361,16 +1360,19 @@ def test_old_flock_lockfile_does_not_split_lock_ownership(tmp_path: Path):
         first.release()
 
 
-def test_stale_fallback_lockdir_breaks_when_owner_dead(tmp_path: Path, monkeypatch):
+def test_stale_fallback_lockdir_requires_manual_removal(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("conduct.lock.fcntl", None)
     lockfile = tmp_path / "state.json.lock"
     lockdir = lockfile.with_suffix(lockfile.suffix + ".lockdir")
     lockdir.mkdir()
     (lockdir / "pid").write_text("999999\n")
-    old = time.time() - (STALE_SECONDS + 60)
+    old = time.time() - (2 * 60 * 60)
     os.utime(lockdir, (old, old))
-    with StateLock(lockfile):
-        pass
+    with pytest.raises(LockError, match="999999.*remove.*by hand") as error:
+        StateLock(lockfile).acquire()
+    assert str(lockdir) in str(error.value)
+    assert lock_is_held(lockfile)
+    assert (lockdir / "pid").read_text() == "999999\n"
 
 
 def test_lock_cli_rejects_release_action():

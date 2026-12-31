@@ -5,9 +5,7 @@ Linux with no external dependency. ``flock(1)`` is not used because it is not
 present on macOS by default. Fallback if ``fcntl`` is unavailable: atomic
 ``mkdir`` lockdir.
 
-Fallback ``mkdir`` locks older than ``STALE_SECONDS`` are broken only when the
-pid recorded in the lockdir is absent or dead. Flock-backed lockfiles are never
-unlinked by age alone.
+Existing fallback lockdirs require manual removal after the owner exits.
 
 CLI usage:
 
@@ -26,7 +24,6 @@ from __future__ import annotations
 import errno
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Self
 
@@ -34,8 +31,6 @@ try:
     import fcntl  # POSIX only
 except ImportError:  # pragma: no cover - Windows has no fcntl
     fcntl = None  # type: ignore[assignment]
-
-STALE_SECONDS = 60 * 60  # 1 hour
 
 
 class LockError(RuntimeError):
@@ -63,7 +58,6 @@ class StateLock:
         if fcntl is not None:
             self._acquire_flock()
         else:
-            self._break_stale_lockdir()
             self._acquire_mkdir()
 
     def release(self) -> None:
@@ -122,66 +116,36 @@ class StateLock:
         try:
             lockdir.mkdir()
         except FileExistsError:
-            raise LockError(f"Lock held: {lockdir}") from None
-        (lockdir / "pid").write_text(f"{os.getpid()}\n")
+            pid = _read_lockdir_pid(lockdir)
+            raise LockError(
+                f"Lock held: {lockdir} (recorded pid: {pid or 'unknown'}). "
+                "Check that the owning process is gone, then remove the lockdir by hand."
+            ) from None
         self._lockdir = lockdir
-
-    def _break_stale_lockdir(self) -> None:
-        lockdir = self.path.with_suffix(self.path.suffix + ".lockdir")
-        if not lockdir.exists():
-            return
         try:
-            age = time.time() - lockdir.stat().st_mtime
-        except FileNotFoundError:
-            return
-        if age <= STALE_SECONDS:
-            return
-        if _lockdir_pid_is_running(lockdir):
-            return
-        sys.stderr.write(f"conduct: breaking stale lock {lockdir} (age={int(age)}s)\n")
-        for child in lockdir.iterdir():
-            child.unlink()
-        lockdir.rmdir()
+            (lockdir / "pid").write_text(f"{os.getpid()}\n")
+        except OSError:
+            self.release()
+            raise
 
 
 def _read_lockdir_pid(lockdir: Path) -> int | None:
     pid_file = lockdir / "pid"
+    if lockdir.is_symlink() or pid_file.is_symlink() or not pid_file.is_file():
+        return None
     try:
-        raw = pid_file.read_text().strip()
-    except OSError:
+        with pid_file.open() as handle:
+            pid = int(handle.read(32))
+    except (OSError, ValueError):
         return None
-    if not raw.isdigit():
-        return None
-    pid = int(raw)
     return pid if pid > 0 else None
-
-
-def _pid_is_running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _lockdir_pid_is_running(lockdir: Path) -> bool:
-    pid = _read_lockdir_pid(lockdir)
-    if pid is None:
-        return False
-    return _pid_is_running(pid)
 
 
 def lock_is_held(path: str | os.PathLike[str]) -> bool:
     lock_path = Path(path)
-    lockdir = lock_path.with_suffix(lock_path.suffix + ".lockdir")
-    if lockdir.exists() and _lockdir_pid_is_running(lockdir):
-        return True
-    if not lock_path.exists():
-        return False
     if fcntl is None:
-        return lockdir.exists()
+        lockdir = lock_path.with_suffix(lock_path.suffix + ".lockdir")
+        return lockdir.exists() or lockdir.is_symlink()
     try:
         fd = os.open(str(lock_path), os.O_RDWR | _nofollow_flag())
     except FileNotFoundError:

@@ -23,7 +23,7 @@ Use Suggested Conduct Commands in `SKILL.md` for every handback command. Before 
 
 When state is `awaiting_ci_parity`, conduct checks for unfinished phases before consuming or skipping the gate. If a phase is unfinished, `--resume` withdraws the old request and runs the remaining phases. The gate runs again for the resulting HEAD unless `--skip-ci-parity` was passed. Skipping with unfinished phases requires `--resume`. Entering a phase also withdraws any request left by an earlier gate, including after a schema error or a missing-result stop.
 
-With an open App Check, reconcile CI debt before dispatch. Keep an outstanding request for the current HEAD and command while all phases are done. Retry a failed or invalid result, or a request for older code or a different command. Reuse a matched passing result only when HEAD and command still match and all phases are done. Keep the debt and command override in `app_check.ci_parity_owed` before withdrawing the request. Clear it when CI reports a new result or the gate is skipped. Skipped and absent gates carry no debt.
+When the plan requires App Check, reconcile CI debt before dispatch, even if the app already passed. Keep an outstanding request for the current HEAD and command while all phases are done. Retry a failed or invalid result, or a request for older code or a different command. Reuse a matched passing result only when HEAD and command still match and all phases are done. Keep the debt and command override in `app_check.ci_parity_owed` before withdrawing the request. Clear it when CI reports a new result or the gate is skipped. Skipped and absent gates carry no debt.
 
 When all phases are done, resume checks the result file:
 
