@@ -13,6 +13,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `just ci-normal` runs its groups side by side.
 - The re-sync round-trip check in `tests/release/test-scripts.sh` runs at most 8 jobs at once, not 40.
 - CI: the large-cluster check in `tests/gauntlet/test-root-cause-stop-rule.sh` runs under a small stack limit on Linux, so it goes over the command-line length limit with about 1,300 files, not 10,500. It took 15 of the 25 minutes of the slowest CI group.
+- `fan-out` (Claude): workers start with `--permission-mode auto` instead of `--dangerously-skip-permissions`, so Claude Code blocks risky actions such as a force push or a production deploy. `--permission-mode bypassPermissions` or `FANOUT_PERMISSION_MODE=bypassPermissions` restores the old behaviour. Before a worker starts, `fan-out` checks that a session really gets auto mode, and stops with an error when the version, settings, organization or model does not allow it; it never falls back to bypass. The check starts a short extra session per worker and stops it before the model answers. If that session does not name its mode, `fan-out` prints a warning and starts the worker in auto mode. `spawn` also accepts `--flag=value` and refuses arguments it does not know, and deletes the previous `.fan-out-result.md` when a task is rerun. Workers on Claude and Codex list the actions that a permission check or the sandbox denied.
 
 ## [0.19.0] - 2026-12-29
 
