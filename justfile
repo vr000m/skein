@@ -101,8 +101,8 @@ gauntlet-tests: gauntlet-tests-a gauntlet-tests-b gauntlet-tests-c
 
 # Gauntlet shards (balanced on tests/ci/fixtures/timings.txt: test-design-deltas.sh
 # is the slow member of the first shard, test-gate-timeout.sh of the second).
-# test-root-cause-stop-rule.sh takes about 12 minutes on the Ubuntu runner, so it
-# is the third shard on its own; in the second it pushed the leg past 20 minutes.
+# test-root-cause-stop-rule.sh is one long script whose sections read each other,
+# so it cannot be split and is the third shard on its own.
 gauntlet-tests-a:
     uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
     uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
@@ -337,6 +337,7 @@ ci-tests:
     /bin/bash tests/ci/test-ci-plan.sh
     /bin/bash tests/ci/test-last-full-run.sh
     /bin/bash tests/ci/test-just-push.sh
+    /bin/bash tests/ci/test-ci-parallel.sh
 
 # Run the recipes of one CI group from scripts/lib/ci-groups.sh, in map order.
 # A regular group inherits the justfile UV_PYTHON default; an `extra` group
@@ -380,7 +381,8 @@ ci-select *ARGS:
     ./scripts/ci-select.sh "$@"
 
 # Developer convenience: run the groups ci-select.sh picks for the working
-# tree against origin/main (fallback main), minus CI-only `extra` groups. An
+# tree against origin/main (fallback main), minus CI-only `extra` groups, side
+# by side through ci-parallel.sh. An
 # unresolvable base makes ci-select.sh select every group. Conduct runs `just
 # ci`, not this; a release checks for a green full CI run on the release SHA.
 ci-normal:
@@ -404,13 +406,29 @@ ci-normal:
         echo "ci-normal: ci-select.sh printed no groups" >&2
         exit 1
     fi
+    names=()
     for name in $selected; do
         if ci_group_extra "$name"; then
             echo "ci-normal: skipping CI-only group $name" >&2
             continue
         fi
-        just ci-group "$name"
+        names+=("$name")
     done
+    # ci-parallel.sh with no names would run every group.
+    if [ "${#names[@]}" -eq 0 ]; then
+        echo "ci-normal: only CI-only groups were selected" >&2
+        exit 1
+    fi
+    # exec: just passes a TERM to this shell only, and ci-parallel.sh must get it
+    # to stop the groups.
+    exec ./scripts/ci-parallel.sh "${names[@]}"
+
+# The full local gate, run like the CI matrix: every regular group at once, one
+# log each, so it takes about as long as the slowest group. Name groups to run
+# only those. Same recipes as `just ci`, which stays serial.
+[positional-arguments]
+ci-parallel *GROUPS:
+    @./scripts/ci-parallel.sh "$@"
 
 # Pre-push check, not a hook and not the push-cadence gate: runs ci-fast, then
 # `git push` with the same arguments only if it passed. scripts/just-push.sh

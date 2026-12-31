@@ -3,8 +3,9 @@
 # selects, one per line on stdout; every reason goes to stderr only.
 #
 # Selection is a pure function of the changed paths. Rules, applied per path
-# and unioned: `site/**` selects the group that owns `site-tests`; any other
-# path selects every group (the first version is deliberately conservative).
+# and unioned: `site/**` selects the group that owns `site-tests`; a path that
+# heavy_groups_for places selects every group except the slow single-purpose
+# ones it cannot affect; any other path selects every group.
 # Groups the map marks always_on are in every result. Anything this script
 # cannot place (a missing ref, an all-zero base, a diff error) selects every
 # group. Needs only git and bash: the `plan` job has neither just nor uv.
@@ -91,13 +92,43 @@ fi
 
 site_group="$(ci_group_owning site-tests)" || select_all "no group owns site-tests"
 
+# The slow groups whose tests read one part of the tree. gauntlet-c runs only
+# the root-cause stop-rule suite, parity-release only the release suites.
+HEAVY="parity-release gauntlet-c"
+
+# heavy_groups_for PATH: the HEAVY groups PATH can affect, possibly none; status
+# 1 for a path with no rule. scripts/, tests/lib/, tests/ci/, the justfile, the
+# workflow and the plugin manifests have none on purpose: they reach every
+# group. tests/ci/test-ci-select.sh checks the rules against the skills the
+# heavy suites name.
+heavy_groups_for() {
+	case "$1" in
+	plugins/skein/skills/release/* | plugins/skein-codex/skills/release/*) echo parity-release ;;
+	plugins/skein/skills/review-gauntlet/* | plugins/skein-codex/skills/review-gauntlet/*) echo gauntlet-c ;;
+	plugins/skein/skills/conduct/* | plugins/skein-codex/skills/conduct/*) echo gauntlet-c ;;
+	plugins/skein/skills/*/* | plugins/skein-codex/skills/*/* | plugins/skein-pi/*) ;;
+	tests/release/* | tests/parity/.release-baseline-meta.json) echo parity-release ;;
+	tests/gauntlet/*) echo gauntlet-c ;;
+	tests/auto-fix/* | tests/lenses/* | tests/parity/* | tests/pi/* | tests/plugin/* | tests/reconciliation/* | tests/site/*) ;;
+	docs/* | README.md | AGENTS.md | CHANGELOG.md) ;;
+	*) return 1 ;;
+	esac
+}
+
 picked=""
+heavy_picked=""
+beyond_site=0
 count=0
 classify() {
+	local heavy
 	count=$((count + 1))
 	case "$1" in
 	site/*) picked="$picked $site_group" ;;
-	*) select_all "'$(quote "$1")' is not a site/ path" ;;
+	*)
+		heavy="$(heavy_groups_for "$1")" || select_all "no rule for '$(quote "$1")'"
+		beyond_site=1
+		heavy_picked="$heavy_picked $heavy"
+		;;
 	esac
 }
 
@@ -123,7 +154,25 @@ fi
 
 if [ "$count" -eq 0 ]; then
 	echo "ci-select: empty diff; selecting the always-on groups only" >&2
-else
+elif [ "$beyond_site" -eq 0 ]; then
 	echo "ci-select: only site/ paths changed" >&2
+else
+	skipped=0
+	for leg in $(ci_legs); do
+		case " $HEAVY " in
+		*" $leg "*)
+			case " $heavy_picked " in
+			*" $leg "*) ;;
+			*)
+				echo "ci-select: skipping $leg: no changed path affects it" >&2
+				skipped=1
+				continue
+				;;
+			esac
+			;;
+		esac
+		picked="$picked $leg"
+	done
+	[ "$skipped" -eq 1 ] || echo "ci-select: the changed paths reach every group" >&2
 fi
 emit some "$picked"

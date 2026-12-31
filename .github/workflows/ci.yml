@@ -53,7 +53,7 @@ jobs:
     if: ${{ needs.plan.outputs.should_run == 'true' }}
     name: group (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    # Slowest leg is gauntlet-c: tests/gauntlet/test-root-cause-stop-rule.sh alone ran just over 20 minutes on ubuntu-24.04 (run 52059495308, cancelled 4 lines from its end). It is one script whose sections read each other, so it cannot be split across legs. The next slowest, parity-release (test-scripts.sh), takes about 10 minutes. 35 minutes leaves margin for gauntlet-c.
+    # The long legs are gauntlet-c (tests/gauntlet/test-root-cause-stop-rule.sh, one script whose sections read each other, so it cannot be split) and parity-release (test-scripts.sh, 8 to 14 minutes). 35 minutes leaves margin for a slow runner.
     timeout-minutes: 35
     strategy:
       fail-fast: false

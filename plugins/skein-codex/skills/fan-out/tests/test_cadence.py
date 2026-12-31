@@ -34,6 +34,8 @@ def repo(tmp_path, monkeypatch):
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "commit.gpgsign", "false")
     git(root, "config", "tag.gpgsign", "false")
+    # Prevent a detached maintenance process from removing its lock during copytree.
+    git(root, "config", "maintenance.auto", "false")
     git(root, "commit", "--allow-empty", "-qm", "base")
     return root
 

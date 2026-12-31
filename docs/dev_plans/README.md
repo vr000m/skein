@@ -83,6 +83,7 @@ Component values here are hand-entered (no plan file to derive from) and best-ef
 
 | Date | Type | Name | Comp | PR |
 |------|------|------|------|----|
+| 2026-12-31 | chore | ci-parallel-and-path-selection | | [#97](https://github.com/vr000m/skein/pull/97) |
 | 2026-12-20 | fix | release-preflight-rm-wrapper | meta | [#87](https://github.com/vr000m/skein/pull/87) |
 | 2026-09-27 | fix | gauntlet-codex-adversarial-invocation | review-skills | [#49](https://github.com/vr000m/skein/pull/49) |
 | 2026-09-10 | test | drop-cross-repo-hygiene-assertions | meta | [#38](https://github.com/vr000m/skein/pull/38) |

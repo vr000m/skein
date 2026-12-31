@@ -57,12 +57,16 @@ SITE="$({
 	always_groups
 } | norm)"
 ALWAYS="$(always_groups | norm)"
+LIGHT="$(ci_legs | grep -vxE 'parity-release|gauntlet-c' | norm)"
 
 expand() {
 	case "$1" in
 	all) printf '%s' "$ALL" ;;
 	site) printf '%s' "$SITE" ;;
 	core | always) printf '%s' "$ALWAYS" ;;
+	light) printf '%s' "$LIGHT" ;;
+	+release) printf '%s\nparity-release\n' "$(tr ' ' '\n' <<<"$LIGHT")" | norm ;;
+	+gauntlet) printf '%s\ngauntlet-c\n' "$(tr ' ' '\n' <<<"$LIGHT")" | norm ;;
 	*) printf '%s' "$1" ;;
 	esac
 }
@@ -241,12 +245,13 @@ run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base 
 check "one site/ path containing a newline (NUL-delimited read)" site
 
 reset_repo "$R"
-nl_name2=$'docs/a\nb.md'
+nl_name2=$'unclaimed/a\nb.md'
+mkdir -p "$R/unclaimed"
 printf 'x\n' >"$R/$nl_name2"
 git -C "$R" add -A
 git -C "$R" commit -q -m newline2
 run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
-check "doc path with a newline" all
+check "unclaimed path with a newline" all
 
 # --- fail-safe paths ----------------------------------------------------
 
@@ -310,7 +315,8 @@ fi
 # it must not put `::` at the start of a stderr line (the plan job replays
 # stderr into the Actions log, where such a line is a command).
 reset_repo "$R"
-cmd_name=$'docs/x\n::error::forged'
+cmd_name=$'other/x\n::error::forged'
+mkdir -p "$R/other"
 printf 'x\n' >"$R/$cmd_name"
 git -C "$R" add -A
 git -C "$R" commit -q -m cmd-name
@@ -318,7 +324,7 @@ run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base 
 check "a path holding a workflow command selects everything" all
 if printf '%s\n' "$ERR" | grep -q '^::'; then
 	fail "a path name started a stderr line with '::': [$ERR]"
-elif printf '%s\n' "$ERR" | grep -qF 'docs/x?:?error:?forged'; then
+elif printf '%s\n' "$ERR" | grep -qF 'other/x?:?error:?forged'; then
 	pass "the path is echoed on one line, its newline shown as '?' and each '::' as ':?'"
 else
 	fail "the path's reason is missing or not neutralised: [$ERR]"
@@ -327,28 +333,30 @@ fi
 # The runner also finds a workflow command inside a line (`::name::`, the
 # legacy `##[name]`), and `%0A`/`%0D`/`%25` are its escapes for command data:
 # no `::`, `##[` or `%` from a path may reach stderr, whatever the form.
-# Each row: a path under docs/ (so it selects everything and is echoed).
-INJECT_ROWS=$'docs/a::set-output name=x::y
-docs/b::add-mask::secret
-docs/c ::error file=x::forged
-docs/d##[error]forged
-docs/e##[set-output name=x;]y
-docs/f%0A::warning::y
-docs/g%25%0D%3A
-docs/h:::::i'
+# Each row: a path with no rule (so it selects everything and is echoed).
+INJECT_ROWS=$'other/a::set-output name=x::y
+other/b::add-mask::secret
+other/c ::error file=x::forged
+other/d##[error]forged
+other/e##[set-output name=x;]y
+other/f%0A::warning::y
+other/g%25%0D%3A
+other/h:::::i'
 inject_bad=""
 while IFS= read -r inject; do
 	reset_repo "$R"
+	mkdir -p "$R/other"
 	printf 'x\n' >"$R/$inject"
 	git -C "$R" add -A
 	git -C "$R" commit -q -m inject
 	run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE" --head HEAD
-	if [[ "$ERR" == *"::"* || "$ERR" == *"##["* || "$ERR" == *"%"* || "$ERR" != *"docs/"* ]]; then
+	if [[ "$ERR" == *"::"* || "$ERR" == *"##["* || "$ERR" == *"%"* || "$ERR" != *"other/"* ]]; then
 		inject_bad="$inject_bad [$inject => $ERR]"
 	fi
 done <<<"$INJECT_ROWS"
 reset_repo "$R"
-cr_name=$'docs/j\r::error::forged'
+cr_name=$'other/j\r::error::forged'
+mkdir -p "$R/other"
 printf 'x\n' >"$R/$cr_name"
 git -C "$R" add -A
 git -C "$R" commit -q -m cr-name
@@ -361,6 +369,35 @@ if [[ -z "$inject_bad" ]]; then
 else
 	fail "workflow command text reached stderr:$inject_bad"
 fi
+
+# --- the skip rules follow what the heavy suites read ----------------------
+
+# Every skill a heavy suite names as a path must select that suite's group, for
+# both mirrors, so a suite that starts reading another skill fails here until
+# heavy_groups_for places it. The suites of one group are its recipes' tests/ paths.
+for heavy in parity-release gauntlet-c; do
+	named=""
+	missed=""
+	for recipe in $(ci_group_recipes "$heavy"); do
+		for suite in $(just --justfile "$ROOT/justfile" --show "$recipe" | grep -oE 'tests/[^ ]+\.sh'); do
+			named="$named $(grep -oE 'skills/[a-z][a-z-]*' "$ROOT/$suite" | sort -u | sed 's#^skills/##' | tr '\n' ' ' || true)"
+		done
+	done
+	for skill in $(tr ' ' '\n' <<<"$named" | sort -u); do
+		for plugin in skein skein-codex; do
+			reset_repo "$R"
+			mkdir -p "$R/plugins/$plugin/skills/$skill"
+			printf 'x\n' >"$R/plugins/$plugin/skills/$skill/f"
+			run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base "$BASE"
+			grep -qx "$heavy" <<<"$OUT" || missed="$missed $plugin/$skill"
+		done
+	done
+	if [[ -n "${named// /}" && -z "$missed" ]]; then
+		pass "$heavy is selected by every skill its suites name:$(tr ' ' '\n' <<<"$named" | sort -u | tr '\n' ' ')"
+	else
+		fail "$heavy reads skills [$named] but a change to these would skip it:$missed"
+	fi
+done
 
 # --- recorded reasons ---------------------------------------------------
 
@@ -429,16 +466,16 @@ else
 	fail "--base with --head exited $RC"
 fi
 got="$(printf '%s\n' "$OUT" | norm)"
-if [[ "$got" == "$ALL" ]]; then
+if [[ "$got" == "$LIGHT" ]]; then
 	pass "two-commit mode diffs main..work directly, so main's doc change counts"
 else
-	fail "two-commit mode: selected [$got], expected [$ALL]"
+	fail "two-commit mode: selected [$got], expected [$LIGHT]"
 fi
 : "$MB_BASE"
 
 # Local mode run from a subdirectory: an untracked file outside the current
 # directory still counts, so a site-only tracked edit plus an untracked doc
-# above it selects every group.
+# above it (one with no rule) selects every group.
 reset_repo "$R"
 printf 'edit\n' >>"$R/site/a.txt"
 printf 'new\n' >"$R/untracked-doc.md"
@@ -474,6 +511,7 @@ mk_normal() {
 	mk_repo "$dir"
 	mkdir -p "$dir/scripts/lib"
 	cp "$ROOT/scripts/lib/ci-groups.sh" "$ROOT/scripts/lib/ci-tools.sh" "$dir/scripts/lib/"
+	cp "$ROOT/scripts/ci-parallel.sh" "$dir/scripts/"
 	cp "$ROOT/ci-tools.env" "$dir/" 2>/dev/null || true
 	cat >"$dir/scripts/ci-select.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -485,7 +523,7 @@ EOF
 	chmod +x "$dir/scripts/ci-select.sh"
 	{
 		just --justfile "$ROOT/justfile" --show ci-normal
-		printf '\nci-group $NAME:\n    #!/usr/bin/env bash\n    printf "%%s\\n" "$NAME" >> "$CALLS"\n    [ "$NAME" != "${STUB_FAIL:-}" ]\n'
+		printf '\nci-group $NAME:\n    #!/usr/bin/env bash\n    printf "%%s\\n" "$NAME" >> "$CALLS"\n    if [ -n "${STUB_HANG:-}" ]; then echo "$$" >> "$STUB_HANG"; exec sleep 300; fi\n    [ "$NAME" != "${STUB_FAIL:-}" ]\n'
 	} >"$dir/justfile"
 }
 
@@ -497,7 +535,8 @@ normal_run() {
 	run_split "$BASH" -c 'cd "$1" && CALLS="$2" SELECT_ARGS="$3" just ci-normal' _ "$dir" "$SCRATCH/calls" "$SCRATCH/select-args"
 }
 
-calls() { tr '\n' ' ' <"$SCRATCH/calls" | sed 's/ $//'; }
+# The groups run side by side, so their order is not part of the contract.
+calls() { norm <"$SCRATCH/calls"; }
 
 if ! just --justfile "$ROOT/justfile" --show ci-normal >/dev/null 2>&1; then
 	fail "justfile has no ci-normal recipe"
@@ -508,8 +547,8 @@ else
 	export STUB_OUT="" STUB_ERR="" STUB_RC=0 STUB_FAIL=""
 
 	STUB_OUT='core\nparity\ngauntlet-b\n' normal_run "$N"
-	if [[ "$RC" -eq 0 && "$(calls)" == "core parity gauntlet-b" ]]; then
-		pass "ci-normal runs the groups ci-select.sh printed, through ci-group, in order"
+	if [[ "$RC" -eq 0 && "$(calls)" == "core gauntlet-b parity" ]]; then
+		pass "ci-normal runs exactly the groups ci-select.sh printed, through ci-group"
 	else
 		fail "ci-normal: rc $RC, ran [$(calls)] (stderr: $ERR)"
 	fi
@@ -520,7 +559,7 @@ else
 	fi
 
 	STUB_OUT="$(ci_legs | tr '\n' ' ' | sed 's/ /\\n/g')" normal_run "$N"
-	want_calls="$(for g in $(ci_legs); do if ! ci_group_extra "$g"; then printf '%s\n' "$g"; fi; done | tr '\n' ' ' | sed 's/ $//')"
+	want_calls="$(for g in $(ci_legs); do if ! ci_group_extra "$g"; then printf '%s\n' "$g"; fi; done | norm)"
 	if [[ "$RC" -eq 0 && "$(calls)" == "$want_calls" ]]; then
 		pass "ci-normal drops every extra group locally"
 	else
@@ -541,11 +580,44 @@ else
 		fail "ci-normal swallowed a failing group (ran [$(calls)])"
 	fi
 
+	: >"$SCRATCH/hang"
+	STUB_OUT='core\nparity\n' STUB_HANG="$SCRATCH/hang" CALLS="$SCRATCH/calls" SELECT_ARGS="$SCRATCH/select-args" \
+		"$BASH" -c 'cd "$1" && exec just ci-normal' _ "$N" >"$SCRATCH/out" 2>&1 &
+	normal_pid=$!
+	tries=0
+	while [[ "$(grep -c . "$SCRATCH/hang" || true)" -lt 2 && "$tries" -lt 300 ]]; do
+		tries=$((tries + 1))
+		sleep 0.1
+	done
+	kill -TERM "$normal_pid"
+	wait "$normal_pid" 2>/dev/null || true
+	alive=""
+	while IFS= read -r child; do
+		tries=0
+		while kill -0 "$child" 2>/dev/null && [[ "$tries" -lt 50 ]]; do
+			tries=$((tries + 1))
+			sleep 0.1
+		done
+		if kill "$child" 2>/dev/null; then alive="$alive $child"; fi
+	done <"$SCRATCH/hang"
+	if [[ -z "$alive" && "$(grep -c . "$SCRATCH/hang")" -eq 2 ]]; then
+		pass "a TERM to just ci-normal stops the groups it started"
+	else
+		fail "TERM to just ci-normal: still running [$alive] out=$(cat "$SCRATCH/out")"
+	fi
+
 	STUB_OUT='core\n' STUB_RC=3 normal_run "$N"
 	if [[ "$RC" -ne 0 && -z "$(calls)" ]]; then
 		pass "a non-zero ci-select.sh exit fails the recipe before any group runs"
 	else
 		fail "ci-select.sh failure: rc $RC, ran [$(calls)]"
+	fi
+
+	STUB_OUT='py313\n' normal_run "$N"
+	if [[ "$RC" -ne 0 && -z "$(calls)" ]]; then
+		pass "a selection of CI-only groups alone fails instead of running every group"
+	else
+		fail "CI-only selection: rc $RC, ran [$(calls)]"
 	fi
 
 	STUB_OUT='' normal_run "$N"
