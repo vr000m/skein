@@ -10,6 +10,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `conduct` (Claude and Codex): with that field, a CI-parity gate that was requested stays owed until CI passes for the current commit or `--skip-ci-parity` settles it. A plain `--resume` runs it again.
 - `conduct` (Claude and Codex): one documented command runs the CI-parity gate for a waiting plan. It has no time limit, and its report names the tested commit.
 - `fan-out` and Pi `conduct` do not run the App Check and say that it is still to do.
+- `dev-plan` (all three runtimes): each acceptance criterion names its check and the result that counts as met, and today's value for a number that should change. `review-plan` (Claude and Codex) flags criteria that do not. `conduct` reports each criterion as met, not met or not checked, with evidence, when the last phase is done. A criterion that is not met does not change the run's `complete` status, but the handback opens with it.
 
 ### Changed
 - CI: `scripts/ci-select.sh` maps skills to the two slowest groups. A change that cannot affect `parity-release` (the `release` suites) or `gauntlet-c` (the `review-gauntlet` stop-rule suite) skips it, on pull requests, on pushes to `main` and in `just ci-normal`. Shared scripts and paths with no rule still select every group.
