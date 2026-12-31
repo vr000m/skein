@@ -271,6 +271,7 @@ base_sha
 blocker
 ci_parity_dispatched
 ci_parity_missing_resume_count
+ci_parity_owed
 ci_parity_request
 ci_parity_request_written_at
 ci_parity_result
@@ -305,6 +306,7 @@ base_sha
 blocker
 ci_parity_dispatched
 ci_parity_missing_resume_count
+ci_parity_owed
 ci_parity_request
 ci_parity_request_written_at
 ci_parity_result
@@ -359,15 +361,24 @@ schema_error
 
 `app_check` is optional and was added without a version bump. It is an object that exists while a plan's reviewed header says `**App Check:** required`. Its keys:
 
-- `result`: `pending`, `passed`, `failed: <reason>` or `could not run: <reason>`. Any value but `passed` means that the run is not finished, whatever `blocker` says. A `passed` record that also holds `ci_parity_owed` is not finished either. Readers test these two keys alone and ignore keys they do not know.
+- `result`: `pending`, `passed`, `failed: <reason>` or `could not run: <reason>`. Any value but `passed` means that the run is not finished, whatever `blocker` says. Readers test `result` and `head_sha` alone and ignore keys they do not know. A run also needs an absent `ci_parity_owed` to finish.
 - `head_sha`: the commit that the check was offered for, started on and passed on. Absent until conduct first offers the check. A `passed` record whose `head_sha` is absent or is not HEAD does not finish a run: the check starts again. The lock covers the state file, not Git, so HEAD can move after the last comparison. The record still names the commit that was checked, and the next `--resume` opens the check again.
-- `attempt_id`: an opaque ID, present while conduct offers the check or a session runs it. Starting the check replaces it, and a new offer replaces it again. Only the session that holds the current ID can record a result, under the state lock, so an aborted, restarted or resumed run refuses an old session's result.
+- `attempt_id`: an ID of 32 hex digits, present while conduct offers the check or a session runs it. Starting the check replaces it, and a new offer replaces it again. Only the session that holds the current ID can record a result, under the state lock, so an aborted, restarted or resumed run refuses an old session's result. Each attempt has its own result file, `.conduct/app-check/result-<attempt_id>.json`, and conduct reads only the file of the ID it is given.
 - `started`: `true` between the start of the check and its result.
-- `ci_parity_owed`: present while a CI-parity gate that was requested and not skipped still has to run: an object whose `ci_cmd` is the `--ci-cmd` value, or null when the command was detected. Conduct writes it when it dispatches the gate, before it looks for an entrypoint. A `--resume` also writes it when the last request is outstanding, failed or malformed, or passed for an older HEAD or a different command, also after the app passed. It is removed when the gate reports a new result, or when `--skip-ci-parity` takes effect once every phase is done.
 
 A new phase, a new HEAD or a failed CI-parity gate turns a `passed` record back to `pending`.
 
 `ci_parity_skipped` is optional and was added without a version bump. It is `true` after `--skip-ci-parity` resolved the CI-parity gate. A new CI request or a phase start removes it. In a file from before this field, a requested gate with no valid pass counts as owed when the plan requires the App Check.
+
+`ci_parity_owed` is optional and was added without a version bump. It is an object that exists while a CI-parity gate still has to run: its `ci_cmd` is the `--ci-cmd` value, or null when conduct detects the command. Only a plan that requires the App Check gets it.
+
+- Set: in the first state save of a run that asks for the gate, before any phase runs. A `--resume` also sets it when the last request is outstanding, failed or malformed, or passed for an older HEAD or a different command.
+- Kept: by a phase start, a failed, missing or malformed result, and a header that no longer requires the App Check. A plain `--resume` with every phase done then runs the gate.
+- Cleared: by an accepted pass for HEAD, or by `--skip-ci-parity` once every phase is done.
+
+A phase start clears `ci_parity_request`, `ci_parity_request_written_at`, `ci_parity_result` and `ci_parity_skipped`, and leaves `ci_parity_dispatched` false or absent.
+
+The report in `ci_parity_result` names the tested commit in `head_sha`. Conduct accepts a report only when that commit is the request's `head_sha`. A report without the key, from an older runner, is accepted only when the plan requires no App Check and has no CI debt. A `head_sha` that is not a string is malformed.
 
 Statuses only a `ConductResult` carries, never written to state (`RESULT_ONLY_STATUSES`):
 
