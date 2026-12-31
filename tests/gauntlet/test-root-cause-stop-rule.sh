@@ -2556,6 +2556,10 @@ probe_round7_stop() (
 	large)
 		new_run
 		start="$(head_oid)"
+		# On Linux ARG_MAX is a quarter of the stack limit. A small stack keeps the
+		# cluster over the limit with an eighth of the files, so the probe, which
+		# runs six times per mirror, takes seconds. macOS has a fixed ARG_MAX.
+		ulimit -S -s 1024 2>/dev/null || true
 		limit="$(getconf ARG_MAX)"
 		n=$((limit / 200 + 1))
 		for entry in 1 2; do

@@ -4,6 +4,9 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Changed
+- CI: the large-cluster check in `tests/gauntlet/test-root-cause-stop-rule.sh` runs under a small stack limit on Linux, so it goes over the command-line length limit with about 1,300 files, not 10,500. It took 15 of the 25 minutes of the slowest CI group.
+
 ## [0.19.0] - 2026-12-29
 
 ### Added
