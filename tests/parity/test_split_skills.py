@@ -564,7 +564,7 @@ CONDUCT_START: Loads = {
     "state-file": "before loading state",
 }
 CONDUCT_GATE: Loads = {
-    "ci-parity": "or the stored status is `awaiting_ci_parity` or `ci_failed`",
+    "ci-parity": "the stored status is `awaiting_ci_parity` or `ci_failed`",
     "phase-loop": "Before a handback, ",
 }
 CONDUCT_STATE: Loads = {"state-file": "before you act on `--status`, `--pause-phase`"}
@@ -1961,11 +1961,11 @@ def test_triage_shows_how_to_find_the_plan(checkout: Path, mirror: str) -> None:
 @BOTH_MIRRORS
 def test_a_resumed_phase_keeps_its_fix_loop_counters(mirror: str) -> None:
     core = _raw(mirror, "conduct/SKILL.md")
-    (rule,) = re.findall(r"^\*\*On entering a new phase\*\*: .*$", core, re.MULTILINE)
+    (rule,) = re.findall(r"^\*\*On entering a phase\*\*: .*$", core, re.MULTILINE)
     assert (
-        "reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to "
+        "Reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to "
         "0 only when `current_phase_title` differs from the phase title (absent counts "
-        "as different), and persist before Step 1. A resumed phase with the same title "
+        "as different). Persist before Step 1. A resumed phase with the same title "
         "keeps its counters."
     ) in rule
     detail = _raw(mirror, "conduct/references/phase-loop.md")
