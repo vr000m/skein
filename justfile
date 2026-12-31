@@ -101,8 +101,8 @@ gauntlet-tests: gauntlet-tests-a gauntlet-tests-b gauntlet-tests-c
 
 # Gauntlet shards (balanced on tests/ci/fixtures/timings.txt: test-design-deltas.sh
 # is the slow member of the first shard, test-gate-timeout.sh of the second).
-# test-root-cause-stop-rule.sh takes about 12 minutes on the Ubuntu runner, so it
-# is the third shard on its own; in the second it pushed the leg past 20 minutes.
+# test-root-cause-stop-rule.sh is one long script whose sections read each other,
+# so it cannot be split and is the third shard on its own.
 gauntlet-tests-a:
     uv run --with pytest python -m pytest tests/gauntlet/test_codex_agent_api.py -q
     uv run --with pytest python -m pytest tests/gauntlet/test_native_gates.py -q
