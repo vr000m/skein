@@ -174,12 +174,14 @@ Context lifecycle — what enters context at each step, and whether it clears or
 
 ## Acceptance Criteria
 
-- Criterion 1 - [specific, measurable outcome]
-- Criterion 2 - [specific, measurable outcome]
-- Criterion 3 - [specific, measurable outcome]
-- Code reviewed and approved
-- Tests passing
-- Documentation updated (if applicable)
+Each criterion names how to check it and the result that counts as met. For a number that should change, also give today's value. `/conduct` checks each one when the last phase is done.
+
+- [Outcome] - check: `[command]`; expect: [exact result or threshold] (today: [value])
+- [Outcome] - check: [what to open or do, and where to look]; expect: [what must be seen]
+- [Outcome only a person can judge] - check: manual, [who decides and on what]
+- Tests pass - check: `[full test command]`; expect: exit 0
+- Code is reviewed - check: manual, [who approves]
+- Docs match the change (if applicable) - check: manual, [which docs]
 
 <!-- reviewed: YYYY-MM-DD @ <hash> -->
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
