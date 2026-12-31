@@ -355,7 +355,15 @@ running
 schema_error
 ```
 
-`app_check` is optional and was added without a version bump. It is an object that exists once a plan with `**App Check:** required` reaches its end. Its `result` is `passed`, `pending`, `failed: <behaviour>` or `could not run: <reason>`. Any value but `passed` means that the run is not finished, whatever `blocker` says. A `--resume` from there withdraws the old CI-parity request. If that gate had passed, `ci_parity_owed` records that it must run again: an object whose `ci_cmd` is the earlier `--ci-cmd` value, or null when the command was detected. `--skip-ci-parity` removes it. A new phase or a failed CI-parity gate removes a `passed` record.
+`app_check` is optional and was added without a version bump. It is an object that exists while a plan's reviewed header says `**App Check:** required`. Its keys:
+
+- `result`: `passed`, `pending`, `failed: <behaviour>` or `could not run: <reason>`. Any value but `passed` means that the run is not finished, whatever `blocker` says. Readers test this key alone and ignore keys they do not know.
+- `head_sha`: the commit that the check was offered for, started on and passed on. Absent until conduct first offers the check. A `passed` record whose `head_sha` is absent or is not HEAD does not finish a run: the check starts again.
+- `attempt_id`: an opaque ID, present while conduct offers the check or a session runs it. Starting the check replaces it, and a new offer replaces it again. Only the session that holds the current ID can record a result, under the state lock, so an aborted, restarted or resumed run refuses an old session's result.
+- `started`: `true` between the start of the check and its result.
+- `ci_parity_owed`: present while a CI-parity gate that was requested and not skipped still has to run: an object whose `ci_cmd` is the `--ci-cmd` value, or null when the command was detected. A `--resume` with an open check writes it when the last request is outstanding, failed or malformed, or passed for an older HEAD or a different command. It is removed when the gate reports a new result or `--skip-ci-parity` is given.
+
+A new phase, a new HEAD or a failed CI-parity gate removes a `passed` record.
 
 Statuses only a `ConductResult` carries, never written to state (`RESULT_ONLY_STATUSES`):
 

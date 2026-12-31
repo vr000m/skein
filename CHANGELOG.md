@@ -6,7 +6,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ### Added
 - `just ci-parallel [GROUP...]`: runs the CI groups side by side on one machine, each with its own log and `TMPDIR`. With no arguments it covers the same recipes as `just ci`.
-- `conduct` and `dev-plan` (Claude and Codex): an optional `**App Check:** none | required` plan header field. With `required`, `conduct` runs the changed app after the CI-parity gate, confirms that each user-visible behaviour works, and hands back when one does not or when the app cannot run. It repeats the check when `review-gauntlet` commits fixes. The result is kept in a new optional state field, `app_check`, so a run cannot become `complete` without a recorded pass. A `--resume` after a fix runs the CI-parity gate again if it had passed. Plans without the field behave as before. `fan-out` does not read it, and Pi `conduct` only reports that the check was not run.
+- `conduct` and `dev-plan` (Claude and Codex): an optional `**App Check:** none | required` plan header field. With `required`, `conduct` runs the changed app after the CI-parity gate, confirms that each user-visible behaviour works, and hands back when one does not or when the app cannot run. It repeats the check when `review-gauntlet` commits fixes. The result is kept in a new optional state field, `app_check`, so a run cannot become `complete` without a recorded pass for the commit that it hands back. A session records the result through `start_app_check` and `finish_app_check`, which take the state lock and refuse a run that was aborted, restarted or resumed since. A `--resume` with an open check runs a CI-parity gate again when it failed, never reported, or passed for an older commit, and keeps a pass that still describes the code. A gate that the user skipped is not run again. Only the reviewed header counts: the field is ignored in a comment, in code or below the review marker. `fan-out` and Pi `conduct` do not run the check and say that it is still to do.
 
 ### Changed
 - CI: `scripts/ci-select.sh` maps skills to the two slowest groups. A change that cannot affect `parity-release` (the `release` suites) or `gauntlet-c` (the `review-gauntlet` stop-rule suite) skips it, on pull requests, on pushes to `main` and in `just ci-normal`. Shared scripts and paths with no rule still select every group.
@@ -14,6 +14,11 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `just ci-normal` runs its groups side by side.
 - The re-sync round-trip check in `tests/release/test-scripts.sh` runs at most 8 jobs at once, not 40.
 - CI: the large-cluster check in `tests/gauntlet/test-root-cause-stop-rule.sh` runs under a small stack limit on Linux, so it goes over the command-line length limit with about 1,300 files, not 10,500. It took 15 of the 25 minutes of the slowest CI group.
+
+### Fixed
+- `conduct` (Claude and Codex): a phase added to a finished plan no longer runs with `status: complete` on disk, and the CI-parity gate after it tests the new commit. Before, the gate could reuse the request or the pass of the older commit.
+- `conduct` (Claude): `--abort-run` returns `blocked` and changes nothing when another session holds the state lock. Before, it deleted the state of the live run and unlinked the lock that the run held.
+- `conduct` (Claude and Codex): two sessions can no longer both hold the state lock after one of them unlinks the lockfile. Claude no longer replaces a lockfile because it is older than an hour.
 
 ## [0.19.0] - 2026-12-29
 
