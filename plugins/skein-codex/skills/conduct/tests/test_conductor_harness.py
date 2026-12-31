@@ -2302,11 +2302,11 @@ def test_state_matches_masked_and_unmasked_plan_hashes(repo):
     assert masked_hash != unmasked_hash
 
     state = {"plan_path": str(plan), "plan_content_hash": "0" * 40}
-    assert not conductor._state_matches_plan(state, opts, masked_hash)
+    assert not conductor._state_matches_plan(state, opts, masked_hash, unmasked_hash)
     state["plan_content_hash"] = masked_hash
-    assert conductor._state_matches_plan(state, opts, masked_hash)
+    assert conductor._state_matches_plan(state, opts, masked_hash, unmasked_hash)
     state["plan_content_hash"] = unmasked_hash
-    assert conductor._state_matches_plan(state, opts, masked_hash)
+    assert conductor._state_matches_plan(state, opts, masked_hash, unmasked_hash)
 
 
 def test_resume_after_manual_review_resyncs_state_hash(repo, capsys):

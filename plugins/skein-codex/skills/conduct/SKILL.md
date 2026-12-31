@@ -85,7 +85,7 @@ conduct --autonomous <plan-path>
 | `--resume` | Resume after a handback. Reads state, picks up at the next unfinished phase. |
 | `--status` | Print the state file contents and exit. No git ops. |
 | `--pause-phase` | `git stash push -u -m "conduct-pause-phase-<N>"`, record the created stash in state, mark phase as user-paused, exit. `--resume` restores that recorded stash before continuing. |
-| `--abort-run` | Delete the state file for this plan once the state lock is free. If another `/conduct` run is active, exit non-destructively and tell the user to retry. No git ops, no stash. |
+| `--abort-run` | Delete the state file for this plan once the state lock is free. If another `/conduct` run is active, exit non-destructively and tell the user to retry. A leftover lock directory blocks. Check that the owner exited, then remove it by hand. No git ops, no stash. |
 | `--test-cmd CMD` | Override the phase's `Test command:` slot and any repo default. |
 | `--no-tests` | Allow a phase to proceed when no test command resolves. A resolved command still runs. |
 | `--test-timeout SECS` | Wall-clock cap on the test-runner subprocess. Default 300. |
@@ -131,8 +131,8 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 ### Activation
 
 - `--autonomous` implies the gate.
-- `--run-ci-parity` enables the gate on legacy one-phase-per-resume runs.
-- `--skip-ci-parity` resolves the gate with a skip summary once all phases are done. It leaves any result file on disk. Record the explicit skip. A required App Check clears CI debt and withdraws the skipped request. Otherwise, keep the existing request.
+- `--run-ci-parity` enables the gate on legacy one-phase-per-resume runs. The main runtime calls `run_ci_parity`, which checks HEAD around the command and writes the observed commit to the report.
+- `--skip-ci-parity` resolves the gate with a skip summary once all phases are done. It leaves any result file on disk. Record the explicit skip. An explicit skip clears CI debt and settles the gate. Phase entry clears the previous gate request, result and flags.
 
 <!-- BEGIN REFERENCE: references/ci-parity.md -->
 ### Dispatch and resume protocol
@@ -144,11 +144,11 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 During preflight under the state lock, read the reviewed `**App Check:**` header field (values `none | required`, default `none`) once. Use that value after CI parity resolves. Read field-shaped lines above the review marker and the first column-zero level-two heading. Any `required` wins. Report conflicts and unknown values with their line numbers.
 
-- **Absent field or `none`**: skip the check. Nothing changes.
+- **Absent field or `none`**: skip the check. Settle any outstanding CI debt before completing.
 - **`required`**: run the changed app and confirm that the change works in it. Continue only when the result is `passed`. A `failed` or `could not run` result hands back as `awaiting_user`, also under `--autonomous`, and is never folded into `complete`. The conductor holds the run for it: `status` is `awaiting_user`, `blocker` is `app check pending` and `next_action` is `run_app_check` until you record a result.
-- **Any other value**: treat it like `none` and print a one-line warning that names the value and the plan path.
+- **Any other value**: treat it like `none` and print a one-line warning that names the value and its line number.
 
-It fires only where conduct would otherwise finish: never between phases, on a hard stop or on `ci_failed`. If the plan also selects `review-gauntlet`, record the pass only after the gauntlet returns clean. If it committed fixes, resume to reconcile CI parity and run the check once more on the new HEAD before recording the pass. Do not start the gauntlet again for that check. A session that stops before recording the pass resumes with an open check.
+It fires only where conduct would otherwise finish: never between phases, on a hard stop or on `ci_failed`. If the plan also selects `review-gauntlet`, record the pass only after the gauntlet returns clean. If it committed fixes, resume to reconcile CI parity and run the check once more on the new HEAD before recording the pass. Reuse a clean gauntlet outcome in the same session. Conduct does not save that outcome. A new session runs the gauntlet again before recording the pass.
 
 Use `_finish_or_hold` and `_terminal_result` for terminal state and handback. Release the phase lock before calling the App Check recorder.
 

@@ -159,6 +159,7 @@ Hard-stops include:
 - `max_iterations_ceiling` hit.
 - Legacy `max_iterations` hit.
 - `max_phases` cap hit.
+- App Check holds use `awaiting_user`. With blocker `app check pending` and action `run_app_check`, run the App Check protocol. With blocker `app check failed: <reason>` or `app check could not run: <reason>`, report the reason and print the resume command with the `Run: ` prefix.
 
 On any hard-stop:
 

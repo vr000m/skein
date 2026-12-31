@@ -34,8 +34,15 @@ IMPL_FILES_RE = re.compile(r"^\*\*Impl files:\*\*\s+(.+?)\s*$")
 TEST_FILES_RE = re.compile(r"^\*\*Test files:\*\*\s+(.+?)\s*$")
 
 _APP_CHECK_KEY = r"(?:\*\*)?App Check(?:\*\*)?"
+_HEADER_PREFIX = re.compile(
+    r"^\s*(?:(?:>\s*|(?:[-*+]|[0-9]+[.)]|\[[ xX]\]|#{3,6})\s+))*"
+)
+_FIELD_LIKE = re.compile(
+    r"^(?:\|\s*)?(?:\*{0,2})App Check(?:\*{0,2})(?:\s*[:|]|\s*$)", re.IGNORECASE
+)
+_UNBOLD_FIELD = re.compile(r"^App Check\s*:", re.IGNORECASE)
 APP_CHECK_RE = re.compile(
-    rf"^\s*(?:[-*+]\s+)?(?:"
+    rf"^(?:"
     rf"\|\s*{_APP_CHECK_KEY}\s*(?::(?:\*\*)?\s*)?\|\s*:?\s*"
     rf"|{_APP_CHECK_KEY}\s*:(?:\*\*)?\s*)([^\s|]*)",
     re.IGNORECASE,
@@ -76,8 +83,15 @@ def parse_app_check(plan_text: str) -> str:
     for number, line in enumerate(lines[:marker], start=1):
         if line.startswith("## "):
             break
-        if match := APP_CHECK_RE.match(line):
+        content = _HEADER_PREFIX.sub("", line, count=1)
+        match = APP_CHECK_RE.match(content)
+        if match:
             fields.append((number, match[1].strip("`*")))
+        if (not match and _FIELD_LIKE.match(content)) or _UNBOLD_FIELD.match(content):
+            print(
+                f"conduct: nonstandard App Check field on line {number}: {content!r}",
+                file=sys.stderr,
+            )
 
     values = {value for _, value in fields}
     if len(values) > 1 or values - {"none", "required"}:

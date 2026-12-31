@@ -36,8 +36,7 @@ def _git(args: list[str], cwd: Path, check: bool = True) -> subprocess.Completed
     )
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def _init_repo(tmp_path: Path) -> Path:
     _git(["init", "-q"], tmp_path)
     _git(["config", "user.email", "harness@test"], tmp_path)
     _git(["config", "user.name", "Harness"], tmp_path)
@@ -46,6 +45,11 @@ def repo(tmp_path: Path) -> Path:
     _git(["add", "README.md"], tmp_path)
     _git(["commit", "-q", "-m", "seed"], tmp_path)
     return tmp_path
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    return _init_repo(tmp_path)
 
 
 def _plan_with_phases(n: int) -> str:
@@ -180,6 +184,7 @@ def _scripted_ci_spawn(status: str = "passed", **extra: Any):
         captured.append(req)
         report_extra = dict(extra)
         report_extra.setdefault("command_run", req.ci_cmd)
+        report_extra.setdefault("head_sha", req.head_sha)
         return _ci_parity_report(
             req.plan_id,
             req.request_written_at_unix,
@@ -1755,6 +1760,7 @@ def test_ci_parity_injection_and_result_file_paths_share_consume_code(
             "passed",
             summary="same",
             command_run="echo ci",
+            head_sha=dispatched.request["head_sha"],
         ),
     )
     consumed = _resume_ci(repo_b, plan_b, autonomous=True)
@@ -1764,6 +1770,11 @@ def test_ci_parity_injection_and_result_file_paths_share_consume_code(
         assert injected.state[key] == consumed.state[key], key
     injected_report = dict(injected.state["ci_parity_result"])
     consumed_report = dict(consumed.state["ci_parity_result"])
+    assert (
+        injected_report.pop("head_sha")
+        == _git(["rev-parse", "HEAD"], repo).stdout.strip()
+    )
+    assert consumed_report.pop("head_sha") == dispatched.request["head_sha"]
     for report in (injected_report, consumed_report):
         report.pop("plan_id")
         report.pop("request_written_at_unix")
@@ -2228,7 +2239,11 @@ def test_a_fix_after_a_failed_app_check_goes_through_ci_again(repo):
     old = waiting.request
     path = conductor._ci_parity_result_path(opts, old["plan_id"])
     report = _ci_parity_report(
-        old["plan_id"], old["request_written_at_unix"], "passed", command_run="echo ci"
+        old["plan_id"],
+        old["request_written_at_unix"],
+        "passed",
+        command_run="echo ci",
+        head_sha=old["head_sha"],
     )
     conductor._write_ci_parity_result(path, report)
     held = conduct(replace(opts, resume=True))
@@ -2317,7 +2332,7 @@ def test_ci_owed_survives_until_a_new_request_is_written(repo):
     assert capped.status == "blocked"
     saved = _saved(opts)
     assert saved["ci_parity_request"] is None
-    assert saved["app_check"]["ci_parity_owed"] == {"ci_cmd": "echo ci"}
+    assert saved["ci_parity_owed"] == {"ci_cmd": "echo ci"}
     _edit_plan(opts, extended, first)
     assert _resume(opts).status == "awaiting_ci_parity"
 
@@ -2385,7 +2400,7 @@ def test_a_field_corrected_after_the_run_holds_it_open(repo, gate, status):
     assert resumed.next_action == "run_app_check"
     saved = _saved(opts)
     assert saved["status"] == "awaiting_user"
-    assert "ci_parity_owed" not in saved["app_check"]
+    assert "ci_parity_owed" not in saved
     assert saved["ci_parity_request"] == (
         previous_request if gate == "passed" else None
     )
@@ -2587,7 +2602,7 @@ def test_app_check_ci_debt_table(repo, gate, change, expected):
         if gate == "debt only":
             assert result.status == "blocked"
             assert result.state["ci_parity_request"] is None
-            assert result.state["app_check"]["ci_parity_owed"] == {"ci_cmd": "echo ci"}
+            assert result.state["ci_parity_owed"] == {"ci_cmd": "echo ci"}
     elif gate == "skipped":
         _resume(opts, skip_ci_parity=True)
 
@@ -2615,14 +2630,14 @@ def test_app_check_ci_debt_table(repo, gate, change, expected):
         assert saved["ci_parity_request"] is None
     if expected == "app check":
         assert resumed.next_action == "run_app_check"
-        assert "ci_parity_owed" not in saved["app_check"]
+        assert "ci_parity_owed" not in saved
         if gate == "passed":
             assert saved["ci_parity_request"] == old_request
     elif expected == "blocked without debt":
-        assert "ci_parity_owed" not in saved["app_check"]
+        assert "ci_parity_owed" not in saved
     else:
         expected_debt = {"ci_cmd": flags.get("ci_cmd", "echo ci")}
-        assert saved["app_check"]["ci_parity_owed"] == expected_debt
+        assert saved["ci_parity_owed"] == expected_debt
         if expected != "blocked with debt":
             assert resumed.status == "awaiting_ci_parity"
             assert (
@@ -2772,9 +2787,12 @@ def test_phase_start_saves_running_and_withdraws_old_ci_request(
             assert "ci_parity_skipped" not in saved
             assert saved.get("ci_parity_request") is None
             assert saved["ci_parity_request_written_at"] is None
+            assert saved["ci_parity_result"] is None
+            assert not saved["ci_parity_dispatched"]
+            assert "ci_parity_skipped" not in saved
             assert saved["ci_parity_missing_resume_count"] == 0
             if field and had_request:
-                assert saved["app_check"]["ci_parity_owed"] == {"ci_cmd": "echo ci"}
+                assert saved["ci_parity_owed"] == {"ci_cmd": "echo ci"}
         return spawn(request)
 
     autonomous = gate != "never requested"
@@ -2815,7 +2833,7 @@ def test_ci_result_for_a_head_that_moved_cannot_offer_the_app_check(repo):
         repo, "**App Check:** required", ci_parity_spawn=_pass_ci_after_head_moves(repo)
     )
     assert stopped.status == "blocked"
-    assert _saved(opts)["app_check"]["ci_parity_owed"] == {"ci_cmd": "echo ci"}
+    assert _saved(opts)["ci_parity_owed"] == {"ci_cmd": "echo ci"}
     assert _resume(opts).status == "awaiting_ci_parity"
 
 
@@ -2879,38 +2897,32 @@ def app_check_commands(repo):
     return opts, offer, run, start, finish
 
 
-def test_new_app_check_attempt_cannot_finish_with_previous_result(
-    repo, app_check_commands
-):
+def test_superseded_app_check_writes_only_its_own_result(repo, app_check_commands):
     opts, _, run, start, finish = app_check_commands
     id_slot = "'<ID printed by the start command>'"
-    first, first_head = run(start).splitlines()
-    path = repo / ".conduct/app-check/result.json"
-    path.write_text(json.dumps({"outcome": "passed"}))
-    run(finish.replace(id_slot, shlex.quote(first)))
-    assert _saved(opts)["status"] == "complete"
-
-    _git(["commit", "--allow-empty", "-qm", "new HEAD"], repo)
+    first, _, first_path = run(start).splitlines()
     held = _resume(opts)
-    second, second_head = conductor.start_app_check(
-        opts, held.state["app_check"]["attempt_id"]
+    second, _ = conductor.start_app_check(opts, held.state["app_check"]["attempt_id"])
+    second_path = conductor.app_check_result_path(repo, second)
+    second_path.write_text(
+        json.dumps({"outcome": "failed", "reason": "current problem"})
     )
-    assert first_head != second_head
-    before = _state_path(opts).read_bytes()
-    result = run(finish.replace(id_slot, shlex.quote(second)), check=False)
-    assert result.returncode != 0
-    assert "result.json: No such file" in result.stderr
-    assert _state_path(opts).read_bytes() == before
+    Path(first_path).write_text(json.dumps({"outcome": "passed"}))
+    assert run(finish.replace(id_slot, shlex.quote(first)), check=False).returncode != 0
+    run(finish.replace(id_slot, shlex.quote(second)))
+    assert _saved(opts)["app_check"]["result"] == "failed: current problem"
+    assert Path(first_path).exists()
 
 
 def test_documented_app_check_commands_preserve_problem_text(repo, app_check_commands):
     opts, offer, run, start, finish = app_check_commands
     reason = "a filename with 'quotes', `printf expanded`, $(printf expanded)\nAPP_CHECK_RESULT\nand a newline"
-    attempt, head = run(start).splitlines()
+    attempt, head, path = run(start).splitlines()
+    assert Path(path) == conductor.app_check_result_path(repo, attempt)
     assert _saved(opts)["app_check"]["head_sha"] == head
     assert attempt == _saved(opts)["app_check"]["attempt_id"]
     assert attempt != offer
-    (repo / ".conduct/app-check/result.json").write_text(
+    conductor.app_check_result_path(repo, attempt).write_text(
         json.dumps({"outcome": "failed", "reason": reason})
     )
     output = run(
@@ -2934,7 +2946,7 @@ def test_documented_app_check_commands_ignore_checkout_module(
         assert _saved(opts)["app_check"]["started"] is True
     else:
         attempt, _ = conductor.start_app_check(opts, offer)
-        (repo / ".conduct/app-check/result.json").write_text(
+        conductor.app_check_result_path(repo, attempt).write_text(
             json.dumps({"outcome": "failed", "reason": "the page is blank"})
         )
         run(finish.replace("'<ID printed by the start command>'", shlex.quote(attempt)))
@@ -2995,13 +3007,15 @@ def test_inline_comment_opener_does_not_hide_required_field():
         "schema error",
         "three misses",
         "no entrypoint",
+        "wrong head",
+        "missing head",
         "current pass",
         "old pass",
         "skipped",
     ],
 )
-@pytest.mark.parametrize("check", ["absent", "open", "passed"])
-@pytest.mark.parametrize("route", ["resume", "run", "skip"])
+@pytest.mark.parametrize("check", ["absent", "open", "passed", "turned off"])
+@pytest.mark.parametrize("route", ["resume", "run", "skip", "cap"])
 def test_required_app_check_ci_resume_matrix(repo, monkeypatch, gate, check, route):
     opts, _ = _app_check_run(repo, "**App Check:** required", autonomous=False)
     assert _resume(opts).next_action == "run_app_check"
@@ -3032,6 +3046,19 @@ def test_required_app_check_ci_resume_matrix(repo, monkeypatch, gate, check, rou
             ci_parity_spawn=spawn,
             ci_cmd=None if gate == "no entrypoint" else "echo ci",
         )
+        if gate in {"wrong head", "missing head"}:
+            req = result.request
+            report = _ci_parity_report(
+                req["plan_id"],
+                req["request_written_at_unix"],
+                "passed",
+                **({"head_sha": "wrong"} if gate == "wrong head" else {}),
+            )
+            conductor._write_ci_parity_result(
+                conductor._ci_parity_result_path(opts, req["plan_id"]), report
+            )
+            result = _resume(opts)
+            assert "head_sha" in result.summary
         if gate == "three misses":
             for _ in range(3):
                 result = _resume(opts)
@@ -3039,6 +3066,8 @@ def test_required_app_check_ci_resume_matrix(repo, monkeypatch, gate, check, rou
             result.status
             == {
                 "outstanding": "awaiting_ci_parity",
+                "wrong head": "awaiting_ci_parity",
+                "missing head": "awaiting_ci_parity",
                 "failed": "ci_failed",
                 "schema error": "schema_error",
                 "three misses": "blocked",
@@ -3057,24 +3086,42 @@ def test_required_app_check_ci_resume_matrix(repo, monkeypatch, gate, check, rou
     elif check == "passed":
         state["app_check"].update(result="passed", head_sha=head)
     conductor._persist_state(opts, state)
+    if check == "turned off":
+        _edit_plan(opts, "**App Check:** required", "**App Check:** none")
 
     options = {
         "run": {"run_ci_parity": True},
         "skip": {"skip_ci_parity": True},
         "resume": {},
+        "cap": {"max_phases": 1},
     }[route]
     resumed = _resume(opts, **options)
     saved = _saved(opts)
-    unrecorded = gate == "no entrypoint" and check == "absent"
+    if route == "cap":
+        if gate in {"outstanding", "wrong head", "missing head"}:
+            assert resumed.status == "awaiting_ci_parity"
+        elif check in {"absent", "open"} and gate in {"current pass", "skipped"}:
+            assert resumed.next_action == "run_app_check"
+        else:
+            assert saved["blocker"] == "max_phases ceiling hit (1)"
+        if state.get("ci_parity_owed"):
+            assert saved["ci_parity_owed"] == state["ci_parity_owed"]
+        return
+    if check == "turned off" and (route == "skip" or not state.get("ci_parity_owed")):
+        assert resumed.status == (
+            "awaiting_ci_parity" if route == "run" else "complete"
+        )
+        assert "ci_parity_owed" not in saved
+        return
     retry = route != "skip" and (
-        (not unrecorded and gate not in {"none", "current pass", "skipped"})
+        (gate not in {"none", "current pass", "skipped"})
         or (route == "run" and gate != "current pass")
     )
     if retry:
         assert resumed.status == (
             "blocked" if gate == "no entrypoint" else "awaiting_ci_parity"
         )
-        assert saved["app_check"]["ci_parity_owed"] == {
+        assert saved["ci_parity_owed"] == {
             "ci_cmd": None
             if gate in {"none", "skipped", "no entrypoint"}
             else "echo ci"
@@ -3083,7 +3130,7 @@ def test_required_app_check_ci_resume_matrix(repo, monkeypatch, gate, check, rou
         if gate == "outstanding":
             assert resumed.request == state["ci_parity_request"]
     else:
-        assert "ci_parity_owed" not in saved["app_check"]
+        assert "ci_parity_owed" not in saved
         assert resumed.status == ("complete" if check == "passed" else "awaiting_user")
         assert resumed.next_action == (None if check == "passed" else "run_app_check")
         assert bool(saved.get("ci_parity_skipped")) == (
@@ -3098,7 +3145,7 @@ def test_app_check_protocol_binds_the_observation_and_uses_json_file():
     assert "could not run: HEAD changed" in protocol
     assert "Do not switch commits" in protocol
     assert "file-write tool" in protocol
-    assert "< .conduct/app-check/result.json" in protocol
+    assert "result-<attempt_id>.json" in protocol
     assert "APP_CHECK_RESULT" not in protocol
     assert "mkdir -p .conduct/app-check" not in protocol
     assert protocol.count("${SKILL_DIR:?") == 2
@@ -3134,10 +3181,7 @@ def test_awaiting_ci_skip_refreshes_ordinary_plan_edits_only_on_resume(
         assert result.next_action == ("run_app_check" if field else None)
         assert marker_is_stale(opts.plan_path) is False
     else:
-        assert (result.status, result.summary) == (
-            "preflight_fail",
-            "stale review marker",
-        )
+        assert result.status == ("preflight_fail" if field else "complete")
         assert marker_is_stale(opts.plan_path) is True
 
 
@@ -3185,6 +3229,7 @@ def test_ci_acceptance_offers_only_the_accepted_head(repo, monkeypatch, saved_pa
             request["request_written_at_unix"],
             "passed",
             command_run="echo ci",
+            head_sha=request["head_sha"],
         ),
     )
     if saved_pass:
@@ -3237,18 +3282,24 @@ def test_recorder_preserves_checked_head_if_it_moves_during_save(repo, monkeypat
         ".conduct",
         ".conduct/app-check",
         ".conduct/app-check/.gitignore",
-        ".conduct/app-check/result.json",
+        ".conduct/app-check/result-00000000000000000000000000000000.json",
     ],
 )
-def test_start_app_check_refuses_symlink_evidence_paths(repo, dangerous_path):
+def test_start_app_check_refuses_symlink_evidence_paths(
+    repo, dangerous_path, monkeypatch
+):
     opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    attempt_id = "00000000000000000000000000000000"
+    monkeypatch.setattr(
+        conductor, "uuid4", lambda: type("ID", (), {"hex": attempt_id})()
+    )
     path = repo / dangerous_path
     target = repo / "symlink-target"
     if path.is_dir():
         path.rename(target)
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.name in {".gitignore", "result.json"}:
+        if path.name == ".gitignore" or path.name.startswith("result-"):
             target.write_text("keep\n")
         else:
             target.mkdir()
@@ -3289,7 +3340,7 @@ def test_legacy_complete_without_a_valid_ci_result_is_still_owed(repo, gate):
     assert "ci_parity_skipped" not in _saved(opts)
     _edit_plan(opts, "**App Check:** none", "**App Check:** required")
     assert _resume(opts).status == "awaiting_ci_parity"
-    assert _saved(opts)["app_check"]["ci_parity_owed"] == {"ci_cmd": "echo ci"}
+    assert _saved(opts)["ci_parity_owed"] == {"ci_cmd": "echo ci"}
 
 
 def test_legacy_ci_debt_survives_skip_requested_before_unfinished_phase(repo):
@@ -3305,7 +3356,7 @@ def test_legacy_ci_debt_survives_skip_requested_before_unfinished_phase(repo):
     phase = _resume(opts, skip_ci_parity=True)
     assert phase.status == "awaiting_user"
     assert len(phase.state["completed_phases"]) == 2
-    assert _saved(opts)["app_check"]["ci_parity_owed"] == {"ci_cmd": "echo ci"}
+    assert _saved(opts)["ci_parity_owed"] == {"ci_cmd": "echo ci"}
     assert _resume(opts).status == "awaiting_ci_parity"
 
 
@@ -3337,8 +3388,8 @@ def test_passed_app_check_has_durable_debt_before_entrypoint_detection(
         state = _saved(opts)
         assert state["status"] != "complete"
         assert state["app_check"]["result"] == "passed"
-        assert state["app_check"]["ci_parity_owed"] == {"ci_cmd": None}
-        assert not conductor.app_check_passed(state)
+        assert state["ci_parity_owed"] == {"ci_cmd": None}
+        assert conductor.app_check_passed(state)
 
     monkeypatch.setattr(conductor, "detect_ci_entrypoint", no_entrypoint)
     assert _resume(opts, run_ci_parity=True).status == "blocked"
@@ -3392,3 +3443,439 @@ def test_app_check_recorder_outcomes_and_terminal_handback(
         assert result.status == "awaiting_user"
         assert "--resume" in result.next_command
         assert stored in result.summary
+
+
+def test_plan_edit_during_health_check_cannot_disable_app_check(repo):
+    opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    assert held.next_action == "run_app_check"
+    before = _state_path(opts).read_bytes()
+
+    def edit():
+        opts.plan_path.write_text(
+            opts.plan_path.read_text().replace("required", "none")
+        )
+
+    result = _resume(opts, lint_check=edit)
+    assert (result.status, result.summary) == (
+        "preflight_fail",
+        "plan changed during preflight",
+    )
+    assert _state_path(opts).read_bytes() == before
+
+
+def test_ci_debt_survives_disabling_app_check_after_detection_fails(repo, monkeypatch):
+    monkeypatch.setattr(conductor, "detect_ci_entrypoint", lambda *a, **kw: None)
+    opts, blocked = _app_check_run(repo, "**App Check:** required", ci_cmd=None)
+    assert blocked.status == "blocked"
+    _edit_plan(opts, "**App Check:** required", "**App Check:** none")
+    assert _resume(opts).status == "blocked"
+    assert _resume(opts, skip_ci_parity=True).status == "complete"
+
+
+def test_required_app_check_explicit_skip_precedes_cap(repo):
+    opts, failed = _app_check_run(
+        repo, "**App Check:** required", ci_parity_spawn=_scripted_ci_spawn("failed")
+    )
+    assert failed.status == "ci_failed"
+    assert (
+        _resume(opts, skip_ci_parity=True, max_phases=1).next_action == "run_app_check"
+    )
+
+
+def test_app_check_ordered_quote_and_task_prefixes():
+    assert (
+        conductor.parse_app_check("> 1) - [x] ### **App Check:** required")
+        == "required"
+    )
+
+
+def test_app_check_existing_unusable_ignore_file_is_preserved(repo):
+    opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    ignore = repo / ".conduct/app-check/.gitignore"
+    ignore.parent.mkdir()
+    ignore.write_text("*.log\n")
+    with pytest.raises(ValueError, match=r"\.gitignore"):
+        conductor.start_app_check(opts, held.state["app_check"]["attempt_id"])
+    assert ignore.read_text() == "*.log\n"
+
+
+def test_app_check_report_rejects_wrong_observed_head(repo):
+    opts, waiting = _app_check_run(repo, "**App Check:** required")
+    request = waiting.request
+    text = _ci_parity_report(
+        request["plan_id"],
+        request["request_written_at_unix"],
+        "passed",
+        command_run="echo ci",
+    )
+    text = text.replace('"status":', '"head_sha": "wrong", "status":')
+    conductor._write_ci_parity_result(
+        conductor._ci_parity_result_path(opts, request["plan_id"]), text
+    )
+    resumed = _resume(opts)
+    assert resumed.status == "awaiting_ci_parity"
+    assert "head_sha mismatch" in resumed.summary
+
+
+def test_legacy_fresh_ci_skip_accepts_ordinary_stale_plan(repo):
+    opts, waiting = _app_check_run(repo, "")
+    assert waiting.status == "awaiting_ci_parity"
+    opts.plan_path.write_text(
+        opts.plan_path.read_text().replace("# Scratch", "# Revised")
+    )
+    assert conduct(replace(opts, skip_ci_parity=True)).status == "complete"
+
+
+def test_ci_debt_is_durable_at_each_phase_save(repo, monkeypatch, tmp_path_factory):
+    original = conductor._persist_state
+    phase_saves = []
+    stop_after = None
+
+    class Interrupted(BaseException):
+        pass
+
+    def save(opts, state):
+        original(opts, state)
+        if not state["ci_parity_request"]:
+            saved = _saved(opts)
+            assert saved["ci_parity_owed"] == {"ci_cmd": "echo ci"}
+            phase_saves.append(saved["phase_index"])
+            if len(phase_saves) == stop_after:
+                raise Interrupted(opts)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conductor, "_persist_state", save)
+        _, waiting = _app_check_run(repo, "**App Check:** required")
+        assert waiting.status == "awaiting_ci_parity"
+    save_count = len(phase_saves)
+    assert save_count > 1
+
+    for stop_after in range(1, save_count + 1):
+        phase_saves.clear()
+        interrupted_repo = _init_repo(tmp_path_factory.mktemp("ci-interrupted"))
+        with monkeypatch.context() as patch:
+            patch.setattr(conductor, "_persist_state", save)
+            with pytest.raises(Interrupted) as interrupted:
+                _app_check_run(interrupted_repo, "**App Check:** required")
+        opts = interrupted.value.args[0]
+        saved = _saved(opts)
+        assert saved["ci_parity_owed"] == {"ci_cmd": "echo ci"}
+        if saved["completed_phases"]:
+            assert _resume(opts).status == "awaiting_ci_parity"
+
+
+@pytest.mark.parametrize("moves", [False, True])
+def test_ci_runner_samples_head_around_command(repo, monkeypatch, moves):
+    opts, waiting = _app_check_run(repo, "**App Check:** required")
+    observed = _git(["rev-parse", "HEAD"], repo).stdout.strip()
+
+    def run(ci_cmd, *, timeout, cwd):
+        assert ci_cmd == "echo ci" and cwd == repo
+        if moves:
+            _git(["commit", "--allow-empty", "-qm", "CI moved HEAD"], repo)
+        return _passing()
+
+    monkeypatch.setattr(conductor, "run_tests", run)
+    if moves:
+        with pytest.raises(ValueError, match="HEAD changed during CI parity"):
+            conductor.run_ci_parity(waiting.request)
+        assert not conductor._ci_parity_result_path(
+            opts, waiting.request["plan_id"]
+        ).exists()
+    else:
+        path = conductor.run_ci_parity(waiting.request)
+        assert (
+            conductor._parse_ci_parity_report(path.read_text())["head_sha"] == observed
+        )
+        assert _resume(opts).next_action == "run_app_check"
+
+
+def test_a_skip_before_an_added_phase_keeps_the_phase_cap_without_the_field(repo):
+    opts, done = _app_check_run(repo, "", skip_ci_parity=True)
+    assert done.status == "complete"
+    first = "- [ ] task 1"
+    _edit_plan(opts, first, first + _plan_with_phases(2).partition(first)[2])
+    _wire_normal_phase(opts.spawn, "2")
+    assert _resume(opts).status == "awaiting_user"
+    assert "ci_parity_skipped" not in _saved(opts)
+    capped = _resume(opts, run_ci_parity=True, ci_cmd="echo ci", max_phases=1)
+    assert capped.state["blocker"] == "max_phases ceiling hit (1)"
+    assert _resume(opts).status == "complete"
+    assert (
+        _resume(opts, run_ci_parity=True, ci_cmd="echo ci").status
+        == "awaiting_ci_parity"
+    )
+
+
+def test_app_check_malformed_field_warns_but_prose_does_not(capsys):
+    assert (
+        conductor.parse_app_check("The App Check is optional.\nApp Check: required")
+        == "required"
+    )
+    warning = capsys.readouterr().err
+    assert "line 2" in warning and "line 1" not in warning
+
+
+def test_restored_stash_is_saved_before_health_check_refuses(repo):
+    opts, _ = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    (repo / "README.md").write_text("paused tree\n")
+    assert conductor.pause_phase(opts).status == "paused"
+    paused = _saved(opts)
+
+    def refuse():
+        assert (repo / "README.md").read_text() == "paused tree\n"
+        assert _saved(opts) == paused | {"paused_stash_rev": ""}
+        return "lint failure"
+
+    assert _resume(opts, lint_check=refuse, autonomous=True).status == "preflight_fail"
+    assert _git(["stash", "list"], repo).stdout == ""
+    assert _resume(opts).next_action == "run_app_check"
+
+
+@pytest.mark.parametrize("head", [{}, {"head_sha": "wrong"}], ids=["missing", "wrong"])
+def test_ci_injected_head_mismatch_keeps_debt(repo, head):
+    def spawn(req):
+        return _ci_parity_report(
+            req.plan_id, req.request_written_at_unix, "passed", **head
+        )
+
+    opts, result = _app_check_run(
+        repo, "**App Check:** required", ci_parity_spawn=spawn
+    )
+    assert result.status == "awaiting_ci_parity"
+    assert result.next_action == "dispatch_ci_parity"
+    assert "head_sha" in result.summary
+    assert _saved(opts)["ci_parity_owed"] == {"ci_cmd": "echo ci"}
+
+
+def test_new_ci_debt_supersedes_previous_skip_before_dispatch(repo, monkeypatch):
+    opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    assert held.next_action == "run_app_check"
+    original = conductor._persist_state
+
+    class Interrupted(BaseException):
+        pass
+
+    def stop_on_first_debt(options, state):
+        original(options, state)
+        if state.get("ci_parity_owed"):
+            raise Interrupted
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conductor, "_persist_state", stop_on_first_debt)
+        with pytest.raises(Interrupted):
+            _resume(opts, run_ci_parity=True, ci_cmd="echo ci")
+    assert "ci_parity_skipped" not in _saved(opts)
+    assert _resume(opts).request["ci_cmd"] == "echo ci"
+
+
+def test_added_phase_after_skip_starts_owing_saved_autonomous_ci(repo, monkeypatch):
+    opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    assert held.next_action == "run_app_check"
+    first = "- [ ] task 1"
+    _edit_plan(opts, first, first + _plan_with_phases(2).partition(first)[2])
+    _wire_normal_phase(opts.spawn, "2")
+    original = conductor._persist_state
+    phase_state = []
+
+    def record(options, state):
+        original(options, state)
+        phase_state.append(_saved(opts).get("ci_parity_owed"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conductor, "_persist_state", record)
+        assert _resume(opts).status == "awaiting_user"
+    assert phase_state and all(debt == {"ci_cmd": None} for debt in phase_state)
+
+
+def test_plan_deleted_before_marker_refresh_fails_preflight(repo, monkeypatch):
+    opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    assert held.next_action == "run_app_check"
+    opts.plan_path.write_text(
+        opts.plan_path.read_text().replace("# Scratch", "# Revised")
+    )
+    original = conductor._unmasked_hash
+
+    def remove_plan(text):
+        opts.plan_path.unlink()
+        return original(text)
+
+    monkeypatch.setattr(conductor, "_unmasked_hash", remove_plan)
+    result = _resume(opts)
+    assert (result.status, result.summary) == (
+        "preflight_fail",
+        "plan changed during preflight",
+    )
+
+
+@pytest.mark.parametrize("timeout", [None, 17.0])
+def test_ci_runner_has_no_default_time_limit(repo, monkeypatch, timeout):
+    _, waiting = _app_check_run(repo, "**App Check:** required")
+    observed = []
+
+    def run(command, *, timeout, cwd):
+        observed.append((command, timeout, cwd))
+        return _passing()
+
+    monkeypatch.setattr(conductor, "run_tests", run)
+    options = {} if timeout is None else {"timeout": timeout}
+    conductor.run_ci_parity(waiting.request, **options)
+    assert observed == [("echo ci", timeout, repo)]
+
+
+@pytest.mark.parametrize("scenario", ["stable", "moves", "missing skill", "skipped"])
+def test_documented_ci_runner_command_loads_the_live_request(repo, scenario):
+    command = (
+        "git commit --allow-empty -qm 'CI moved HEAD'"
+        if scenario == "moves"
+        else """printf '%s\\n' 'command from live state: "$HOME"'"""
+    )
+    opts, waiting = _app_check_run(repo, "**App Check:** required", ci_cmd=command)
+    assert waiting.status == "awaiting_ci_parity"
+    if scenario == "skipped":
+        assert _resume(opts, skip_ci_parity=True).next_action == "run_app_check"
+
+    skill = Path(conductor.__file__).parent
+    reference = (skill / "references/ci-parity.md").read_text()
+    (block,) = re.findall(r"```bash\n(.*?)```", reference, re.DOTALL)
+    block = block.replace("'<plan path>'", shlex.quote(str(opts.plan_path)))
+    env = os.environ.copy()
+    env.pop("SKILL_DIR", None)
+    if scenario != "missing skill":
+        env["SKILL_DIR"] = str(skill)
+    result = subprocess.run(
+        ["bash", "-ec", block],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    result_path = conductor._ci_parity_result_path(opts, waiting.request["plan_id"])
+    if scenario != "stable":
+        assert result.returncode != 0
+        message = {
+            "moves": "HEAD changed during CI parity",
+            "missing skill": "SKILL_DIR",
+            "skipped": "no pending CI parity request for this plan",
+        }[scenario]
+        assert message in result.stderr
+        assert not result_path.exists()
+        return
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()) == result_path
+    report = conductor._parse_ci_parity_report(result_path.read_text())
+    assert report["command_run"] == command
+    assert report["head_sha"] == waiting.request["head_sha"]
+    assert 'command from live state: "$HOME"' in report["last_2000_bytes_of_output"]
+    assert _resume(opts).next_action == "run_app_check"
+
+
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+@pytest.mark.parametrize("edit", ["note", "objective", "unsigned off", "signed off"])
+def test_resume_preflights_the_restored_plan(repo, tracked, edit):
+    body = _plan_with_phases(2).replace(
+        "# Scratch", "# Scratch\n\n**App Check:** required"
+    )
+    plan = _scratch_plan(repo, body)
+    if tracked:
+        _git(["add", "--", str(plan)], repo)
+        _git(["commit", "-qm", "track plan"], repo)
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+    _wire_normal_phase(spawner, "2")
+    opts = ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=spawner,
+        test_runner=StubTestRunner(queue=[_passing()]),
+    )
+    first = conduct(opts)
+    assert [phase["label"] for phase in first.state["completed_phases"]] == ["1"]
+    original = plan.read_text()
+    if edit == "note":
+        plan.write_text(original + "\n## Progress\n\nA note from before pausing.\n")
+    elif edit == "objective":
+        plan.write_text(original.replace("# Scratch", "# Revised objective"))
+    else:
+        plan.write_text(original.replace("required", "none"))
+        if edit == "signed off":
+            write_marker(plan)
+    edited = plan.read_text()
+    assert conductor.pause_phase(opts).status == "paused"
+    paused = _saved(opts)
+
+    resumed = _resume(opts)
+    if edit == "unsigned off":
+        assert (resumed.status, resumed.summary) == (
+            "preflight_fail",
+            "stale review marker",
+        )
+        assert plan.read_text() == edited
+        assert _git(["stash", "list"], repo).stdout == ""
+        assert _saved(opts) == paused | {"paused_stash_rev": ""}
+        assert not (repo / "src/p2.py").exists()
+        write_marker(plan)
+        resumed = _resume(opts)
+    assert resumed.status == "awaiting_user", resumed.summary
+    assert [phase["label"] for phase in resumed.state["completed_phases"]] == ["1", "2"]
+    assert (repo / "src/p2.py").exists()
+    assert _git(["stash", "list"], repo).stdout == ""
+    if edit == "objective":
+        assert "# Revised objective" in plan.read_text()
+        assert marker_is_stale(plan) is False
+    elif edit != "unsigned off":
+        assert plan.read_text() == edited
+
+
+@pytest.mark.parametrize("stash_has_plan_edit", [True, False])
+def test_resume_preserves_a_plan_edit_made_after_pause(repo, stash_has_plan_edit):
+    opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    assert held.next_action == "run_app_check"
+    plan = opts.plan_path
+    original = plan.read_text()
+    _git(["add", "--", str(plan)], repo)
+    _git(["commit", "-qm", "track plan"], repo)
+    stashed = original + "\n## Progress\n\nEdit before the pause.\n"
+    if stash_has_plan_edit:
+        plan.write_text(stashed)
+    (repo / "README.md").write_text("work before pausing\n")
+    assert conductor.pause_phase(opts).status == "paused"
+    paused = _saved(opts)
+    rev = paused["paused_stash_rev"]
+    on_disk = original + "\n## Progress\n\nEdit after the pause.\n"
+    plan.write_text(on_disk)
+
+    resumed = _resume(opts)
+    assert plan.read_text() == on_disk
+    if stash_has_plan_edit:
+        assert resumed.summary == "failed to restore paused stash"
+        assert _saved(opts) == paused
+        assert rev in _git(["stash", "list", "--format=%H"], repo).stdout.splitlines()
+        relative = plan.relative_to(repo).as_posix()
+        assert _git(["show", f"{rev}:{relative}"], repo).stdout == stashed
+    else:
+        assert resumed.next_action == "run_app_check"
+        assert (repo / "README.md").read_text() == "work before pausing\n"
+
+
+def test_resume_for_another_plan_does_not_touch_paused_stash(repo):
+    opts, _ = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    _git(["add", "--", str(opts.plan_path)], repo)
+    _git(["commit", "-qm", "track plan"], repo)
+    (repo / "README.md").write_text("paused work\n")
+    assert conductor.pause_phase(opts).status == "paused"
+    paused = _saved(opts)
+    state_path = _state_path(opts)
+    state_path.write_text(json.dumps(paused | {"plan_path": str(repo / "other.md")}))
+    before = state_path.read_bytes()
+
+    result = _resume(opts)
+
+    assert result.summary == "state does not match current reviewed plan"
+    assert state_path.read_bytes() == before
+    assert (
+        paused["paused_stash_rev"]
+        in _git(["stash", "list", "--format=%H"], repo).stdout.splitlines()
+    )
+    assert (repo / "README.md").read_text() == "seed\n"

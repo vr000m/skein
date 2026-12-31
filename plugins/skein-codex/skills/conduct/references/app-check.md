@@ -6,7 +6,7 @@ Run it in the main session, not in a worker. It observes only: do not edit, stag
 
 ### Check the tree first
 
-Start only from a `run_app_check` handback. From the repository root, supply the shell-quoted plan path and the `state["app_check"]["attempt_id"]` from the handback. Keep the new ID and commit printed by the command.
+Start only from a `run_app_check` handback. From the repository root, supply the shell-quoted plan path and the `state["app_check"]["attempt_id"]` from the handback. Keep the new ID, commit and result path printed by the command.
 
 ```bash
 : "${SKILL_DIR:?set SKILL_DIR to the conduct skill directory}"
@@ -15,16 +15,17 @@ APP_CHECK_ID='<attempt_id from the handback>'
 PYTHONPATH="$(dirname "$SKILL_DIR")" python3 -P -c '
 from pathlib import Path
 import sys
-from conduct.conductor import ConductOptions, start_app_check
+from conduct.conductor import ConductOptions, app_check_result_path, start_app_check
 
 opts = ConductOptions(plan_path=Path(sys.argv[1]), repo_root=Path.cwd(), spawn=lambda _: "")
 attempt_id, head_sha = start_app_check(opts, sys.argv[2])
 print(attempt_id)
 print(head_sha)
+print(app_check_result_path(opts.repo_root, attempt_id))
 ' "$PLAN_PATH" "$APP_CHECK_ID"
 ```
 
-If the command refuses, stop and follow its diagnostic. The helper owns the state lock and prepares the evidence folder. It refuses unsafe paths and uses `git check-ignore -q .conduct/app-check/x` to decide whether to write an ignore rule. Claiming a new attempt clears any previous `result.json` under the lock.
+If the command refuses, stop and follow its diagnostic. The helper owns the state lock and prepares the evidence folder. It refuses unsafe paths and checks whether the attempt result path is ignored before creating an ignore file. If an existing `.gitignore` leaves the path visible, the command refuses and names that file. Each attempt owns its result file.
 
 The check must describe the commit that conduct hands back. Do not switch commits during the check.
 
@@ -65,28 +66,27 @@ Drive each behaviour through the app's real surface: the page, the command or th
 
 Supply the shell-quoted plan path and the ID printed by the start command. The helper reloads and saves state under the lock. Before recording a pass, it checks the current plan and asks you to resume if the recorded phases no longer fit or any phase is unfinished.
 
-- **passed**: you saw at least one listed behaviour and every listed behaviour worked. If the plan selects `review-gauntlet`, run it and keep the check open until it returns clean. If it committed fixes, resume conduct, reconcile CI parity and run the check once more on the new HEAD. Reuse the clean gauntlet outcome for that check. Then record outcome `passed` without a reason.
+- **passed**: you saw at least one listed behaviour and every listed behaviour worked. If the plan selects `review-gauntlet`, run it and keep the check open until it returns clean. If it committed fixes, resume conduct, reconcile CI parity and run the check once more on the new HEAD. Reuse the clean gauntlet outcome in the same session. Conduct does not save that outcome. After `--resume` in a new session, run the gauntlet again. Then record outcome `passed` without a reason.
 - **failed**: a behaviour was wrong or missing. Do not fix it here. Record outcome `failed` with a reason and hand back.
 - **could not run**: the app did not start, there is no way to run it here, or a behaviour could not be reached. This is never a pass. Record outcome `could not run` with a reason and hand back.
 
-Use your file-write tool to write one JSON object to `.conduct/app-check/result.json`, for example `{"outcome": "failed", "reason": "the page is blank"}`. For a pass, write `{"outcome": "passed"}`. Never write this file through the shell. The finish command reads it on stdin. Keep filenames and app-observed text out of Python source and argv.
+Use your file-write tool to write one JSON object to the printed `.conduct/app-check/result-<attempt_id>.json` path, for example `{"outcome": "failed", "reason": "the page is blank"}`. For a pass, write `{"outcome": "passed"}`. Never write this file through the shell. The finish command derives the result path from the supplied ID. Keep filenames and app-observed text out of Python source and argv.
 
 ```bash
 : "${SKILL_DIR:?set SKILL_DIR to the conduct skill directory}"
 PLAN_PATH='<plan path>'
 APP_CHECK_ID='<ID printed by the start command>'
 PYTHONPATH="$(dirname "$SKILL_DIR")" python3 -P -c '
-import json
 from pathlib import Path
 import sys
-from conduct.conductor import ConductOptions, finish_app_check
+from conduct.conductor import ConductOptions, finish_app_check, read_app_check_result
 
 opts = ConductOptions(plan_path=Path(sys.argv[1]), repo_root=Path.cwd(), spawn=lambda _: "")
-result = finish_app_check(opts, sys.argv[2], **json.load(sys.stdin))
+result = finish_app_check(opts, sys.argv[2], **read_app_check_result(opts.repo_root, sys.argv[2]))
 for value in (result.summary, result.next_command, result.diagnostic):
     if value:
         print(value)
-' "$PLAN_PATH" "$APP_CHECK_ID" < .conduct/app-check/result.json
+' "$PLAN_PATH" "$APP_CHECK_ID"
 ```
 
 Both problem handbacks leave `status = "awaiting_user"` with the blocker `app check <problem>`. Read Step 9b in `references/phase-loop.md` for its shape. Include the list of behaviours with what you saw for each. The user can commit a fix and rerun with `--resume`. Conduct reruns CI parity when it is owed, then offers the check again. The user can also set the field to `none` and resume with a valid review marker. Do not change the field yourself.

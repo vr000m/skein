@@ -63,6 +63,7 @@ class StateLock:
     def release(self) -> None:
         if self._fd is not None:
             try:
+                # Retire the inode while held. Acquirers recheck its identity.
                 self.path.unlink(missing_ok=True)
             finally:
                 os.close(self._fd)
@@ -146,20 +147,27 @@ def lock_is_held(path: str | os.PathLike[str]) -> bool:
     if fcntl is None:
         lockdir = lock_path.with_suffix(lock_path.suffix + ".lockdir")
         return lockdir.exists() or lockdir.is_symlink()
-    try:
-        fd = os.open(str(lock_path), os.O_RDWR | _nofollow_flag())
-    except FileNotFoundError:
-        return False
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
-        fcntl.flock(fd, fcntl.LOCK_UN)  # type: ignore[union-attr]
-        return False
-    except OSError as err:
-        if err.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-            return True
-        raise
-    finally:
-        os.close(fd)
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_RDWR | _nofollow_flag())
+        except FileNotFoundError:
+            return False
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
+                held = False
+            except OSError as err:
+                if err.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                held = True
+            try:
+                named = lock_path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if os.path.samestat(os.fstat(fd), named):
+                return held
+        finally:
+            os.close(fd)
 
 
 def _cli_acquire(path: str) -> int:
