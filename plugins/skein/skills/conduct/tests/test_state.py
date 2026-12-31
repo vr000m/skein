@@ -3,7 +3,7 @@
 The schema test asserts the JSON round-trip for the documented keys; it does
 not assert against any runtime code that writes the state file (main Claude
 writes it via Bash in the skill flow). Lock tests exercise acquire, release,
-contention, and stale-break behaviour on ``lock.StateLock``.
+contention, and leftover-lock behaviour on ``lock.StateLock``.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 import conductor
+import lock
 import pytest
 from _scaffold import (
     StubSpawner,
@@ -30,7 +31,7 @@ from _scaffold import (
     _stage,
     _wire_normal_phase,
 )
-from lock import STALE_SECONDS, LockError, StateLock
+from lock import LockError, StateLock
 from parser import Phase, parse_phases
 
 STATE_REQUIRED_KEYS = {
@@ -1680,8 +1681,6 @@ def test_lock_contention_raises(tmp_path: Path):
 
 
 def test_flock_rejects_a_retired_inode(tmp_path: Path, monkeypatch):
-    import lock
-
     if lock.fcntl is None:
         pytest.skip("fcntl is unavailable")
     path = tmp_path / "state.json.lock"
@@ -1712,7 +1711,7 @@ def test_flock_rejects_a_retired_inode(tmp_path: Path, monkeypatch):
 def test_an_old_lockfile_is_never_replaced(tmp_path: Path):
     path = tmp_path / "state.json.lock"
     path.touch()
-    old = time.time() - (STALE_SECONDS + 60)
+    old = time.time() - (2 * 60 * 60)
     os.utime(path, (old, old))
     inode = path.stat().st_ino
     # Replacing it would let a session that already opened it hold a second lock.
@@ -1730,15 +1729,36 @@ def test_a_symlinked_lockfile_is_refused(tmp_path: Path):
     assert target.read_text() == "keep me"
 
 
-def test_lock_stale_break(tmp_path: Path):
-    lockfile = tmp_path / "state.json.lock"
-    # Manually plant a stale lockfile.
-    lockfile.write_text(f"{os.getpid() ^ 0xDEAD}\n")
-    old = time.time() - (STALE_SECONDS + 60)
-    os.utime(lockfile, (old, old))
-    # Acquire should break the stale lock rather than raise.
-    with StateLock(lockfile):
-        pass
+def test_an_old_fallback_lockdir_needs_a_person_to_remove_it(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(lock, "fcntl", None)
+    path = tmp_path / "state.json.lock"
+    lockdir = tmp_path / "state.json.lock.lockdir"
+    lockdir.mkdir()
+    (lockdir / "pid").write_text("999999\n")
+    old = time.time() - (2 * 60 * 60)
+    os.utime(lockdir, (old, old))
+    with pytest.raises(LockError, match="999999.*remove.*by hand") as error:
+        StateLock(path).acquire()
+    assert str(lockdir) in str(error.value)
+    assert (lockdir / "pid").read_text() == "999999\n"
+    assert lock.main(["lock.py", "status", str(path)]) == 1
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_the_lock_cli_cannot_release_a_lock_that_another_session_holds(
+    tmp_path: Path, monkeypatch, fallback
+):
+    if fallback:
+        monkeypatch.setattr(lock, "fcntl", None)
+    path = tmp_path / "state.json.lock"
+    with StateLock(path):
+        assert lock.main(["lock.py", "release", str(path)]) == 2
+        assert lock.main(["lock.py", "status", str(path)]) == 1
+        with pytest.raises(LockError):
+            StateLock(path).acquire()
+    assert lock.main(["lock.py", "status", str(path)]) == 0
 
 
 _LIMIT = conductor._MAX_FINDING_LABEL_CHARS

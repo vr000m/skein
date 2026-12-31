@@ -18,7 +18,7 @@ Helper modules for preflight and state handling:
 
 - `parser.py` — phase-heading regex, `Test command:` regex, phase-overlap check.
 - `marker.py` — review-marker regex, contract/workspace split, hash compute, staleness check.
-- `lock.py` — `fcntl.flock` advisory lock with atomic-`mkdir` fallback. Only the fallback lock is broken by age (1 hour).
+- `lock.py` — `fcntl.flock` advisory lock with atomic-`mkdir` fallback. Nobody removes a lock that they do not hold: a leftover fallback lockdir needs a person.
 - `schema.py` — last-fenced-block extraction + role-specific report validation (raises `SchemaError`). Stdlib only.
 - `runner.py` — test-command subprocess wrapper with portable wall-clock timeout via `subprocess.run(timeout=...)`. Returns `TestResult(returncode, output, timed_out, duration_seconds)`.
 - `progress.py` — fix-loop progress signatures. Probes `git diff --cached --stat -w` once per process and falls back to sorted `--name-only` canonicalisation with a one-shot warning if local git rejects that flag combination. Stdlib only.
@@ -65,7 +65,7 @@ conduct --abort-run <plan-path>
 | `--resume` | Resume after a handback. Reads state, picks up at the next unfinished phase. |
 | `--status` | Print the state file contents and exit. No git ops. |
 | `--pause-phase` | `git stash push -u -m "conduct-pause-phase-<N>"`, mark phase as user-paused, exit. State lives; `--resume` picks up. |
-| `--abort-run` | Delete the state file and any stale lockfile/lockdir for this plan. No git ops, no stash. The more-destructive flag has the more-explicit name. |
+| `--abort-run` | Take the state lock and delete the state file for this plan. Returns `blocked` when another session holds the lock. No git ops, no stash. The more-destructive flag has the more-explicit name. |
 | `--test-cmd CMD` | Override the phase's `Test command:` slot and any repo default. |
 | `--no-tests` | Allow a phase to proceed when no test command resolves. A resolved command still runs. |
 | `--test-timeout SECS` | Wall-clock cap on the test-runner subprocess. Default 300. |
@@ -91,7 +91,7 @@ Before any phase runs, validate:
 
 For each unfinished phase, execute steps 1–9. Acquire the state-file lock before any state mutation.
 
-**On entering a phase**: save `running` with no blocker, drop any earlier App Check pass and withdraw a CI request made before this phase. Keep any CI debt. Reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to 0 only when `current_phase_title` differs from the phase title (absent counts as different). Persist before Step 1. A resumed phase with the same title keeps its counters. The fix-loop cap is per-phase, not per-run; without this reset, phase N starts already counting iterations spent on phase N−1 and the cap fires prematurely.
+**On entering a phase**: save `running` with no blocker, drop any earlier App Check pass and withdraw a CI request made before this phase. Clear a recorded CI skip and keep any CI debt. Reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to 0 only when `current_phase_title` differs from the phase title (absent counts as different). Persist before Step 1. A resumed phase with the same title keeps its counters. The fix-loop cap is per-phase, not per-run; without this reset, phase N starts already counting iterations spent on phase N−1 and the cap fires prematurely.
 
 <!-- BEGIN REFERENCE: references/phase-loop.md -->
 **At the start of every phase, make sure you hold the text of [references/phase-loop.md](references/phase-loop.md); Read it if you do not.** The steps in order:
@@ -112,12 +112,12 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 - Implied on by `--autonomous`.
 - Opt-in on legacy runs via `--run-ci-parity`.
-- Short-circuited by `--skip-ci-parity` (finishes with a skip summary; preserves the request and any on-disk result file). With an open or required App Check, the skip also clears CI debt and withdraws the request.
+- Short-circuited by `--skip-ci-parity` (finishes with a skip summary; preserves the request and any on-disk result file). Conduct records the skip in `ci_parity_skipped`. With a required App Check, the skip also clears CI debt and withdraws the request.
 
 <!-- BEGIN REFERENCE: references/ci-parity.md -->
 ### Dispatch and resume protocol
 
-**When the gate fires, the stored status is `awaiting_ci_parity` or `ci_failed`, or an App Check is open on resume, Read [references/ci-parity.md](references/ci-parity.md)** for entrypoint detection, dispatch, resume, skip and handback.
+**When the gate fires, the stored status is `awaiting_ci_parity` or `ci_failed`, or the plan requires App Check on resume, Read [references/ci-parity.md](references/ci-parity.md)** for entrypoint detection, dispatch, resume, skip and handback.
 <!-- END REFERENCE -->
 
 ## App Check
@@ -126,11 +126,13 @@ When conduct loads the plan under the state lock, it reads the reviewed `**App C
 
 - **Absent field or `none`**: skip the check. Nothing changes.
 - **`required`**: run the changed app and confirm that the change works in it. Continue only when the result is `passed`. A `failed` or `could not run` result hands back as `awaiting_user`, also under `--autonomous`, and is never folded into `complete`. The conductor holds the run for it: `status` is `awaiting_user`, `blocker` is `app check pending` and `next_action` is `run_app_check` until you record a result.
-- **Any other value**: treat it like `none` and print a one-line warning that names the value and the plan path.
+- **Any other value**: treat it like `none` and print a one-line warning that names the value and its line.
+
+The header is every line above the review marker and above the first line that starts with `## `. Every field there counts, also in a comment, a fence or a list, and `required` wins. If the fields disagree, print a warning with their lines and values. To turn the check off, the user sets the field to `none` and resumes with a valid review marker: a resume does not refresh the marker over that edit.
 
 It fires only where conduct would otherwise finish: never between phases, on a hard stop or on `ci_failed`. If the plan also selects `review-gauntlet`, record the pass only after the gauntlet returns clean. If the gauntlet committed fixes, resume to settle CI parity and run the check once more on the new HEAD first, and do not start the gauntlet again for that. A session that stops in between then resumes with an open check.
 
-The pass is bound to HEAD: `_finish_or_hold` ends the run only over a pass for the commit that it hands back. Record results only through the locked recorder in the reference, never by editing state.
+The pass is bound to HEAD: `_finish_or_hold` ends the run only over a pass for the commit that it hands back, and never while CI is owed. Record results only through the locked recorder in the reference, never by editing state.
 
 <!-- BEGIN REFERENCE: references/app-check.md -->
 ### Run the check
@@ -140,7 +142,7 @@ The pass is bound to HEAD: `_finish_or_hold` ends the run only over a pass for t
 
 ## Review Gauntlet Auto-Chain
 
-After the CI-parity gate resolves (or is skipped/not activated), at the point where the conductor would otherwise set `status = complete`, conduct reads the plan's `**Review Gates:**` header field (values `none | full`, default `none`) and decides whether to auto-chain `review-gauntlet`.
+After the CI-parity gate resolves (or is skipped/not activated), at the point where the conductor would otherwise set `status = complete` or holds the run for a required App Check, conduct reads the plan's `**Review Gates:**` header field (values `none | full`, default `none`) and decides whether to auto-chain `review-gauntlet`.
 
 ### Activation
 
@@ -150,12 +152,12 @@ After the CI-parity gate resolves (or is skipped/not activated), at the point wh
 
 ### Trigger point
 
-- This is a **single-exit** hook, same shape as the CI-parity gate: it fires only on the healthy path where `conduct()` would otherwise return `status=complete` — after the CI-parity gate has passed, been skipped (`--skip-ci-parity`), or was never activated. It never fires on an intermediate `--resume`.
+- This is a **single-exit** hook, same shape as the CI-parity gate: it fires only on the healthy path — after the CI-parity gate has passed, been skipped (`--skip-ci-parity`), or was never activated. There `conduct()` returns `status=complete`. With a required App Check it returns `awaiting_user` with `next_action = "run_app_check"` instead: start the gauntlet when every listed behaviour worked, before you record the pass. It never fires on an intermediate `--resume`.
 - It does NOT fire on any hard-stop path (Step 9b) or on `ci_failed`. If the CI-parity gate reports `failed`, `status` stays `ci_failed` and conduct hands back per the normal rules — `review-gauntlet` is not consulted.
 
 ### Dispatch
 
-- `review-gauntlet` is a conductor in its own right: its multi-spawn gate (`skein:deep-review`) runs at **its own top level**, in its own context, because it fans out its own lens subagents and forbids nesting (`review-gauntlet`'s Delegation Pattern). conduct therefore invokes `review-gauntlet` directly as a top-level skill, the same way a human operator would run it — this is **not** an `Agent`-tool subagent spawn like the implementer/test-writer/reviewer dispatches in Step 3/Step 7, and it is not routed through the CI-parity gate's result-file dispatch protocol either. conduct simply calls the skill and awaits its terminal report before finalizing `status = complete`.
+- `review-gauntlet` is a conductor in its own right: its multi-spawn gate (`skein:deep-review`) runs at **its own top level**, in its own context, because it fans out its own lens subagents and forbids nesting (`review-gauntlet`'s Delegation Pattern). conduct therefore invokes `review-gauntlet` directly as a top-level skill, the same way a human operator would run it — this is **not** an `Agent`-tool subagent spawn like the implementer/test-writer/reviewer dispatches in Step 3/Step 7, and it is not routed through the CI-parity gate's result-file dispatch protocol either. conduct simply calls the skill and awaits its terminal report before it finishes the run. With a required App Check, recording the pass is what finishes it.
 - If `review-gauntlet` itself hands back a non-clean terminal state (`success_with_quarantine`, hits its loop cap, bails on non-convergence/design-conflict halt, or stops on an `escalated` root-cause stop), conduct surfaces that as its own handback: `status = "awaiting_user"` with the blocker text taken from the gauntlet handback, following the same hard-stop shape as any other blocker. Read Step 9b in `references/phase-loop.md` for it if you do not hold that text: a resume that starts no phase has not loaded it. A non-clean gauntlet outcome is never silently folded into `complete`. For an `escalated` root-cause stop, print the resolved ledger path, the full canonical target including any `auto-scope:<sha1>` suffix, and `review-gauntlet --resume --ledger <path> --target <target>` with those values filled in. That standalone entry answers the stop on the selected ledger.
 
 ### Commit ownership at the terminal seam

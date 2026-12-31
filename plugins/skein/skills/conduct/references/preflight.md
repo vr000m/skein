@@ -22,7 +22,7 @@ The marker acts as a **contract / workspace divider**. Everything above the mark
 - If marker absent → hard-stop with: `Run: /review-plan <plan-path>` and exit.
 - If hash mismatches (stale marker):
   - **Initial run** (no `--resume`): hard-stop with the same message. A stale marker before the first phase means the plan drifted between `/review-plan` and `/conduct`; re-review.
-  - **`--resume`**: rewrite the marker in place with today's date and the new hash, log `conduct: review marker auto-refreshed on resume (was <iso> @ <old12>, now @ <new12>)` to stderr, and proceed. By construction workspace edits below the marker do not affect the hash, so a stale marker on resume always means a phase legitimately amended the contract section above the marker — refreshing preserves the divider invariant without forcing a re-review mid-run. State's `plan_content_hash` is resynced to the new value on the same load. A stored `plan_content_hash` that equals the masked or the unmasked hash of the current plan counts as matching.
+  - **`--resume`**: rewrite the marker in place with today's date and the new hash, log `conduct: review marker auto-refreshed on resume (was <iso> @ <old12>, now @ <new12>)` to stderr, and proceed. By construction workspace edits below the marker do not affect the hash, so a stale marker on resume always means a phase legitimately amended the contract section above the marker — refreshing preserves the divider invariant without forcing a re-review mid-run. State's `plan_content_hash` is resynced to the new value on the same load. One edit is refused: when the saved run has an `app_check` record and the edited header no longer says `required`, conduct does not refresh the marker and hard-stops with the same message as an initial run, also with `--skip-ci-parity`. Only a reviewed edit turns the check off. A stored `plan_content_hash` that equals the masked or the unmasked hash of the current plan counts as matching.
 
 ### 3. Pre-commit health check
 
@@ -43,7 +43,7 @@ Read `references/state-file.md` if the state schema, migration or lock and persi
 - If present without `--resume`: warn, print state summary, suggest `--resume` or `--abort-run` using Suggested Conduct Commands in `SKILL.md`, then exit without entering the phase loop.
 - If absent: initialise with `base_sha = git rev-parse HEAD`, `phase_index = 0`, `iteration_count = 0`, `status = "running"`.
 
-Acquire an advisory lock on `.conduct/state-<plan-id>.json.lock` before any write (see `lock.py` shipped with this skill).
+Acquire an advisory lock on `.conduct/state-<plan-id>.json.lock` before any write (see `lock.py` shipped with this skill). On `--resume`, take it before check 2, because that check can rewrite the marker.
 
 ### 5. Phase parsing
 

@@ -5,14 +5,12 @@ Linux with no external dependency. ``flock(1)`` is not used because it is not
 present on macOS by default. Fallback if ``fcntl`` is unavailable: atomic
 ``mkdir`` lockdir.
 
-Fallback ``mkdir`` locks older than ``STALE_SECONDS`` are broken with a warning
-printed to stderr. An flock ends with its holder, so a lockfile is never broken
-by age.
+Nobody removes a lock that they do not hold. An existing fallback lockdir blocks
+until a person removes it. An flock ends with its holder.
 
 CLI usage:
 
     python3 lock.py acquire <lockfile>   # exit 0 on acquire; prints pid
-    python3 lock.py release <lockfile>   # exit 0 on release
     python3 lock.py status  <lockfile>   # exit 0 if free, 1 if held
 
 Python usage::
@@ -27,7 +25,6 @@ from __future__ import annotations
 import errno
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Self
 
@@ -35,8 +32,6 @@ try:
     import fcntl  # POSIX only
 except ImportError:  # pragma: no cover - Windows has no fcntl
     fcntl = None  # type: ignore[assignment]
-
-STALE_SECONDS = 60 * 60  # 1 hour
 
 
 class LockError(RuntimeError):
@@ -61,7 +56,6 @@ class StateLock:
         if fcntl is not None:
             self._acquire_flock()
         else:
-            self._break_stale_lockdir()
             self._acquire_mkdir()
 
     def release(self) -> None:
@@ -123,46 +117,29 @@ class StateLock:
         try:
             lockdir.mkdir()
         except FileExistsError:
-            raise LockError(f"Lock held: {lockdir}") from None
-        (lockdir / "pid").write_text(f"{os.getpid()}\n")
+            pid = _read_lockdir_pid(lockdir)
+            raise LockError(
+                f"Lock held: {lockdir} (recorded pid: {pid or 'unknown'}). "
+                "Check that the owning process is gone, then remove the lockdir by hand."
+            ) from None
         self._lockdir = lockdir
-
-    def _break_stale_lockdir(self) -> None:
-        lockdir = self.path.with_suffix(self.path.suffix + ".lockdir")
         try:
-            # lstat, so a symlink does not mask a live target.
-            age = time.time() - lockdir.lstat().st_mtime
-        except FileNotFoundError:
-            return
-        # A symlinked lock entry is an attack or a misconfigured workspace, not
-        # a stale lock to remove silently.
-        if lockdir.is_symlink():
-            sys.stderr.write(
-                f"conduct: refusing to break symlinked lock entry {lockdir}\n"
-            )
-            return
-        if age <= STALE_SECONDS or not _holder_is_dead(lockdir):
-            return
-        sys.stderr.write(f"conduct: breaking stale lock {lockdir} (age={int(age)}s)\n")
-        for child in lockdir.iterdir():
-            if not child.is_symlink():
-                child.unlink(missing_ok=True)
-        try:
-            lockdir.rmdir()
+            (lockdir / "pid").write_text(f"{os.getpid()}\n")
         except OSError:
-            pass
+            self.release()
+            raise
 
 
-def _holder_is_dead(lockdir: Path) -> bool:
-    """Best-effort: True if no live process claims this ``mkdir`` lock."""
+def _read_lockdir_pid(lockdir: Path) -> int | None:
+    pid_file = lockdir / "pid"
+    if lockdir.is_symlink() or pid_file.is_symlink() or not pid_file.is_file():
+        return None
     try:
-        pid = int((lockdir / "pid").read_text().strip())
-        os.kill(pid, 0)
-    except PermissionError:
-        return False  # exists but owned by another user
+        with pid_file.open() as handle:
+            pid = int(handle.read(32))
     except (OSError, ValueError):
-        return True
-    return False
+        return None
+    return pid if pid > 0 else None
 
 
 def _cli_acquire(path: str) -> int:
@@ -176,43 +153,13 @@ def _cli_acquire(path: str) -> int:
     return 0
 
 
-def _cli_release(path: str) -> int:
-    lock_path = Path(path)
-    lockdir = lock_path.with_suffix(lock_path.suffix + ".lockdir")
-    if lockdir.exists():
-        if lockdir.is_symlink():
-            sys.stderr.write(
-                f"conduct: refusing to release symlinked lockdir {lockdir}\n"
-            )
-            return 1
-        for child in lockdir.iterdir():
-            if child.is_symlink():
-                continue
-            try:
-                child.unlink()
-            except FileNotFoundError:
-                pass
-        try:
-            lockdir.rmdir()
-        except OSError:
-            pass
-    elif lock_path.exists() and not lock_path.is_symlink():
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
-    return 0
-
-
 def _cli_status(path: str) -> int:
     lock_path = Path(path)
-    lockdir = lock_path.with_suffix(lock_path.suffix + ".lockdir")
-    if lockdir.exists():
-        return 1
+    if fcntl is None:
+        lockdir = lock_path.with_suffix(lock_path.suffix + ".lockdir")
+        return 1 if lockdir.exists() or lockdir.is_symlink() else 0
     if not lock_path.exists():
         return 0
-    if fcntl is None:
-        return 1
     fd = os.open(str(lock_path), os.O_RDWR)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
@@ -225,14 +172,12 @@ def _cli_status(path: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[1] not in {"acquire", "release", "status"}:
-        sys.stderr.write("usage: lock.py {acquire|release|status} <lockfile>\n")
+    if len(argv) != 3 or argv[1] not in {"acquire", "status"}:
+        sys.stderr.write("usage: lock.py {acquire|status} <lockfile>\n")
         return 2
     action, path = argv[1], argv[2]
     if action == "acquire":
         return _cli_acquire(path)
-    if action == "release":
-        return _cli_release(path)
     return _cli_status(path)
 
 

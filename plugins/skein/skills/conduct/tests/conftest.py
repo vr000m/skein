@@ -57,7 +57,7 @@ class LockAcquisitionCounter:
             assert counter.count == 1
 
     Implementation note: we wrap the real ``StateLock`` rather than replace
-    it so the lock's contract (mutual exclusion, stale-break, etc.) is still
+    it so the lock's contract (mutual exclusion, etc.) is still
     exercised end-to-end. Only successful acquisitions are counted — a raised
     ``LockError`` does not increment.
     """

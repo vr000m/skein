@@ -35,6 +35,7 @@ Schema:
   "session_id": "<CLAUDE_CODE_SESSION_ID, when set>",
   "status": "awaiting_user | running | paused | blocked | schema_error | complete | awaiting_ci_parity | ci_failed",
   "blocker": null,
+  "ci_parity_skipped": true,
   "app_check": { "result": "pending", "head_sha": "<git HEAD>", "attempt_id": "<opaque id>" }
 }
 ```
@@ -66,6 +67,7 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 - **`ci_parity_request_written_at`** — float unix timestamp captured at dispatch. The result file must echo it as `request_written_at_unix`; its mtime is not checked.
 - **`ci_parity_result`** — parsed CI-parity JSON after consume. Persisted on both `passed` (status → `complete`, or `awaiting_user` for a required App Check) and `failed` (status → `ci_failed`) outcomes.
 - **`ci_parity_dispatched`** — bool flag preventing the gate from re-dispatching across `--resume` invocations after a successful consume. The single-dispatch invariant lives here.
+- **`ci_parity_skipped`** — optional, `true` after `--skip-ci-parity` resolved the gate. A new CI request or a phase start removes it. No other field says that the user skipped the gate. Added without a version bump.
 - **`ci_parity_missing_resume_count`** — int counter for the five-sub-case absent path. Resets to 0 on ANY non-absent outcome (consume, TOCTOU recovery, stale-ignore, malformed). Hits handback at 3.
 
 ### Helpers cited by this contract
@@ -73,15 +75,19 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 - `_check_iteration_bound` — single source of truth for `iteration_count += 1` and the stall/ceiling/legacy-cap check.
 - `_dispatch_ci_parity_if_eligible` — single entry point for the end-of-plan CI-parity gate; called from both the autonomous post-loop and the legacy non-autonomous early-return paths.
 - `_consume_ci_parity_result` — shared consume code path; identical state mutations from the test-injection seam and the production result-file path.
-- `start_app_check(opts, attempt_id)` and `finish_app_check(opts, attempt_id, problem=None)`: the only writers of an App Check result. Each takes the state lock, reloads the state and refuses unless `attempt_id` still owns the live run, so an aborted, restarted or resumed run is never overwritten. `start_app_check` saves `head_sha` and `started` and returns a new ID. `finish_app_check` returns the saved state and removes `attempt_id` and `started`. A pass requires the same HEAD.
-- `app_check_passed(state, *, head_sha=None)` and `app_check_is_open(state)`: the one test for a pass, and its opposite for a required check. `app_check` holds `result` (`passed`, `pending` or what went wrong), and any value but `passed` is an open check. The field is absent when the plan requires no check. A new phase, a new HEAD or a failed CI-parity gate voids an earlier pass.
-- `_finish_or_hold` and `_terminal_result`: every healthy end of a run. They set and return `complete`, or hold the run as `awaiting_user` with `run_app_check` for a new attempt.
-- `_reopen_ci_parity_for_app_check`: on a resume with an open check, keeps `ci_parity_owed` (with the `ci_cmd` override, or null) in the field until the gate has a new result or is skipped.
+- `start_app_check(opts, attempt_id)` and `finish_app_check(opts, attempt_id, outcome, reason=None)`: the only writers of an App Check result. Each takes the state lock, reloads the state and refuses unless `attempt_id` still owns the live run, so an aborted, restarted or resumed run is never overwritten. `start_app_check` prepares `.conduct/app-check/`, saves `started` and returns a new ID and the commit to check. `finish_app_check` takes `passed`, `failed` or `could not run`, with a reason for the last two only, removes `attempt_id` and `started`, and returns a `ConductResult`. A pass requires the same HEAD.
+- `app_check_passed(state, *, head_sha=None)` and `app_check_is_open(state)`: the one test for a pass, and its opposite for a required check. `app_check` holds `result` (`pending`, `passed`, `failed: <reason>` or `could not run: <reason>`). Any value but `passed`, or a `ci_parity_owed` entry, makes an open check. The field is absent when the plan requires no check. A new phase, a new HEAD or a failed CI-parity gate voids an earlier pass.
+- `_finish_or_hold` and `_terminal_result`: every healthy end of a run, also after `finish_app_check`. They set and return `complete` with the reviewer findings table, or hold the run as `awaiting_user`: with `run_app_check` for a new attempt, or with the resume command after a recorded problem.
+- `_reopen_ci_parity_for_app_check`: when the plan requires the check, keeps `ci_parity_owed` (with the `ci_cmd` override, or null) in the field until the gate has a new result or is skipped.
 - `_write_ci_parity_result(path, payload_text)` — conductor-owned adapter; orchestrators MUST use this for result-file persistence. Delegates to `_atomic_write_result_file`.
 - `_atomic_write_result_file(path, text)` — tmp-file write + `os.replace`. Crash-safe-vs-partial-write (preflight reads the file with `json.loads`).
 - `reviewer_findings_from_report(text, phase_position, phase_label)` — Step 7 reviewer report to a validated findings list, or `None`.
 - `record_completed_phase(state, entry, reviewer_findings)` — Step 8 single writer of a `completed_phases` entry and its `reviewer_findings`; the caller saves state.
 - `_compute_cross_runtime_plan_id(plan_path)` — `sha1(abs(plan_path))[:12]`. Intentionally divergent from `_state_path`'s rel-path digest; the two are documented side-by-side in `conductor.py`.
+
+### What an App Check pass guarantees
+
+`app_check.head_sha` names the commit that was checked. Conduct reads HEAD once for each decision and passes that commit on: the commit that it offers for the check is the one whose CI result it accepted. The state lock covers the state file, not Git, so HEAD can also move between the comparison and the save in `finish_app_check`. The record then still names the commit that was checked. If HEAD moves after the comparison, the next resume reopens the check.
 
 ### Forward-compat contract for `schema_version`
 
@@ -91,11 +97,13 @@ Mid-run downgrades are unsupported: a 0.16.1 conductor that saves a v3 file does
 
 Future schema versions MUST add only optional fields, or fields with documented safe defaults for older readers. Required-semantics fields require an explicit `incompatible_with_pre_vN: true` marker that older loaders hard-fail on — the contract is "older loaders silently degrade to the known subset unless the writer explicitly opts the field into a hard-fail".
 
+**Named exception: `app_check`.** Its semantics are required, but it does not write `incompatible_with_pre_vN`: the check is opt-in, and mid-run downgrades are already unsupported. The consequence is that an older conductor ignores an open check and can end the run `complete` without a pass.
+
 ### Locking
 
 - Primary: `lock.py` acquires `fcntl.flock` on `<state-file>.lock` fd.
-- Fallback if Python is unavailable: atomic `mkdir <state-file>.lockdir`.
-- An flock ends with its holder, so conduct never breaks a lockfile by age. A fallback lockdir older than 1 hour with no live holder is broken with a warning.
-- `--abort-run` deletes state and unlinks the lockfile only while it holds the lock. If another session holds it, the abort returns `blocked` and changes nothing.
+- Fallback if Python has no `fcntl`: atomic `mkdir <state-file>.lockdir`.
+- Nobody removes a lock that they do not hold. An flock ends with its holder. A fallback lockdir can outlive its process: conduct then stops with `Lock held`, the lockdir path and the recorded pid. Check that the process is gone, then remove the lockdir by hand.
+- `--abort-run` always takes the lock first, and deletes state and unlinks the lockfile only while it holds it. If it cannot take the lock, it returns `blocked` and changes nothing.
 - `flock(1)` is NOT used — unavailable by default on macOS.
 - Two `/conduct` invocations on the same plan in the same worktree race on the same lock. Sibling worktrees resolve to distinct repo-roots via `git rev-parse --show-toplevel` and therefore distinct state files.

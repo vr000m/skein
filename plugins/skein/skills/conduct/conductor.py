@@ -131,6 +131,7 @@ STATE_FIELDS = frozenset(
         "ci_parity_request",
         "ci_parity_request_written_at",
         "ci_parity_result",
+        "ci_parity_skipped",
         "completed_phases",
         "completed_phases[].reviewer_findings",
         "current_phase_title",
@@ -470,6 +471,19 @@ def _reset_index(repo_root: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _edit_disables_app_check(opts: ConductOptions) -> bool:
+    """True when the saved run has an app check that the plan no longer asks for."""
+    sp = _state_path(opts)
+    if not sp.exists():
+        return False
+    state = json.loads(_safe_read_state_text(sp))
+    return (
+        isinstance(state, dict)
+        and isinstance(state.get("app_check"), dict)
+        and parse_app_check(opts.plan_path.read_text()) != "required"
+    )
+
+
 def run_preflight(opts: ConductOptions) -> ConductResult | None:
     """Returns None on success, else a ConductResult describing the hard stop."""
     if not opts.plan_path.exists():
@@ -501,7 +515,8 @@ def run_preflight(opts: ConductOptions) -> ConductResult | None:
         )
     stale = marker_is_stale(opts.plan_path)
     if stale is True:
-        if opts.resume:
+        # Only a reviewed edit may turn an app check off.
+        if opts.resume and not _edit_disables_app_check(opts):
             # A phase legitimately amended the contract section above the
             # marker (workspace edits below the marker do not affect the hash
             # by construction, so a stale marker on resume always means an
@@ -564,7 +579,7 @@ def _ensure_safe_conduct_dir(repo_root: Path) -> Path:
     is a symlink or non-directory. Ports the path-safety helper that PR-cb05a15
     added on the Codex side."""
     conduct_dir = repo_root / ".conduct"
-    if conduct_dir.exists():
+    if conduct_dir.exists() or conduct_dir.is_symlink():
         if conduct_dir.is_symlink() or not conduct_dir.is_dir():
             raise UnsafeConductPathError(f"unsafe conduct dir: {conduct_dir}")
         return conduct_dir
@@ -1132,18 +1147,29 @@ def render_reviewer_findings_table(state: dict) -> str:
     )
 
 
-def _terminal_result(state: dict, summary: str) -> ConductResult:
-    if app_check_is_open(state):
+def _terminal_result(opts: ConductOptions, state: dict, summary: str) -> ConductResult:
+    if state["status"] == "awaiting_user":
+        pending = state["blocker"] == _APP_CHECK_PENDING
         return ConductResult(
             status=state["status"],
             state=state,
             summary=f"{summary}; {state['blocker']}",
-            next_action="run_app_check",
+            next_action="run_app_check" if pending else None,
+            next_command=None if pending else f"Run: {_resume_command(opts)}",
         )
     table = render_reviewer_findings_table(state)
     if table:
         summary = f"{summary}\n\n{table}"
-    return ConductResult(status="complete", state=state, summary=summary)
+    return ConductResult(
+        status="complete",
+        state=state,
+        summary=summary,
+        next_command=(
+            "Next: run /update-docs to sync the docs and offer decision-record promotion."
+            if app_check_passed(state)
+            else None
+        ),
+    )
 
 
 _APP_CHECK_PREFIX = "app check "
@@ -1152,17 +1178,19 @@ _APP_CHECK_PENDING = f"{_APP_CHECK_PREFIX}pending"
 
 
 def app_check_passed(state: dict, *, head_sha: str | None = None) -> bool:
-    """True for a recorded pass, and only one for ``head_sha`` when given."""
+    """True for a recorded pass with no CI debt, and only one for ``head_sha``
+    when given."""
     record = state.get("app_check")
     return (
         isinstance(record, dict)
         and record.get("result") == _APP_CHECK_PASSED
+        and not record.get("ci_parity_owed")
         and (head_sha is None or record.get("head_sha") == head_sha)
     )
 
 
 def app_check_is_open(state: dict) -> bool:
-    """True while a required app check is pending, failed or could not run.
+    """True while a required app check has no pass, or CI is still owed.
 
     ``state["app_check"]`` decides, not ``status`` or ``blocker``: a resume and
     every later stop overwrite those two.
@@ -1201,9 +1229,31 @@ def _app_check_lock(opts: ConductOptions) -> StateLock:
     return StateLock(str(sp.with_suffix(sp.suffix + ".lock")))
 
 
-def start_app_check(opts: ConductOptions, attempt_id: str) -> str:
-    """Claim the check that conduct offered as ``attempt_id``. Returns the ID
-    that ``finish_app_check`` needs. Takes the state lock itself."""
+def _prepare_app_check_evidence(repo_root: Path) -> None:
+    """Create ``.conduct/app-check/``, ignored by git and with no old result."""
+    evidence = _ensure_safe_conduct_dir(repo_root) / "app-check"
+    _ensure_safe_fs_path(evidence, expect_dir=True)
+    ignore_file = evidence / ".gitignore"
+    result_file = evidence / "result.json"
+    _ensure_safe_fs_path(ignore_file, expect_dir=False)
+    _ensure_safe_fs_path(result_file, expect_dir=False)
+    evidence.mkdir(exist_ok=True)
+    # The finish command would record an earlier attempt's pass for this one.
+    result_file.unlink(missing_ok=True)
+    ignored = _git(
+        ["check-ignore", "-q", ".conduct/app-check/x"], repo_root, check=False
+    )
+    if ignored.returncode == 1:
+        _safe_write_text(ignore_file, "*\n")
+    else:
+        ignored.check_returncode()
+
+
+def start_app_check(opts: ConductOptions, attempt_id: str) -> tuple[str, str]:
+    """Claim the check that conduct offered as ``attempt_id``.
+
+    Returns the ID that ``finish_app_check`` needs and the commit to check.
+    Takes the state lock itself."""
     with _app_check_lock(opts):
         state = _load_app_check_attempt(opts, attempt_id)
         record = state["app_check"]
@@ -1212,142 +1262,155 @@ def start_app_check(opts: ConductOptions, attempt_id: str) -> str:
         head_sha = _head_sha(opts.repo_root)
         if record.get("head_sha") != head_sha:
             raise ValueError("HEAD changed; use --resume to run the app check again")
+        _prepare_app_check_evidence(opts.repo_root)
         attempt_id = uuid4().hex
-        record.update(head_sha=head_sha, attempt_id=attempt_id, started=True)
+        record.update(attempt_id=attempt_id, started=True)
         _persist_state(opts, state)
-        return attempt_id
+        return attempt_id, head_sha
 
 
 def finish_app_check(
-    opts: ConductOptions, attempt_id: str, problem: str | None = None
-) -> dict:
-    """Record the result of a started check and return the saved state.
+    opts: ConductOptions, attempt_id: str, outcome: str, reason: str | None = None
+) -> ConductResult:
+    """Record the outcome of a started check and end or hold the run.
 
-    ``None`` is a pass, else say what went wrong, such as
-    ``failed: <behaviour>`` or ``could not run: <reason>``. Takes the state
-    lock itself."""
-    if problem is not None and (
-        not isinstance(problem, str) or problem.strip() in ("", _APP_CHECK_PASSED)
-    ):
-        raise ValueError("say what went wrong in the app check, or pass None")
+    ``outcome`` is ``passed``, ``failed`` or ``could not run``. The last two
+    need a ``reason``. Takes the state lock itself."""
+    if outcome == _APP_CHECK_PASSED:
+        if reason is not None:
+            raise ValueError("passed does not take a reason")
+        result = outcome
+    elif outcome in ("failed", "could not run"):
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"{outcome} requires a non-empty reason")
+        result = f"{outcome}: {reason}"
+    else:
+        raise ValueError("outcome must be passed, failed or could not run")
+
     with _app_check_lock(opts):
         state = _load_app_check_attempt(opts, attempt_id)
         record = state["app_check"]
         if not record.get("started"):
             raise ValueError("start the app check before recording a result")
-        if problem is None and record.get("head_sha") != _head_sha(opts.repo_root):
-            raise ValueError("HEAD changed; use --resume to run the app check again")
-        record["result"] = problem or _APP_CHECK_PASSED
+        head_sha = record["head_sha"]
+        if outcome == _APP_CHECK_PASSED:
+            if head_sha != _head_sha(opts.repo_root):
+                raise ValueError(
+                    "HEAD changed; use --resume to run the app check again"
+                )
+            phases, prefix_error = _phase_window(
+                state, parse_phases(opts.plan_path.read_text())
+            )
+            if prefix_error is not None or len(phases) != len(
+                state["completed_phases"]
+            ):
+                raise ValueError("plan phases changed or are unfinished; use --resume")
+        record["result"] = result
         del record["attempt_id"], record["started"]
-        state["status"] = "complete" if problem is None else "awaiting_user"
-        state["blocker"] = None if problem is None else f"{_APP_CHECK_PREFIX}{problem}"
-        state["last_summary"] = f"{_APP_CHECK_PREFIX}{record['result']}"
+        _finish_or_hold(state, True, head_sha=head_sha, app_check_result=result)
+        state["last_summary"] = f"{_APP_CHECK_PREFIX}{result}"
         _persist_state(opts, state)
-        return state
+        summary = "All phases complete"
+        if outcome == _APP_CHECK_PASSED:
+            summary += "; app check passed"
+        return _terminal_result(opts, state, summary)
 
 
 def _drop_app_check_pass(state: dict) -> None:
     """Forget a pass when the app is about to change: a new phase starts, or CI
-    failed and needs a fix. An open check stays open."""
-    if app_check_passed(state):
-        del state["app_check"]
+    failed and needs a fix. The check itself stays open, with any CI debt."""
+    record = state.get("app_check")
+    if isinstance(record, dict) and record.get("result") == _APP_CHECK_PASSED:
+        record["result"] = "pending"
+        record.pop("head_sha", None)
 
 
-def _prepare_app_check(opts: ConductOptions, state: dict, *, phases_done: bool) -> None:
+def _prepare_app_check(state: dict, *, phases_done: bool, head_sha: str) -> None:
     """Open the required check, unless a pass still describes the finished run."""
-    if phases_done and app_check_passed(state, head_sha=_head_sha(opts.repo_root)):
-        return
-    _drop_app_check_pass(state)
-    state.setdefault("app_check", {"result": "pending"})
-    if state.get("status") == "complete":
-        # A run ends complete over a gate that did not pass only when the user
-        # skipped it, and a skipped gate is not owed.
-        if (state.get("ci_parity_result") or {}).get("status") != "passed":
-            state.pop("ci_parity_request", None)
-        state["status"] = "running"
-        state["blocker"] = None
-
-
-def _app_check_required(opts: ConductOptions, plan_text: str) -> bool:
-    value = parse_app_check(plan_text)
-    if value not in ("none", "required"):
-        print(
-            f"conduct: unknown App Check value {value!r} in {opts.plan_path}; "
-            "treated as none",
-            file=sys.stderr,
-        )
-    return value == "required"
+    record = state.setdefault("app_check", {"result": "pending"})
+    if not phases_done or record.get("head_sha") != head_sha:
+        _drop_app_check_pass(state)
+    if state.get("status") == "complete" and not app_check_passed(
+        state, head_sha=head_sha
+    ):
+        state.update(status="running", blocker=None)
 
 
 def _finish_or_hold(
-    opts: ConductOptions, state: dict, app_check_required: bool
+    state: dict,
+    app_check_required: bool,
+    *,
+    head_sha: str | None,
+    app_check_result: str = "pending",
 ) -> None:
     """End the run, or hold it for the app check that the plan requires.
 
-    Only a recorded pass for HEAD lets such a plan finish. A run that ended
-    ``complete`` before the field was set, or was spelled correctly, has none.
+    ``head_sha`` is the commit that the caller accepted, never a new read of
+    HEAD. Only a recorded pass for it lets such a plan finish.
     """
+    assert not app_check_required or head_sha
     if not app_check_required:
         state.pop("app_check", None)
-    else:
-        head_sha = _head_sha(opts.repo_root)
-        if not app_check_passed(state, head_sha=head_sha):
-            record = state.setdefault("app_check", {})
+    elif not app_check_passed(state, head_sha=head_sha):
+        record = state.setdefault("app_check", {})
+        assert not record.get("ci_parity_owed")
+        if app_check_result == "pending":
             record.pop("started", None)
             record.update(result="pending", head_sha=head_sha, attempt_id=uuid4().hex)
-            state["status"] = "awaiting_user"
-            state["blocker"] = _APP_CHECK_PENDING
-            return
+        state["status"] = "awaiting_user"
+        state["blocker"] = f"{_APP_CHECK_PREFIX}{app_check_result}"
+        return
     state["status"] = "complete"
     state["blocker"] = None
 
 
 def _reopen_ci_parity_for_app_check(
-    opts: ConductOptions, state: dict, *, phases_done: bool
+    opts: ConductOptions, state: dict, *, phases_done: bool, head_sha: str
 ) -> tuple[ConductOptions, bool]:
-    """Decide what an open app check still needs from the CI-parity gate.
+    """Decide what a required app check still needs from the CI-parity gate.
 
     Returns the options to go on with, and True when the gate needs nothing:
-    its pass still describes the code, or the user skipped it. Otherwise a gate
-    that was requested and not skipped is owed. The debt is kept in
-    ``state["app_check"]``, and the caller saves it before it goes on, because
-    this resume can stop before the gate writes a new request.
+    its pass still describes ``head_sha``, or the user skipped it. Otherwise a
+    gate that was requested is owed. The debt is kept in ``state["app_check"]``,
+    and the caller saves it before it goes on, because this resume can stop
+    before the gate writes a new request.
     """
+    if opts.skip_ci_parity and phases_done:
+        return opts, False
+
     record = state["app_check"]
     request = state.get("ci_parity_request") or {}
-    result = state.get("ci_parity_result") or {}
-    matches = bool(request and result) and (
-        _ci_parity_request_validation_error(request, result) is None
-    )
+    report = state.get("ci_parity_result") or {}
+    if state.get("ci_parity_skipped"):
+        if request:
+            _withdraw_ci_parity_request(state)
+        return opts, phases_done and not opts.run_ci_parity
+
     current = (
         phases_done
-        and request.get("head_sha") == _head_sha(opts.repo_root)
+        and request.get("head_sha") == head_sha
         and (opts.ci_cmd is None or opts.ci_cmd == request.get("ci_cmd"))
     )
-    if opts.skip_ci_parity:
-        record.pop("ci_parity_owed", None)
-        _withdraw_ci_parity_request(state)
-    elif state.get("ci_parity_dispatched") and not matches:
-        record.pop("ci_parity_owed", None)
-        if phases_done and not opts.run_ci_parity:
-            return opts, True
-        _withdraw_ci_parity_request(state)
-    elif (
-        matches
-        and result.get("status") == "passed"
-        and current
+    if (
+        current
         and not record.get("ci_parity_owed")
+        and report.get("status") == "passed"
+        and _ci_parity_request_validation_error(request, report) is None
     ):
         return opts, True
-    elif request:
+
+    if request:
         override = request.get("ci_entrypoint_kind") == "override"
-        record["ci_parity_owed"] = {"ci_cmd": request["ci_cmd"] if override else None}
+        record["ci_parity_owed"] = {
+            "ci_cmd": opts.ci_cmd or (request.get("ci_cmd") if override else None)
+        }
         if state.get("status") != "awaiting_ci_parity" or not current:
             _withdraw_ci_parity_request(state)
     if owed := record.get("ci_parity_owed"):
         if opts.ci_cmd:
             owed["ci_cmd"] = opts.ci_cmd
-        opts = replace(opts, run_ci_parity=True, ci_cmd=owed.get("ci_cmd"))
+        if not opts.skip_ci_parity:
+            opts = replace(opts, run_ci_parity=True, ci_cmd=owed.get("ci_cmd"))
     return opts, False
 
 
@@ -1450,6 +1513,8 @@ def _consume_ci_parity_result(
     state: dict,
     ci_parity_report: dict,
     app_check_required: bool,
+    *,
+    head_sha: str | None,
 ) -> ConductResult:
     """Apply a parsed ci-parity report to state. Shared by test and prod paths.
 
@@ -1464,15 +1529,17 @@ def _consume_ci_parity_result(
     state["ci_parity_dispatched"] = True
     # Counter resets on any non-absent outcome including consume.
     state["ci_parity_missing_resume_count"] = 0
-    if app_check_is_open(state):
-        state["app_check"].pop("ci_parity_owed", None)
 
     status = ci_parity_report.get("status")
-    if status == "passed":
-        request = state.get("ci_parity_request") or {}
-        if app_check_required and request.get("head_sha") != _head_sha(opts.repo_root):
-            _prepare_app_check(opts, state, phases_done=False)
-            _reopen_ci_parity_for_app_check(opts, state, phases_done=True)
+    if app_check_required:
+        record = state["app_check"]
+        request = state["ci_parity_request"]
+        if status == "passed" and request.get("head_sha") != head_sha:
+            override = request.get("ci_entrypoint_kind") == "override"
+            record["ci_parity_owed"] = {
+                "ci_cmd": request.get("ci_cmd") if override else None
+            }
+            _withdraw_ci_parity_request(state)
             state["status"] = "blocked"
             state["blocker"] = (
                 "HEAD changed during CI parity; use --resume to rerun the gate"
@@ -1485,17 +1552,18 @@ def _consume_ci_parity_result(
                 summary=state["blocker"],
                 next_command=f"Run: {_resume_command(opts)}",
             )
-        _finish_or_hold(opts, state, app_check_required)
+        record.pop("ci_parity_owed", None)
+
+    if status == "passed":
+        _finish_or_hold(state, app_check_required, head_sha=head_sha)
         summary_text = ci_parity_report.get("summary") or "ci-parity passed"
         state["last_summary"] = f"ci-parity: {summary_text}"
         _persist_state(opts, state)
         return _terminal_result(
-            state, f"All phases complete; ci-parity passed: {summary_text}"
+            opts, state, f"All phases complete; ci-parity passed: {summary_text}"
         )
     # ``failed`` (or any other non-passed terminal status from the worker).
     _drop_app_check_pass(state)
-    if app_check_required:
-        state.setdefault("app_check", {"result": "pending"})
     state["status"] = "ci_failed"
     blocker = (
         f"ci-parity failed: {ci_parity_report.get('summary') or 'see ci_parity_result'}"
@@ -1682,6 +1750,8 @@ def _dispatch_ci_parity_if_eligible(
     opts: ConductOptions,
     state: dict,
     app_check_required: bool,
+    *,
+    head_sha: str | None,
 ) -> ConductResult:
     """End-of-plan ci-parity gate. Returns a ConductResult describing outcome.
 
@@ -1704,25 +1774,27 @@ def _dispatch_ci_parity_if_eligible(
         or ``--skip-ci-parity``.
     """
     retrying_ci_failed = state.get("status") == "ci_failed"
-    if opts.skip_ci_parity:
-        _skip_ci_parity(state, app_check_required)
-        _finish_or_hold(opts, state, app_check_required)
-        state["last_summary"] = "ci-parity: skipped (--skip-ci-parity)"
+    dispatch = opts.autonomous or opts.run_ci_parity or retrying_ci_failed
+    if opts.skip_ci_parity or not dispatch:
+        if app_check_required and head_sha is None:
+            head_sha = _head_sha(opts.repo_root)
+        summary = "All phases complete"
+        if opts.skip_ci_parity:
+            _skip_ci_parity(state, app_check_required)
+            state["last_summary"] = "ci-parity: skipped (--skip-ci-parity)"
+            summary += "; ci-parity skipped (--skip-ci-parity)"
+        _finish_or_hold(state, app_check_required, head_sha=head_sha)
         _persist_state(opts, state)
-        return _terminal_result(
-            state, "All phases complete; ci-parity skipped (--skip-ci-parity)"
-        )
+        return _terminal_result(opts, state, summary)
 
-    if not (opts.autonomous or opts.run_ci_parity or retrying_ci_failed):
-        # Gate not requested. Plain complete (legacy default).
-        _finish_or_hold(opts, state, app_check_required)
-        _persist_state(opts, state)
-        return _terminal_result(state, "All phases complete")
-
+    state.pop("ci_parity_skipped", None)
     if app_check_required:
-        state.setdefault("app_check", {"result": "pending"})
-    if app_check_is_open(state):
-        state["app_check"].setdefault("ci_parity_owed", {"ci_cmd": opts.ci_cmd})
+        # Saved before anything can stop, so no later resume ends the run
+        # without the gate.
+        record = state.setdefault("app_check", {"result": "pending"})
+        record["ci_parity_owed"] = {"ci_cmd": opts.ci_cmd}
+        state.update(status="running", blocker=None)
+        _persist_state(opts, state)
 
     # Resolve entrypoint: explicit override beats detection.
     if opts.ci_cmd:
@@ -1773,7 +1845,7 @@ def _dispatch_ci_parity_if_eligible(
         )
     else:
         written_at = time.time()
-        head_sha = _head_sha(opts.repo_root)
+        head_sha = head_sha or _head_sha(opts.repo_root)
         request = {
             "plan_path": str(opts.plan_path),
             "base_sha": state.get("base_sha", ""),
@@ -1827,7 +1899,14 @@ def _dispatch_ci_parity_if_eligible(
                 summary=state["blocker"],
                 diagnostic=validation_error,
             )
-        return _consume_ci_parity_result(opts, state, report, app_check_required)
+        return _consume_ci_parity_result(
+            opts,
+            state,
+            report,
+            app_check_required,
+            # The worker ran since the last read.
+            head_sha=_head_sha(opts.repo_root) if app_check_required else None,
+        )
 
     # Production: main-runtime orchestrates the worker. Persist state and
     # return ``awaiting_ci_parity`` so ``conduct()`` releases the lock by
@@ -1855,12 +1934,12 @@ def _withdraw_ci_parity_request(state: dict) -> None:
 
 
 def _skip_ci_parity(state: dict, app_check_required: bool) -> None:
-    """Mark the gate skipped. Under an app check the request goes too, so a
-    later resume cannot read the skipped gate as owed."""
-    if app_check_required or app_check_is_open(state):
+    """Record that the user skipped the gate. Under a required app check the
+    request and the debt go too."""
+    if app_check_required:
         _withdraw_ci_parity_request(state)
-        if app_check_is_open(state):
-            state["app_check"].pop("ci_parity_owed", None)
+        (state.get("app_check") or {}).pop("ci_parity_owed", None)
+    state["ci_parity_skipped"] = True
     state["ci_parity_dispatched"] = True
 
 
@@ -1885,6 +1964,8 @@ def _preflight_ci_parity_resume(
     opts: ConductOptions,
     state: dict,
     app_check_required: bool,
+    *,
+    head_sha: str | None,
 ) -> ConductResult | None:
     """Handle ``awaiting_ci_parity`` state at re-invocation.
 
@@ -1919,13 +2000,15 @@ def _preflight_ci_parity_resume(
     # invariant — `ci-parity-skip-ci-parity-during-awaiting-preserves-artifacts`).
     if opts.skip_ci_parity:
         _skip_ci_parity(state, app_check_required)
-        _finish_or_hold(opts, state, app_check_required)
+        _finish_or_hold(state, app_check_required, head_sha=head_sha)
         state["last_summary"] = (
             "ci-parity: skipped from awaiting_ci_parity (--skip-ci-parity)"
         )
         _persist_state(opts, state)
         return _terminal_result(
-            state, "ci-parity skipped from awaiting_ci_parity (--skip-ci-parity)"
+            opts,
+            state,
+            "ci-parity skipped from awaiting_ci_parity (--skip-ci-parity)",
         )
 
     result_path = _ci_parity_result_path(opts, plan_id)
@@ -1985,7 +2068,9 @@ def _preflight_ci_parity_resume(
                 request=request,
             )
         # Sub-case 1: consume.
-        outcome = _consume_ci_parity_result(opts, state, report, app_check_required)
+        outcome = _consume_ci_parity_result(
+            opts, state, report, app_check_required, head_sha=head_sha
+        )
         _move_result_to_consumed(result_path)
         return outcome
 
@@ -2000,7 +2085,9 @@ def _preflight_ci_parity_resume(
         if _ci_parity_request_validation_error(request, report) is None:
             # TOCTOU recovery: another process consumed the file already.
             # Apply the canonical consume path, skip the move (already moved).
-            return _consume_ci_parity_result(opts, state, report, app_check_required)
+            return _consume_ci_parity_result(
+                opts, state, report, app_check_required, head_sha=head_sha
+            )
 
     # Sub-case 5: truly absent. Increment counter and re-emit (or handback).
     state["ci_parity_missing_resume_count"] = (
@@ -2741,11 +2828,17 @@ def _handback(
 
 
 def _ci_parity_already_consumed(
-    opts: ConductOptions, state: dict, app_check_required: bool
+    opts: ConductOptions,
+    state: dict,
+    app_check_required: bool,
+    *,
+    head_sha: str | None,
 ) -> ConductResult:
-    _finish_or_hold(opts, state, app_check_required)
+    _finish_or_hold(state, app_check_required, head_sha=head_sha)
     _persist_state(opts, state)
-    return _terminal_result(state, "All phases complete (ci-parity already consumed)")
+    return _terminal_result(
+        opts, state, "All phases complete (ci-parity already consumed)"
+    )
 
 
 def conduct(opts: ConductOptions) -> ConductResult:
@@ -2755,9 +2848,10 @@ def conduct(opts: ConductOptions) -> ConductResult:
     Tests drive multi-phase runs by re-invoking with ``resume=True``.
     """
     _validate_options(opts)
-    pre = run_preflight(opts)
-    if pre is not None:
-        return pre
+    if not opts.resume:
+        pre = run_preflight(opts)
+        if pre is not None:
+            return pre
 
     sp = _state_path(opts)
     try:
@@ -2772,6 +2866,12 @@ def conduct(opts: ConductOptions) -> ConductResult:
         )
     lock = StateLock(str(sp.with_suffix(sp.suffix + ".lock")))
     with lock:
+        if opts.resume:
+            # Under the lock, because the saved app check decides whether a
+            # resume may refresh the review marker.
+            pre = run_preflight(opts)
+            if pre is not None:
+                return pre
         try:
             state = _load_or_init_state(opts)
         except LegacyStateMigrationError as exc:
@@ -2790,7 +2890,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
             )
         plan_text = opts.plan_path.read_text()
         all_phases = parse_phases(plan_text)
-        app_check_required = _app_check_required(opts, plan_text)
+        app_check_required = parse_app_check(plan_text) == "required"
         phases, prefix_error = _phase_window(state, all_phases)
 
         if opts.resume and not _state_path_matches_plan(state, opts):
@@ -2814,20 +2914,22 @@ def conduct(opts: ConductOptions) -> ConductResult:
             state["plan_content_hash"] = compute_plan_hash(opts.plan_path)
 
         phases_done = len(phases) <= len(state.get("completed_phases") or [])
-        if state.get("status") == "awaiting_ci_parity":
-            if not (opts.resume or opts.skip_ci_parity):
-                return _awaiting_ci_parity_needs_resume_result(state)
-            if phases_done and opts.skip_ci_parity:
-                return _preflight_ci_parity_resume(opts, state, app_check_required)
+        if state.get("status") == "awaiting_ci_parity" and not (
+            opts.resume or opts.skip_ci_parity
+        ):
+            return _awaiting_ci_parity_needs_resume_result(state)
 
-        if app_check_required:
-            _prepare_app_check(opts, state, phases_done=phases_done)
+        head_sha = None
         ci_settled = False
-        if app_check_is_open(state):
+        if app_check_required:
+            head_sha = _head_sha(opts.repo_root)
+            _prepare_app_check(state, phases_done=phases_done, head_sha=head_sha)
             opts, ci_settled = _reopen_ci_parity_for_app_check(
-                opts, state, phases_done=phases_done
+                opts, state, phases_done=phases_done, head_sha=head_sha
             )
-        if opts.resume or app_check_is_open(state):
+        else:
+            state.pop("app_check", None)
+        if opts.resume or app_check_required:
             _persist_state(opts, state)
 
         # A ci-parity request is made only when every phase is done, so it
@@ -2838,13 +2940,17 @@ def conduct(opts: ConductOptions) -> ConductResult:
         # skipped only while the window is finished.
         if state.get("status") == "awaiting_ci_parity":
             if phases_done:
-                return _preflight_ci_parity_resume(opts, state, app_check_required)
+                return _preflight_ci_parity_resume(
+                    opts, state, app_check_required, head_sha=head_sha
+                )
             _withdraw_ci_parity_request(state)
             if not opts.skip_ci_parity:
                 opts = replace(opts, run_ci_parity=True)
 
-        if ci_settled:
-            return _ci_parity_already_consumed(opts, state, app_check_required)
+        if ci_settled and app_check_is_open(state):
+            return _ci_parity_already_consumed(
+                opts, state, app_check_required, head_sha=head_sha
+            )
 
         # Legacy non-autonomous ci-parity dispatch: if all phases are already
         # complete from a prior run AND the gate has not yet fired, dispatch
@@ -2852,7 +2958,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
         if (
             len(state.get("completed_phases", [])) >= len(phases)
             and len(phases) >= 0
-            and not state.get("ci_parity_dispatched")
+            and (not state.get("ci_parity_dispatched") or app_check_is_open(state))
             and (
                 opts.autonomous
                 or opts.run_ci_parity
@@ -2860,7 +2966,9 @@ def conduct(opts: ConductOptions) -> ConductResult:
                 or state.get("status") == "ci_failed"
             )
         ):
-            return _dispatch_ci_parity_if_eligible(opts, state, app_check_required)
+            return _dispatch_ci_parity_if_eligible(
+                opts, state, app_check_required, head_sha=head_sha
+            )
 
         # Entry-time advisory: list every unfinished phase with no resolvable
         # test command, so an autonomous run learns about a later commandless
@@ -2914,7 +3022,9 @@ def conduct(opts: ConductOptions) -> ConductResult:
                 # All phases done; fall through to ci-parity gate.
                 break
             phase = phases[completed_count]
+            head_sha = None
             _drop_app_check_pass(state)
+            state.pop("ci_parity_skipped", None)
             if state.get("ci_parity_request"):
                 _withdraw_ci_parity_request(state)
             state["status"] = "running"
@@ -2967,9 +3077,17 @@ def conduct(opts: ConductOptions) -> ConductResult:
         # production await. Idempotency: ``ci_parity_dispatched`` guards a
         # second invocation from re-dispatching (covered by
         # ``ci-parity-legacy-post-consume-resume-no-redispatch``).
-        if state.get("ci_parity_dispatched") and state.get("status") == "complete":
-            return _ci_parity_already_consumed(opts, state, app_check_required)
-        return _dispatch_ci_parity_if_eligible(opts, state, app_check_required)
+        if ci_settled or (
+            not app_check_required
+            and state.get("ci_parity_dispatched")
+            and state.get("status") == "complete"
+        ):
+            return _ci_parity_already_consumed(
+                opts, state, app_check_required, head_sha=head_sha
+            )
+        return _dispatch_ci_parity_if_eligible(
+            opts, state, app_check_required, head_sha=head_sha
+        )
 
 
 def _retry_after_hook_failure(
@@ -3114,14 +3232,20 @@ def pause_phase(opts: ConductOptions) -> ConductResult:
 
 
 def abort_run(opts: ConductOptions) -> ConductResult:
-    """`--abort-run`: delete state plus any stale lockfile/lockdir. No git ops, no stash."""
+    """`--abort-run`: delete the state under its lock. No git ops, no stash."""
     sp = _state_path(opts)
     lockfile = sp.with_suffix(sp.suffix + ".lock")
     lockdir = sp.with_suffix(sp.suffix + ".lock.lockdir")
     try:
+        _ensure_safe_conduct_dir(opts.repo_root)
         _ensure_safe_fs_path(sp, expect_dir=False)
         _ensure_safe_fs_path(lockfile, expect_dir=False)
         _ensure_safe_fs_path(lockdir, expect_dir=True)
+        with StateLock(str(lockfile)):
+            sp.unlink(missing_ok=True)
+            # Unlinked only while held: an acquirer that opened this inode
+            # sees that the path no longer names it and tries again.
+            lockfile.unlink(missing_ok=True)
     except UnsafeConductPathError as exc:
         return ConductResult(
             status="blocked",
@@ -3129,23 +3253,11 @@ def abort_run(opts: ConductOptions) -> ConductResult:
             summary="unsafe conduct state path",
             diagnostic=str(exc),
         )
-    if sp.exists() or lockfile.exists():
-        try:
-            with StateLock(str(lockfile)):
-                sp.unlink(missing_ok=True)
-                # Unlinked only while held: an acquirer that opened this inode
-                # sees that the path no longer names it and tries again.
-                lockfile.unlink(missing_ok=True)
-        except LockError:
-            return ConductResult(
-                status="blocked",
-                state={},
-                summary="lock held by active conduct run",
-                diagnostic="Retry after the active /conduct invocation exits.",
-            )
-    if lockdir.exists():
-        pid_file = lockdir / "pid"
-        if pid_file.exists():
-            pid_file.unlink()
-        lockdir.rmdir()
+    except LockError as exc:
+        return ConductResult(
+            status="blocked",
+            state={},
+            summary="conduct state lock unavailable",
+            diagnostic=str(exc),
+        )
     return ConductResult(status="aborted", state={}, summary="state deleted")

@@ -22,18 +22,18 @@ In production the conductor does NOT call runtime tools directly from inside the
 
 Conduct itself ensures `.conduct/` exists on the dispatch path (idempotent `mkdir -p`-style) — orchestrators do not have to.
 
-### CI debt under an open App Check
+### CI debt under a required App Check
 
-On `--resume` with an open App Check, conduct first settles what the gate still owes:
+When the plan requires the App Check, `--resume` first settles what the gate still owes, also when the app already passed:
 
-- Request outstanding, gate failed or schema error: owed. An outstanding request for the current HEAD and command stands. Otherwise conduct withdraws it and dispatches a new one.
-- Gate passed for the current HEAD and command, with every phase done: the result still holds. Conduct does not run CI again and returns `run_app_check`.
+- Request outstanding, gate failed, no result after three resumes, or schema error: owed. An outstanding request for the current HEAD and command stands. Otherwise conduct withdraws it and dispatches a new one.
+- Gate passed for the current HEAD and command, with every phase done: the result still holds. Conduct does not run CI again.
 - Gate passed for an older HEAD, a different `--ci-cmd`, or with unfinished phases: owed.
-- Gate skipped or never requested: not owed. `--skip-ci-parity` clears the debt.
+- Gate skipped (`ci_parity_skipped`) or never requested: not owed.
 
-The debt, with any `--ci-cmd` override, is saved in `app_check.ci_parity_owed` before the request is withdrawn. It stays until CI reports a new result or the gate is skipped.
+Dispatch saves the debt, with any `--ci-cmd` override, in `app_check.ci_parity_owed` before it looks for an entrypoint. The debt stays until CI reports a new result or the gate is skipped, so a plain `--resume` cannot finish the run before that. `--skip-ci-parity` clears it once every phase is done. A run saved before `ci_parity_skipped` existed owes any gate that it requested and that has no valid pass.
 
-If HEAD moves while a gate runs in the same turn, its pass is not used: conduct blocks with the debt saved.
+Conduct offers the App Check only for the commit whose CI result it accepted. If HEAD moves while a gate runs in the same turn, its pass is not used: conduct blocks with the debt saved.
 
 ### Five-sub-case preflight on `--resume`
 
