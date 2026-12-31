@@ -36,6 +36,7 @@ Schema:
   "status": "awaiting_user | running | paused | blocked | schema_error | complete | awaiting_ci_parity | ci_failed",
   "blocker": null,
   "ci_parity_skipped": true,
+  "ci_parity_owed": { "ci_cmd": null },
   "app_check": { "result": "pending", "head_sha": "<git HEAD>", "attempt_id": "<opaque id>" }
 }
 ```
@@ -63,11 +64,12 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 
 ### Fields introduced for the CI-parity gate (schema_version 2)
 
-- **`ci_parity_request`** — dict with `{plan_path, base_sha, head_sha, ci_entrypoint_kind, ci_cmd, repo_root, plan_id, request_written_at_unix}`. Written on dispatch; read back by preflight to validate the result file (`plan_id` + `request_written_at_unix` echo).
+- **`ci_parity_request`** — dict with `{plan_path, base_sha, head_sha, ci_entrypoint_kind, ci_cmd, repo_root, plan_id, request_written_at_unix}`. Written on dispatch; read back by preflight to validate the result file (`plan_id`, `request_written_at_unix`, `command_run` and `head_sha`).
 - **`ci_parity_request_written_at`** — float unix timestamp captured at dispatch. The result file must echo it as `request_written_at_unix`; its mtime is not checked.
 - **`ci_parity_result`** — parsed CI-parity JSON after consume. Persisted on both `passed` (status → `complete`, or `awaiting_user` for a required App Check) and `failed` (status → `ci_failed`) outcomes.
-- **`ci_parity_dispatched`** — bool flag preventing the gate from re-dispatching across `--resume` invocations after a successful consume. The single-dispatch invariant lives here.
+- **`ci_parity_dispatched`** — bool flag preventing the gate from re-dispatching across `--resume` invocations after a successful consume. The single-dispatch invariant lives here. A phase start clears the request, the result, the skip and this flag together. It leaves `false`, not an absent key, when an earlier gate was settled: a plan without the App Check field then applies `--max-phases` before the gate.
 - **`ci_parity_skipped`** — optional, `true` after `--skip-ci-parity` resolved the gate. A new CI request or a phase start removes it. No other field says that the user skipped the gate. Added without a version bump.
+- **`ci_parity_owed`** — optional, `{"ci_cmd": <override or null>}`. Set in the first state save of a run that asks for the gate (`--run-ci-parity` or `--autonomous`) on a plan that requires the App Check, and on `--resume` when such a plan has a requested gate without a valid pass for HEAD. Cleared only by an accepted CI pass for HEAD or by an explicit skip that takes effect. A phase start, a failed or invalid result, and turning the App Check off all keep it. No run finishes while it is set. Added without a version bump.
 - **`ci_parity_missing_resume_count`** — int counter for the five-sub-case absent path. Resets to 0 on ANY non-absent outcome (consume, TOCTOU recovery, stale-ignore, malformed). Hits handback at 3.
 
 ### Helpers cited by this contract
@@ -75,10 +77,11 @@ Completed-phase `tests` values are `passed` or `skipped`, with a `-but-rogue` su
 - `_check_iteration_bound` — single source of truth for `iteration_count += 1` and the stall/ceiling/legacy-cap check.
 - `_dispatch_ci_parity_if_eligible` — single entry point for the end-of-plan CI-parity gate; called from both the autonomous post-loop and the legacy non-autonomous early-return paths.
 - `_consume_ci_parity_result` — shared consume code path; identical state mutations from the test-injection seam and the production result-file path.
-- `start_app_check(opts, attempt_id)` and `finish_app_check(opts, attempt_id, outcome, reason=None)`: the only writers of an App Check result. Each takes the state lock, reloads the state and refuses unless `attempt_id` still owns the live run, so an aborted, restarted or resumed run is never overwritten. `start_app_check` prepares `.conduct/app-check/`, saves `started` and returns a new ID and the commit to check. `finish_app_check` takes `passed`, `failed` or `could not run`, with a reason for the last two only, removes `attempt_id` and `started`, and returns a `ConductResult`. A pass requires the same HEAD.
-- `app_check_passed(state, *, head_sha=None)` and `app_check_is_open(state)`: the one test for a pass, and its opposite for a required check. `app_check` holds `result` (`pending`, `passed`, `failed: <reason>` or `could not run: <reason>`). Any value but `passed`, or a `ci_parity_owed` entry, makes an open check. The field is absent when the plan requires no check. A new phase, a new HEAD or a failed CI-parity gate voids an earlier pass.
-- `_finish_or_hold` and `_terminal_result`: every healthy end of a run, also after `finish_app_check`. They set and return `complete` with the reviewer findings table, or hold the run as `awaiting_user`: with `run_app_check` for a new attempt, or with the resume command after a recorded problem.
-- `_reopen_ci_parity_for_app_check`: when the plan requires the check, keeps `ci_parity_owed` (with the `ci_cmd` override, or null) in the field until the gate has a new result or is skipped.
+- `start_app_check(opts, attempt_id)` and `finish_app_check(opts, attempt_id, outcome, reason=None)`: the only writers of an App Check result. Each takes the state lock, reloads the state and refuses unless `attempt_id` still owns the live run, so an aborted, restarted or resumed run is never overwritten. `start_app_check` prepares `.conduct/app-check/`, saves `started` and returns a new ID and the commit to check. `app_check_result_path(repo_root, attempt_id)` is that attempt's own result file, and `read_app_check_result` reads it. `finish_app_check` takes `passed`, `failed` or `could not run`, with a reason for the last two only, removes `attempt_id` and `started`, and returns a `ConductResult`. A pass requires the same HEAD.
+- `app_check_passed(state, *, head_sha=None)` and `app_check_is_open(state)`: the one test for a pass, and its opposite for a required check. `app_check` holds `result` (`pending`, `passed`, `failed: <reason>` or `could not run: <reason>`). Any value but `passed` makes an open check. Neither looks at CI. The field is absent when the plan requires no check. A new phase, a new HEAD or a failed CI-parity gate voids an earlier pass.
+- `_finish_or_hold` and `_terminal_result`: every healthy end of a run, also after `finish_app_check`. `_finish_or_hold` is the one place that needs both no CI debt and an app check pass. They set and return `complete` with the reviewer findings table, or hold the run as `awaiting_user`: with `run_app_check` for a new attempt, or with the resume command after a recorded problem.
+- `_reopen_ci_parity`: decides on each run whether the gate is settled for HEAD, and sets `ci_parity_owed` when it is not.
+- `load_ci_parity_request(opts)` and `run_ci_parity(request, *, timeout=None)`: load the waiting request, run its command and write the report.
 - `_write_ci_parity_result(path, payload_text)` — conductor-owned adapter; orchestrators MUST use this for result-file persistence. Delegates to `_atomic_write_result_file`.
 - `_atomic_write_result_file(path, text)` — tmp-file write + `os.replace`. Crash-safe-vs-partial-write (preflight reads the file with `json.loads`).
 - `reviewer_findings_from_report(text, phase_position, phase_label)` — Step 7 reviewer report to a validated findings list, or `None`.

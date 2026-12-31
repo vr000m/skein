@@ -75,7 +75,7 @@ conduct --abort-run <plan-path>
 | `--no-progress-detection` | Disable stall detection (signatures are still computed for state-file inspection but never counted as stalls). Default off. |
 | `--autonomous` | Walk every unfinished phase in a single process under one state-lock acquisition. Hard-stops still hand back (Step 9b). Default off → one phase per `--resume`. |
 | `--max-phases N` | Cap on total phases walked in autonomous mode. Hard-stops with blocker `max_phases ceiling hit (N)` when the post-commit completed-phase count reaches `N`. Unset → effectively `len(parsed_phases) + 1` (no cap fires on a healthy run). |
-| `--run-ci-parity` | Enable the end-of-plan CI-parity gate explicitly (implied by `--autonomous`). Detects `just ci` → `make ci` → `npm run ci` → `cargo test --all`. Workflows are intentionally dropped from detection. |
+| `--run-ci-parity` | Enable the end-of-plan CI-parity gate explicitly (implied by `--autonomous`). The main runtime runs it with `run_ci_parity`, which writes the tested commit to the report. Detects `just ci` → `make ci` → `npm run ci` → `cargo test --all`. Workflows are intentionally dropped from detection. |
 | `--ci-cmd CMD` | Override the detected CI entrypoint for the parity gate. Any shell command. Bypasses detection entirely. |
 | `--skip-ci-parity` | Short-circuit the parity gate. Once every phase is done, the run finishes with a skip summary, or goes on to a required App Check. Any result file stays on disk. |
 
@@ -91,7 +91,7 @@ Before any phase runs, validate:
 
 For each unfinished phase, execute steps 1–9. Acquire the state-file lock before any state mutation.
 
-**On entering a phase**: save `running` with no blocker, drop any earlier App Check pass and withdraw a CI request made before this phase. Clear a recorded CI skip and keep any CI debt. Reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to 0 only when `current_phase_title` differs from the phase title (absent counts as different). Persist before Step 1. A resumed phase with the same title keeps its counters. The fix-loop cap is per-phase, not per-run; without this reset, phase N starts already counting iterations spent on phase N−1 and the cap fires prematurely.
+**On entering a phase**: save `running` with no blocker, drop any earlier App Check pass and withdraw a CI request made before this phase. Clear the gate's request, result and flags together, and keep any CI debt. Reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to 0 only when `current_phase_title` differs from the phase title (absent counts as different). Persist before Step 1. A resumed phase with the same title keeps its counters. The fix-loop cap is per-phase, not per-run; without this reset, phase N starts already counting iterations spent on phase N−1 and the cap fires prematurely.
 
 <!-- BEGIN REFERENCE: references/phase-loop.md -->
 **At the start of every phase, make sure you hold the text of [references/phase-loop.md](references/phase-loop.md); Read it if you do not.** The steps in order:
@@ -112,7 +112,7 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 - Implied on by `--autonomous`.
 - Opt-in on legacy runs via `--run-ci-parity`.
-- Short-circuited by `--skip-ci-parity` (finishes with a skip summary; preserves the request and any on-disk result file). Conduct records the skip in `ci_parity_skipped`. With a required App Check, the skip also clears CI debt and withdraws the request.
+- Short-circuited by `--skip-ci-parity` (finishes with a skip summary; preserves the request and any on-disk result file). Conduct records the skip in `ci_parity_skipped`. An explicit skip clears CI debt. With a required App Check or a debt, it also withdraws the request.
 
 <!-- BEGIN REFERENCE: references/ci-parity.md -->
 ### Dispatch and resume protocol
@@ -124,13 +124,13 @@ After the final phase boundary commit, the conductor can dispatch a one-shot CI-
 
 When conduct loads the plan under the state lock, it reads the reviewed `**App Check:**` header field (values `none | required`, default `none`) once. Use that value after the CI-parity gate resolves (or is skipped/not activated), and before the `review-gauntlet` auto-chain.
 
-- **Absent field or `none`**: skip the check. Nothing changes.
+- **Absent field or `none`**: skip the check. Settle any outstanding CI debt before completing.
 - **`required`**: run the changed app and confirm that the change works in it. Continue only when the result is `passed`. A `failed` or `could not run` result hands back as `awaiting_user`, also under `--autonomous`, and is never folded into `complete`. The conductor holds the run for it: `status` is `awaiting_user`, `blocker` is `app check pending` and `next_action` is `run_app_check` until you record a result.
 - **Any other value**: treat it like `none` and print a one-line warning that names the value and its line.
 
-The header is every line above the review marker and above the first line that starts with `## `. Every field there counts, also in a comment, a fence or a list, and `required` wins. If the fields disagree, print a warning with their lines and values. To turn the check off, the user sets the field to `none` and resumes with a valid review marker: a resume does not refresh the marker over that edit.
+The header is every line above the review marker and above the first line that starts with `## `. Every field there counts, also in a comment, a fence, a quote or a list, and `required` wins. Conduct warns with the line number when a line names the field in a form that it does not read. If the fields disagree, print a warning with their lines and values. To turn the check off, the user sets the field to `none` and resumes with a valid review marker: a resume does not refresh the marker over that edit.
 
-It fires only where conduct would otherwise finish: never between phases, on a hard stop or on `ci_failed`. If the plan also selects `review-gauntlet`, record the pass only after the gauntlet returns clean. If the gauntlet committed fixes, resume to settle CI parity and run the check once more on the new HEAD first, and do not start the gauntlet again for that. A session that stops in between then resumes with an open check.
+It fires only where conduct would otherwise finish: never between phases, on a hard stop or on `ci_failed`. If the plan also selects `review-gauntlet`, record the pass only after the gauntlet returns clean. If the gauntlet committed fixes, resume to settle CI parity and run the check once more on the new HEAD first, and in the same session do not start the gauntlet again for that. Conduct does not store that the gauntlet came back clean: a new session that resumes an open check runs the gauntlet again.
 
 The pass is bound to HEAD: `_finish_or_hold` ends the run only over a pass for the commit that it hands back, and never while CI is owed. Record results only through the locked recorder in the reference, never by editing state.
 

@@ -91,7 +91,8 @@ _ROLE_SPEC: dict[str, RoleSpec] = {
     # CI-parity worker (Phase 3 end-of-plan gate). The conductor compares
     # ``plan_id`` and ``request_written_at_unix`` against the request stored
     # in state to detect stale result files; mismatched values are handled at
-    # the preflight layer, not here. Optional fields (``duration_seconds``,
+    # the preflight layer, not here. So is ``head_sha``, which is absent from
+    # the report of an older runner. Optional fields (``duration_seconds``,
     # ``last_2000_bytes_of_output``, ``summary``) are accepted but not
     # enforced — the conductor cares structurally about ``status``.
     "ci-parity": RoleSpec(
@@ -174,6 +175,8 @@ def validate_report(obj: dict[str, Any], expected_role: str) -> None:
             raise SchemaError(
                 f"ci-parity status must be 'passed' or 'failed', got {status_field!r}"
             )
+        if not isinstance(obj.get("head_sha", ""), str):
+            raise SchemaError("ci-parity head_sha must be a string")
     # Positive conditional, not an early return: a role with no flag schema
     # still falls through to any check appended below this block in the
     # future, instead of silently exempting reviewer/ci-parity from it.

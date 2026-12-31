@@ -16,24 +16,51 @@ The gate resolves the CI command in this order. Workflows under `.github/workflo
 In production the conductor does NOT call runtime tools directly from inside the Python helper. Dispatch is main-runtime-orchestrated through a single result-persistence adapter, in this sequence:
 
 1. The conductor computes `plan_id = sha1(abs(plan_path))[:12]` via `_compute_cross_runtime_plan_id`, sets `state["ci_parity_request"]` (with `plan_id` and a `request_written_at_unix` timestamp), `state["ci_parity_request_written_at"]`, initialises `state["ci_parity_missing_resume_count"] = 0`, sets `state["status"] = "awaiting_ci_parity"`, persists state, releases the lock by exiting `with lock:`, and returns `ConductResult(status="awaiting_ci_parity", next_action="dispatch_ci_parity", request=<dict>)`.
-2. The main runtime orchestrator executes `request["ci_cmd"]` directly from `request["repo_root"]`, captures the numeric exit code, duration, and combined output, and derives `status` from the exit code (`0` → `passed`, non-zero/timeout/error → `failed`). An LLM worker may summarize already-captured output, but it must not be the authority for pass/fail.
-3. The orchestrator MUST persist the JSON report to `<repo-root>/.conduct/ci-parity-result-<plan-id>.json` via the conductor-owned `_write_ci_parity_result(path, payload_text)` adapter. The report is one fenced ` ```json ` block with these keys: `role` (`"ci-parity"`), `schema_version`, `plan_id`, `request_written_at_unix`, `status` (`"passed"` or `"failed"`) and `command_run`. `schema_version` is `1`. Copy `plan_id` and `request_written_at_unix` from the request, and its `ci_cmd` as `command_run`. The adapter writes to a tmp path then `os.replace` (atomic on POSIX). **Do NOT cite `_safe_write_text` here** — that helper is reserved for state-file writes and skips the adapter's `.conduct/` containment check.
+2. The main runtime orchestrator runs the command under Run the CI command below. It loads the live request from the plan's state file and runs `request["ci_cmd"]` in `request["repo_root"]`.
+3. `run_ci_parity(request, timeout=None)` has no time limit by default. It reads `git rev-parse HEAD` immediately before the CI command and again after it. If they differ, it writes no result and the command exits nonzero with `HEAD changed during CI parity; no result was written`. Otherwise it writes the report to `<repo-root>/.conduct/ci-parity-result-<plan-id>.json` through `_write_ci_parity_result(path, payload_text)`. The report is one fenced ` ```json ` block with these keys: `role` (`"ci-parity"`), `schema_version` (`1`), `plan_id`, `request_written_at_unix`, `head_sha` (the commit that the runner read), `status` (`"passed"` or `"failed"`, from the exit code alone) and `command_run`. An LLM worker may summarize already-captured output, but it must not be the authority for pass/fail. The adapter writes to a tmp path then `os.replace` (atomic on POSIX). **Do NOT cite `_safe_write_text` here** — that helper is reserved for state-file writes and skips the adapter's `.conduct/` containment check.
 4. The orchestrator re-invokes `/conduct` with `--resume <plan>`. Preflight observes `awaiting_ci_parity` and runs the five-sub-case branch below.
 
 Conduct itself ensures `.conduct/` exists on the dispatch path (idempotent `mkdir -p`-style) — orchestrators do not have to.
 
+### Run the CI command
+
+From the repository root, with the shell-quoted plan path. The command prints the path of the result file. A full CI run can take more than an hour: start it with `run_in_background` and wait until it exits.
+
+```bash
+[[ "${CLAUDE_PLUGIN_ROOT}" == /* && -d "${CLAUDE_PLUGIN_ROOT}/skills" ]] || { echo "CLAUDE_PLUGIN_ROOT: not set to the plugin root; see SKILL.md" >&2; exit 1; }
+PLAN_PATH='<plan path>'
+python3 -P -c '
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from conductor import ConductOptions, load_ci_parity_request, run_ci_parity
+
+opts = ConductOptions(plan_path=Path(sys.argv[2]), repo_root=Path.cwd(), spawn=lambda _: "")
+try:
+    result_path = run_ci_parity(load_ci_parity_request(opts))
+except (OSError, RuntimeError, ValueError) as exc:
+    sys.exit(str(exc))
+print(result_path)
+' "${CLAUDE_PLUGIN_ROOT}/skills/conduct" "$PLAN_PATH"
+```
+
+Do not set `PYTHONPATH` for this command: the CI command inherits it, and conduct's modules have common names such as `schema` and `parser`.
+
 ### CI debt under a required App Check
 
-When the plan requires the App Check, `--resume` first settles what the gate still owes, also when the app already passed:
+When the plan requires the App Check, a gate that was asked for is owed until it is settled. The debt is the top-level state field `ci_parity_owed`, with the `--ci-cmd` override or null. A run that asks for the gate (`--run-ci-parity` or `--autonomous`) saves it in its first state save, before any phase runs. Phase entry withdraws the request and the result but keeps the debt. While it is set, a plain `--resume` with every phase done dispatches the gate, also when the app already passed and also when the field now says `none`.
+
+`--resume` first settles what the gate still owes:
 
 - Request outstanding, gate failed, no result after three resumes, or schema error: owed. An outstanding request for the current HEAD and command stands. Otherwise conduct withdraws it and dispatches a new one.
 - Gate passed for the current HEAD and command, with every phase done: the result still holds. Conduct does not run CI again.
 - Gate passed for an older HEAD, a different `--ci-cmd`, or with unfinished phases: owed.
-- Gate skipped (`ci_parity_skipped`) or never requested: not owed.
+- Gate skipped (`ci_parity_skipped`) or never requested: not owed, until a run asks for the gate again.
 
-Dispatch saves the debt, with any `--ci-cmd` override, in `app_check.ci_parity_owed` before it looks for an entrypoint. The debt stays until CI reports a new result or the gate is skipped, so a plain `--resume` cannot finish the run before that. `--skip-ci-parity` clears it once every phase is done. A run saved before `ci_parity_skipped` existed owes any gate that it requested and that has no valid pass.
+Only an accepted pass for HEAD, or `--skip-ci-parity` once every phase is done, clears the debt. A failed or invalid result keeps it. A run saved before these fields existed owes any gate that it requested and that has no valid pass, once its plan requires the check. A plan that never required the check never gets the field.
 
-Conduct offers the App Check only for the commit whose CI result it accepted. If HEAD moves while a gate runs in the same turn, its pass is not used: conduct blocks with the debt saved.
+Conduct offers the App Check only for the commit whose CI result it accepted. If HEAD moves while a gate runs in the same turn, its pass is not used: conduct blocks and the debt stays.
 
 ### Five-sub-case preflight on `--resume`
 
@@ -41,10 +68,10 @@ Use Suggested Conduct Commands in `SKILL.md` for every handback command. Before 
 
 When state status is `awaiting_ci_parity`, preflight computes `result_path = <repo-root>/.conduct/ci-parity-result-<plan-id>.json` and branches:
 
-1. **Present + regular non-symlink + valid + matches state** (parses, schema OK, `plan_id` matches, `request_written_at_unix` echoed back matches `state["ci_parity_request"]["request_written_at_unix"]`, `command_run` matches the stored `ci_cmd`) → call `_consume_ci_parity_result(state, opts, report)`. On `passed`: finish through `_finish_or_hold` (`status=complete`, or `awaiting_user` for a required App Check), append summary. On `failed`: `status=ci_failed`, persist `ci_parity_result`, set blocker, handback. Move the file to `ci-parity-result-<plan-id>.consumed-<unix>.json` for post-mortem.
-2. **Present but stale** (any of: `plan_id` disagrees, `request_written_at_unix` field mismatches state, `command_run` mismatches state) → ignore the file, re-emit `awaiting_ci_parity` with the same request (idempotent re-dispatch).
+1. **Present + regular non-symlink + valid + matches state** (parses, schema OK, `plan_id` matches, `request_written_at_unix` echoed back matches `state["ci_parity_request"]["request_written_at_unix"]`, `command_run` matches the stored `ci_cmd`, `head_sha` equals the request's `head_sha`) → call `_consume_ci_parity_result(state, opts, report)`. On `passed`: finish through `_finish_or_hold` (`status=complete`, or `awaiting_user` for a required App Check), append summary. On `failed`: `status=ci_failed`, persist `ci_parity_result`, set blocker, handback. Move the file to `ci-parity-result-<plan-id>.consumed-<unix>.json` for post-mortem. A report without `head_sha` comes from an older runner. It matches only when the plan requires no App Check and has no CI debt.
+2. **Present but stale** (any of: `plan_id` disagrees, `request_written_at_unix` field mismatches state, `command_run` or `head_sha` mismatches state, or a required `head_sha` is missing) → ignore the file and re-emit `awaiting_ci_parity` with the same request (idempotent re-dispatch). The summary names the field that did not match. When `head_sha` does not match because HEAD has left the requested commit, no later report could match either, so the re-emitted request names the current HEAD.
 3. **Present but unreadable, symlink/non-regular, over the size cap, malformed, or schema-invalid** (including a report the JSON parser rejects, such as one with an integer past Python's digit limit or nesting past the recursion limit, a report holding NaN, an infinite number such as `1e309` or a lone surrogate, which the state file cannot store, or one larger than 64 KiB as indented state JSON, which would push the state file past the loader's 1 MiB read cap) → `status=schema_error`, blocker `ci-parity result file malformed/unreadable at <path>`, file preserved for inspection.
-4. **Absent active file BUT matching `.consumed-<unix>.json` exists** whose `plan_id`, `request_written_at_unix`, and `command_run` match state's request → TOCTOU recovery: another `--resume` consumed the file already. Run `_consume_ci_parity_result` against the consumed file's payload (canonical state mutation); skip the move (the file is already at the consumed name).
+4. **Absent active file BUT matching `.consumed-<unix>.json` exists** that passes the same checks as sub-case 1 → TOCTOU recovery: another `--resume` consumed the file already. Run `_consume_ci_parity_result` against the consumed file's payload (canonical state mutation); skip the move (the file is already at the consumed name).
 5. **Absent** (no consumed match) → `state["ci_parity_missing_resume_count"] += 1`. At ≥3 → handback with blocker `ci-parity result file missing after 3 resume attempts; pass --skip-ci-parity to abandon gate`. Else re-emit `awaiting_ci_parity` with the same request.
 
 **Missing-counter reset rule.** The `ci_parity_missing_resume_count` resets to 0 on *any* non-absent preflight outcome — present-and-consumed (sub-case 1), TOCTOU recovery (sub-case 4), present-but-stale (sub-case 2), or present-but-malformed (sub-case 3). "Consecutive" therefore means "consecutive absent observations, uninterrupted by any other outcome"; a stale-then-absent sequence does not progress toward the 3-strike handback.

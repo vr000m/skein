@@ -92,12 +92,7 @@ class StateLock:
             fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o644)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
-                # A previous holder may have unlinked this inode since the open.
-                try:
-                    named = self.path.stat(follow_symlinks=False)
-                except FileNotFoundError:
-                    continue
-                if not os.path.samestat(os.fstat(fd), named):
+                if not _still_named(self.path, fd):
                     continue
                 os.ftruncate(fd, 0)
                 os.write(fd, f"{os.getpid()}\n".encode())
@@ -130,6 +125,15 @@ class StateLock:
             raise
 
 
+def _still_named(path: Path, fd: int) -> bool:
+    """False when a previous holder unlinked this inode since the open, so its
+    lock says nothing about the current lockfile."""
+    try:
+        return os.path.samestat(os.fstat(fd), path.stat(follow_symlinks=False))
+    except FileNotFoundError:
+        return False
+
+
 def _read_lockdir_pid(lockdir: Path) -> int | None:
     pid_file = lockdir / "pid"
     if lockdir.is_symlink() or pid_file.is_symlink() or not pid_file.is_file():
@@ -158,17 +162,21 @@ def _cli_status(path: str) -> int:
     if fcntl is None:
         lockdir = lock_path.with_suffix(lock_path.suffix + ".lockdir")
         return 1 if lockdir.exists() or lockdir.is_symlink() else 0
-    if not lock_path.exists():
-        return 0
-    fd = os.open(str(lock_path), os.O_RDWR)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
-        fcntl.flock(fd, fcntl.LOCK_UN)  # type: ignore[union-attr]
-        return 0
-    except OSError:
-        return 1
-    finally:
-        os.close(fd)
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_RDWR)
+        except FileNotFoundError:
+            return 0
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
+                held = 0
+            except OSError:
+                held = 1
+            if _still_named(lock_path, fd):
+                return held
+        finally:
+            os.close(fd)
 
 
 def main(argv: list[str]) -> int:
