@@ -29,15 +29,33 @@ pass() {
 }
 
 # --- 1. Idempotency: re-running the bundler against an in-sync tree no-ops ---
-if command -v git >/dev/null 2>&1 && git -C "$ROOT_DIR" rev-parse >/dev/null 2>&1; then
-	bash "$SRC/bundle-appliers.sh" >/dev/null
-	if git -C "$ROOT_DIR" diff --quiet -- 'plugins/skein/skills/*/scripts' 'plugins/skein-codex/skills/*/scripts'; then
-		pass "idempotency (re-bundle produced no diff)"
-	else
-		fail "idempotency (re-bundle changed the working tree; canonical edits not committed?)"
+# The bundler runs in a scratch root, never in this checkout: it replaces every
+# bundled file and deletes strays, while the other groups of `just ci-parallel`
+# read the same tree.
+exec_files() (
+	cd "$1" && find . -type f -perm -u+x -not -path '*/__pycache__/*' | LC_ALL=C sort
+)
+rebundle_root="$(mktemp -d)"
+trap 'rm -rf "$rebundle_root"' EXIT
+rsync -a --exclude __pycache__ "$SRC/" "$rebundle_root/scripts/"
+bash "$rebundle_root/scripts/bundle-appliers.sh" >/dev/null
+rebundled=0
+rebundle_drift=""
+for fresh in "$rebundle_root"/plugins/*/skills/*/scripts; do
+	[[ -d "$fresh" ]] || continue
+	rebundled=$((rebundled + 1))
+	rel="${fresh#"$rebundle_root"/}"
+	if [[ ! -d "$ROOT_DIR/$rel" ]] ||
+		! diff -r -x __pycache__ "$fresh" "$ROOT_DIR/$rel" >/dev/null ||
+		[[ "$(exec_files "$fresh")" != "$(exec_files "$ROOT_DIR/$rel")" ]]; then
+		rebundle_drift="$rebundle_drift $rel"
 	fi
+done
+rm -rf "$rebundle_root"
+if [[ "$rebundled" -gt 0 && -z "$rebundle_drift" ]]; then
+	pass "idempotency (re-bundle produced no diff)"
 else
-	echo "SKIP: idempotency (not a git work tree)"
+	fail "idempotency (re-bundle would change the tree; run just bundle-appliers):$rebundle_drift"
 fi
 
 # --- 2. Byte-identity: canonical vs every bundled copy, all mirrors ---------
