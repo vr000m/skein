@@ -1943,12 +1943,16 @@ rm -rf "$g8_dir" "$g8_dir2"
 # JSON file in an attacker-chosen user-writable directory) -- the asymmetry
 # inside one change set is the point.
 #
-# The fixture is built INSIDE the repo worktree on purpose: the guard's
-# parent walk is deliberately bounded to the worktree (a checkout is the only
-# way this symlink appears), so a fixture in $TMPDIR would exercise the
-# bounded, early-return path instead of the real one.
+# The fixture is a scratch REPO on purpose: the guard's parent walk is
+# deliberately bounded to the worktree (a checkout is the only way this
+# symlink appears), so a bare directory in $TMPDIR would exercise the
+# bounded, early-return path instead of the real one. It is not built in this
+# checkout: test-just-push.sh, which `just ci-parallel` runs beside this
+# suite, lists the checkout's untracked files and then copies them.
 # ---------------------------------------------------------------------------
-g12_base="$ROOT_DIR/.gauntlet-g12-fixture.$$"
+g12_base="$(mktemp -d "${TMPDIR:-/tmp}/gauntlet-g12.XXXXXX")"
+TMP_DIRS+=("$g12_base")
+git init -q "$g12_base"
 mkdir -p "$g12_base/run" "$g12_base/outside"
 ln -s "$g12_base/outside" "$g12_base/run/.gauntlet"
 g12_ledger="$g12_base/run/.gauntlet/ledger.json"
