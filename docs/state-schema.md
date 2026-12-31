@@ -274,6 +274,7 @@ ci_parity_missing_resume_count
 ci_parity_request
 ci_parity_request_written_at
 ci_parity_result
+ci_parity_skipped
 completed_phases
 completed_phases[].reviewer_findings
 current_phase_title
@@ -307,6 +308,7 @@ ci_parity_missing_resume_count
 ci_parity_request
 ci_parity_request_written_at
 ci_parity_result
+ci_parity_skipped
 completed_phases
 completed_phases[].reviewer_findings
 current_phase_title
@@ -357,13 +359,15 @@ schema_error
 
 `app_check` is optional and was added without a version bump. It is an object that exists while a plan's reviewed header says `**App Check:** required`. Its keys:
 
-- `result`: `passed`, `pending`, `failed: <behaviour>` or `could not run: <reason>`. Any value but `passed` means that the run is not finished, whatever `blocker` says. Readers test this key alone and ignore keys they do not know.
-- `head_sha`: the commit that the check was offered for, started on and passed on. Absent until conduct first offers the check. A `passed` record whose `head_sha` is absent or is not HEAD does not finish a run: the check starts again.
+- `result`: `pending`, `passed`, `failed: <reason>` or `could not run: <reason>`. Any value but `passed` means that the run is not finished, whatever `blocker` says. A `passed` record that also holds `ci_parity_owed` is not finished either. Readers test these two keys alone and ignore keys they do not know.
+- `head_sha`: the commit that the check was offered for, started on and passed on. Absent until conduct first offers the check. A `passed` record whose `head_sha` is absent or is not HEAD does not finish a run: the check starts again. The lock covers the state file, not Git, so HEAD can move after the last comparison. The record still names the commit that was checked, and the next `--resume` opens the check again.
 - `attempt_id`: an opaque ID, present while conduct offers the check or a session runs it. Starting the check replaces it, and a new offer replaces it again. Only the session that holds the current ID can record a result, under the state lock, so an aborted, restarted or resumed run refuses an old session's result.
 - `started`: `true` between the start of the check and its result.
-- `ci_parity_owed`: present while a CI-parity gate that was requested and not skipped still has to run: an object whose `ci_cmd` is the `--ci-cmd` value, or null when the command was detected. A `--resume` with an open check writes it when the last request is outstanding, failed or malformed, or passed for an older HEAD or a different command. It is removed when the gate reports a new result or `--skip-ci-parity` is given.
+- `ci_parity_owed`: present while a CI-parity gate that was requested and not skipped still has to run: an object whose `ci_cmd` is the `--ci-cmd` value, or null when the command was detected. Conduct writes it when it dispatches the gate, before it looks for an entrypoint. A `--resume` also writes it when the last request is outstanding, failed or malformed, or passed for an older HEAD or a different command, also after the app passed. It is removed when the gate reports a new result, or when `--skip-ci-parity` takes effect once every phase is done.
 
-A new phase, a new HEAD or a failed CI-parity gate removes a `passed` record.
+A new phase, a new HEAD or a failed CI-parity gate turns a `passed` record back to `pending`.
+
+`ci_parity_skipped` is optional and was added without a version bump. It is `true` after `--skip-ci-parity` resolved the CI-parity gate. A new CI request or a phase start removes it. In a file from before this field, a requested gate with no valid pass counts as owed when the plan requires the App Check.
 
 Statuses only a `ConductResult` carries, never written to state (`RESULT_ONLY_STATUSES`):
 
@@ -372,7 +376,7 @@ aborted
 preflight_fail
 ```
 
-Forward-compat rule: an absent version reads as 1. A non-integer `schema_version` differs by runtime: Codex refuses the file (`schema_version must be an int`) and treats an integer below 1 as 1; the Claude loader ignores a non-integer value and reads on, and its next save stamps 3. A version is an integer from 1 to 999999999999999 (15 digits, the gauntlet ledger's bound); a larger integer is not a version: neither runtime warns for it, and the next save stamps 3. A version of 1 or more outside the known set `{1, 2, 3}` warns once per process (`state file written by newer schema_version=<n>; reading known fields only`) and reads the known fields; a fresh `--resume` is a new process and warns again. Both runtimes preserve versions above 3 on save, so a later process warns again. A file carrying `incompatible_with_pre_vN` set truthy is refused by loaders that know the marker. Future versions add only optional fields or fields with documented safe defaults for older readers.
+Forward-compat rule: an absent version reads as 1. A non-integer `schema_version` differs by runtime: Codex refuses the file (`schema_version must be an int`) and treats an integer below 1 as 1; the Claude loader ignores a non-integer value and reads on, and its next save stamps 3. A version is an integer from 1 to 999999999999999 (15 digits, the gauntlet ledger's bound); a larger integer is not a version: neither runtime warns for it, and the next save stamps 3. A version of 1 or more outside the known set `{1, 2, 3}` warns once per process (`state file written by newer schema_version=<n>; reading known fields only`) and reads the known fields; a fresh `--resume` is a new process and warns again. Both runtimes preserve versions above 3 on save, so a later process warns again. A file carrying `incompatible_with_pre_vN` set truthy is refused by loaders that know the marker. Future versions add only optional fields or fields with documented safe defaults for older readers. `app_check` is a named exception: its meaning is required, but it is opt-in and mid-run downgrades are unsupported, so it does not write `incompatible_with_pre_vN`. An older conductor ignores an open check and can end the run `complete` without a pass.
 
 Downgrade: switching to an older conductor in the middle of a run is unsupported. A 0.16.1 writer that saves a v3 file does not reliably re-stamp the version: Claude 0.16.1 stamps `2` only when a `ci_parity_*` field exists, and neither 0.16.1 runtime drops unknown keys. A `schema_version` of 3 therefore does not guarantee `last_updated` is fresh.
 
