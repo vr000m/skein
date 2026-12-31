@@ -1833,12 +1833,24 @@ m1_pair() { # recovery current
 	done
 }
 M1_CUR=(none fd fc nonewt fdwt fcwt nonewf fdwf fcwf notpl)
-m1_pids=()
-for m1_r in none fd fc notpl; do
-	for m1_c in "${M1_CUR[@]}"; do
-		m1_pair "$m1_r" "$m1_c" >"$TMP/m1-$m1_r-$m1_c.log" 2>&1 &
-		m1_pids+=($!)
+# One worker per core, at most 8, each taking every m1_workers-th pair: all 40
+# pairs at once starve whatever else runs on the machine.
+m1_workers="$(getconf _NPROCESSORS_ONLN 2>/dev/null)"
+[[ "$m1_workers" =~ ^[1-9][0-9]*$ ]] || m1_workers=4
+((m1_workers <= 8)) || m1_workers=8
+m1_worker() { # worker-number
+	local r c i=0
+	for r in none fd fc notpl; do
+		for c in "${M1_CUR[@]}"; do
+			((i++ % m1_workers == $1)) || continue
+			(m1_pair "$r" "$c") >"$TMP/m1-$r-$c.log" 2>&1
+		done
 	done
+}
+m1_pids=()
+for ((m1_w = 0; m1_w < m1_workers; m1_w++)); do
+	m1_worker "$m1_w" &
+	m1_pids+=($!)
 done
 for m1_pid in "${m1_pids[@]}"; do wait "$m1_pid"; done
 m1_pass=0
