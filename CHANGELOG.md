@@ -8,6 +8,9 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `just ci-parallel [GROUP...]`: runs the CI groups side by side on one machine, each with its own log and `TMPDIR`. With no arguments it covers the same recipes as `just ci`.
 
 ### Changed
+- CI: `scripts/ci-select.sh` maps skills to the two slowest groups. A change that cannot affect `parity-release` (the `release` suites) or `gauntlet-c` (the `review-gauntlet` stop-rule suite) skips it, on pull requests, on pushes to `main` and in `just ci-normal`. Shared scripts and paths with no rule still select every group.
+- `just ci-normal` runs its groups side by side.
+- The re-sync round-trip check in `tests/release/test-scripts.sh` runs at most 8 jobs at once, not 40.
 - CI: the large-cluster check in `tests/gauntlet/test-root-cause-stop-rule.sh` runs under a small stack limit on Linux, so it goes over the command-line length limit with about 1,300 files, not 10,500. It took 15 of the 25 minutes of the slowest CI group.
 
 ## [0.19.0] - 2026-12-29

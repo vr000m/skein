@@ -381,7 +381,8 @@ ci-select *ARGS:
     ./scripts/ci-select.sh "$@"
 
 # Developer convenience: run the groups ci-select.sh picks for the working
-# tree against origin/main (fallback main), minus CI-only `extra` groups. An
+# tree against origin/main (fallback main), minus CI-only `extra` groups, side
+# by side through ci-parallel.sh. An
 # unresolvable base makes ci-select.sh select every group. Conduct runs `just
 # ci`, not this; a release checks for a green full CI run on the release SHA.
 ci-normal:
@@ -405,13 +406,20 @@ ci-normal:
         echo "ci-normal: ci-select.sh printed no groups" >&2
         exit 1
     fi
+    names=()
     for name in $selected; do
         if ci_group_extra "$name"; then
             echo "ci-normal: skipping CI-only group $name" >&2
             continue
         fi
-        just ci-group "$name"
+        names+=("$name")
     done
+    # ci-parallel.sh with no names would run every group.
+    if [ "${#names[@]}" -eq 0 ]; then
+        echo "ci-normal: only CI-only groups were selected" >&2
+        exit 1
+    fi
+    ./scripts/ci-parallel.sh "${names[@]}"
 
 # The full local gate, run like the CI matrix: every regular group at once, one
 # log each, so it takes about as long as the slowest group. Name groups to run

@@ -139,8 +139,8 @@ if git -C "$REPO" diff --quiet "$MV_BASE" "$MR" -- scripts/r.txt; then
 	fail "fixture: the merge did not carry the site/r.txt edit to scripts/r.txt"
 fi
 git -C "$REPO" checkout -q --detach "$M0"
-cmd_name=$'docs/x\n::error::forged'
-mkdir -p "$REPO/docs"
+cmd_name=$'other/x\n::error::forged'
+mkdir -p "$REPO/other"
 printf 'x\n' >"$REPO/$cmd_name"
 git -C "$REPO" add -A
 git -C "$REPO" commit -q -m "a path name holding a workflow command"
