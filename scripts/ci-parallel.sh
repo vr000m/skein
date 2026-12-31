@@ -63,7 +63,10 @@ trap 'stop 143' TERM
 run_group() {
 	local name="$1" start=$SECONDS rc=0
 	mkdir "$work/$name.tmp"
-	TMPDIR="$work/$name.tmp" just ci-group "$name" >"$work/$name.log" 2>&1 </dev/null || rc=$?
+	# No bytecode: a .pyc being renamed into plugins/ or scripts/ by one group
+	# fails a `cp -R` of that tree in another.
+	TMPDIR="$work/$name.tmp" PYTHONDONTWRITEBYTECODE=1 \
+		just ci-group "$name" >"$work/$name.log" 2>&1 </dev/null || rc=$?
 	if [ "$rc" -eq 0 ]; then
 		echo "ci-parallel: PASS $name ($((SECONDS - start))s)"
 	else

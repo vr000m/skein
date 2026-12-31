@@ -38,6 +38,7 @@ cat >"$BIN/just" <<'STUB'
 #!/bin/bash
 echo "$*" >>"$CTL/calls"
 echo "$TMPDIR" >>"$CTL/tmpdirs"
+echo "${PYTHONDONTWRITEBYTECODE:-unset}" >>"$CTL/bytecode"
 [ -d "$TMPDIR" ] || exit 9
 : >"$CTL/started-$2"
 if [ -f "$CTL/meet" ]; then
@@ -89,6 +90,11 @@ if [[ "$(sort -u "$CTL/tmpdirs" | grep -c .)" -eq "$(grep -c . <<<"$regular")" ]
 	pass "each group gets its own existing TMPDIR"
 else
 	fail "groups share a TMPDIR: $(cat "$CTL/tmpdirs")"
+fi
+if [[ "$(sort -u "$CTL/bytecode")" == 1 ]]; then
+	pass "no group writes Python bytecode into the shared checkout"
+else
+	fail "PYTHONDONTWRITEBYTECODE in the groups: $(sort -u "$CTL/bytecode")"
 fi
 if [[ -z "$(ls -A "$TMP")" ]]; then
 	pass "a green run leaves no scratch files"
