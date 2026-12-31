@@ -523,7 +523,7 @@ EOF
 	chmod +x "$dir/scripts/ci-select.sh"
 	{
 		just --justfile "$ROOT/justfile" --show ci-normal
-		printf '\nci-group $NAME:\n    #!/usr/bin/env bash\n    printf "%%s\\n" "$NAME" >> "$CALLS"\n    [ "$NAME" != "${STUB_FAIL:-}" ]\n'
+		printf '\nci-group $NAME:\n    #!/usr/bin/env bash\n    printf "%%s\\n" "$NAME" >> "$CALLS"\n    if [ -n "${STUB_HANG:-}" ]; then echo "$$" >> "$STUB_HANG"; exec sleep 300; fi\n    [ "$NAME" != "${STUB_FAIL:-}" ]\n'
 	} >"$dir/justfile"
 }
 
@@ -578,6 +578,32 @@ else
 		pass "ci-normal propagates a failing group"
 	else
 		fail "ci-normal swallowed a failing group (ran [$(calls)])"
+	fi
+
+	: >"$SCRATCH/hang"
+	STUB_OUT='core\nparity\n' STUB_HANG="$SCRATCH/hang" CALLS="$SCRATCH/calls" SELECT_ARGS="$SCRATCH/select-args" \
+		"$BASH" -c 'cd "$1" && exec just ci-normal' _ "$N" >"$SCRATCH/out" 2>&1 &
+	normal_pid=$!
+	tries=0
+	while [[ "$(grep -c . "$SCRATCH/hang" || true)" -lt 2 && "$tries" -lt 300 ]]; do
+		tries=$((tries + 1))
+		sleep 0.1
+	done
+	kill -TERM "$normal_pid"
+	wait "$normal_pid" 2>/dev/null || true
+	alive=""
+	while IFS= read -r child; do
+		tries=0
+		while kill -0 "$child" 2>/dev/null && [[ "$tries" -lt 50 ]]; do
+			tries=$((tries + 1))
+			sleep 0.1
+		done
+		if kill "$child" 2>/dev/null; then alive="$alive $child"; fi
+	done <"$SCRATCH/hang"
+	if [[ -z "$alive" && "$(grep -c . "$SCRATCH/hang")" -eq 2 ]]; then
+		pass "a TERM to just ci-normal stops the groups it started"
+	else
+		fail "TERM to just ci-normal: still running [$alive] out=$(cat "$SCRATCH/out")"
 	fi
 
 	STUB_OUT='core\n' STUB_RC=3 normal_run "$N"

@@ -419,7 +419,9 @@ ci-normal:
         echo "ci-normal: only CI-only groups were selected" >&2
         exit 1
     fi
-    ./scripts/ci-parallel.sh "${names[@]}"
+    # exec: just passes a TERM to this shell only, and ci-parallel.sh must get it
+    # to stop the groups.
+    exec ./scripts/ci-parallel.sh "${names[@]}"
 
 # The full local gate, run like the CI matrix: every regular group at once, one
 # log each, so it takes about as long as the slowest group. Name groups to run
