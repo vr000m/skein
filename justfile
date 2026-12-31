@@ -213,6 +213,7 @@ plugin-tests:
     bash tests/plugin/test_manifests.sh
     bash tests/plugin/test-lint-temp-paths.sh
     bash tests/plugin/test-fanout-slug-guard.sh
+    bash tests/plugin/test-fanout-permission-mode.sh
     bash tests/plugin/test-fanout-slug-guard-codex.sh
     bash tests/plugin/test-count-added-comments.sh
     bash tests/plugin/test-check-decisions.sh

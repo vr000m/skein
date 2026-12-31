@@ -81,7 +81,9 @@ RECORD_FUNCTIONS=(
 
 # Functions deliberately allowed to differ between the mirrors. Any other
 # column-zero function in either copy must be in RECORD_FUNCTIONS.
-EXEMPT_FUNCTIONS=(usage cmd_spawn cmd_cancel)
+# command_supports_auto_mode and session_permission_mode are Claude-only: Codex
+# workers have no such mode.
+EXEMPT_FUNCTIONS=(usage cmd_spawn cmd_cancel command_supports_auto_mode session_permission_mode)
 
 # extract FILE NAME -> the function NAME from its column-zero header to the
 # first column-zero closing brace or parenthesis; empty when absent.
