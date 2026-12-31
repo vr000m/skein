@@ -337,6 +337,7 @@ ci-tests:
     /bin/bash tests/ci/test-ci-plan.sh
     /bin/bash tests/ci/test-last-full-run.sh
     /bin/bash tests/ci/test-just-push.sh
+    /bin/bash tests/ci/test-ci-parallel.sh
 
 # Run the recipes of one CI group from scripts/lib/ci-groups.sh, in map order.
 # A regular group inherits the justfile UV_PYTHON default; an `extra` group
@@ -411,6 +412,13 @@ ci-normal:
         fi
         just ci-group "$name"
     done
+
+# The full local gate, run like the CI matrix: every regular group at once, one
+# log each, so it takes about as long as the slowest group. Name groups to run
+# only those. Same recipes as `just ci`, which stays serial.
+[positional-arguments]
+ci-parallel *GROUPS:
+    @./scripts/ci-parallel.sh "$@"
 
 # Pre-push check, not a hook and not the push-cadence gate: runs ci-fast, then
 # `git push` with the same arguments only if it passed. scripts/just-push.sh

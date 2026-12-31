@@ -41,9 +41,10 @@ just check-plan-vocabulary       # Plan Status/Completed vocabulary lint over do
 just check-ci-coverage           # Compare the CI group map with the full just ci recipe
 just ci-group NAME               # Run the recipes for one named CI group
 just pytest-py313-tests          # CI-only Python 3.13 gauntlet and pytest checks
-just ci-tests                    # CI selection, coverage, pins, workflow and push guard tests
+just ci-tests                    # CI selection, coverage, pins, workflow, push guard and parallel runner tests
 just ci-fast                     # The `core` group only (lint, sync, decision and plan-vocabulary checks, coverage proof): the fast tier, `just ci-group core`
 just ci-normal                   # Run the locally applicable CI groups selected for the diff
+just ci-parallel [GROUP...]      # The full local gate with every CI group running at once, or only the named groups; same recipes as `just ci`
 just ci-select [ARGS]            # Print the groups a change set selects (`scripts/ci-select.sh`), e.g. `just ci-select --base origin/main`
 just push [REMOTE] [REFSPEC]     # Run ci-fast and perform a guarded push
 just ci                          # Run the full local lint, sync and test gate
@@ -51,7 +52,7 @@ just ci                          # Run the full local lint, sync and test gate
 
 Requires `brew install just jq uv`. The lint recipes use `uv tool run` with the versions in `ci-tools.env`. Action refs float on major tags. See [CI and command contracts](docs/contributor-reference.md#ci-and-command-contracts) for tool pins, suite coverage and the push guard.
 
-- `just ci-fast` runs the core group. `just ci-normal` runs the locally selected groups. `just ci` is the full local gate. The `py313` group runs only in CI.
+- `just ci-fast` runs the core group. `just ci-normal` runs the locally selected groups. `just ci` is the full local gate, and `just ci-parallel` runs the same recipes with the groups side by side. The `py313` group runs only in CI.
 - A green `ci-complete` proves tests ran only when the `group (<name>)` legs are present. Draft or skipped runs can be green without tests.
 - `scripts/ci-last-full-run.sh <sha> [--max-age-days N]` checks for a successful full CI run on the exact release SHA. Exit codes are 0/1/2/3 for found, absent, invalid invocation or checkout, and lookup or group-map failure. On success stdout contains the run id alone. Its test seams are `SKEIN_TEST_NOW`, `SKEIN_TEST_HEAD` and `SKEIN_TEST_LEGS_FILE`.
 - GitHub can disable the weekly workflow after 60 days without activity. The developer cutting the release checks for a green full run.
