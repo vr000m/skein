@@ -87,7 +87,7 @@ The optional top-level `ci_parity_owed` stores a command override or null under 
 
 Forward-compat contract: future `schema_version` values must add only optional fields or fields with safe defaults for older readers. Required-semantics additions must set `incompatible_with_pre_vN: true`, which older loaders hard-fail. Runtime ownership is represented by the runtime-specific state filename plus `state_author`, not by `schema_version`.
 
-Named exception for `app_check`: the check is opt-in and mid-run downgrades are unsupported. It does not set `incompatible_with_pre_vN`. An older conductor ignores an open App Check.
+Named exception for `app_check` and `ci_parity_owed`: the check is opt-in and mid-run downgrades are unsupported. Neither field sets `incompatible_with_pre_vN`. An older conductor ignores an open App Check and can finish without running owed CI.
 
 ### Locking
 

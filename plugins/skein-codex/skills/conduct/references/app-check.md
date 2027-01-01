@@ -12,20 +12,21 @@ Start only from a `run_app_check` handback. From the repository root, supply the
 : "${SKILL_DIR:?set SKILL_DIR to the conduct skill directory}"
 PLAN_PATH='<plan path>'
 APP_CHECK_ID='<attempt_id from the handback>'
-PYTHONPATH="$(dirname "$SKILL_DIR")" python3 -P -c '
+python3 -P -c '
 from pathlib import Path
 import sys
+sys.path.insert(0, sys.argv[1])
 from conduct.conductor import ConductOptions, app_check_result_path, start_app_check
 
-opts = ConductOptions(plan_path=Path(sys.argv[1]), repo_root=Path.cwd(), spawn=lambda _: "")
-attempt_id, head_sha = start_app_check(opts, sys.argv[2])
+opts = ConductOptions(plan_path=Path(sys.argv[2]), repo_root=Path.cwd(), spawn=lambda _: "")
+attempt_id, head_sha = start_app_check(opts, sys.argv[3])
 print(attempt_id)
 print(head_sha)
 print(app_check_result_path(opts.repo_root, attempt_id))
-' "$PLAN_PATH" "$APP_CHECK_ID"
+' "$(dirname "$SKILL_DIR")" "$PLAN_PATH" "$APP_CHECK_ID"
 ```
 
-If the command refuses, stop and follow its diagnostic. The helper owns the state lock and prepares the evidence folder. It refuses unsafe paths and checks whether the attempt result path is ignored before creating an ignore file. If an existing `.gitignore` leaves the path visible, the command refuses and names that file. Each attempt owns its result file.
+If the command refuses, stop and follow its diagnostic. The helper owns the state lock and prepares the evidence folder. It refuses unsafe paths and creates an ignore file unless Git already ignores both the attempt result and a neutral evidence path in the folder. If an existing `.gitignore` leaves either path visible, the command refuses and names that file. Each attempt owns its result file.
 
 The check must describe the commit that conduct hands back. Do not switch commits during the check.
 
@@ -76,17 +77,18 @@ Use your file-write tool to write one JSON object to the printed `.conduct/app-c
 : "${SKILL_DIR:?set SKILL_DIR to the conduct skill directory}"
 PLAN_PATH='<plan path>'
 APP_CHECK_ID='<ID printed by the start command>'
-PYTHONPATH="$(dirname "$SKILL_DIR")" python3 -P -c '
+python3 -P -c '
 from pathlib import Path
 import sys
+sys.path.insert(0, sys.argv[1])
 from conduct.conductor import ConductOptions, finish_app_check, read_app_check_result
 
-opts = ConductOptions(plan_path=Path(sys.argv[1]), repo_root=Path.cwd(), spawn=lambda _: "")
-result = finish_app_check(opts, sys.argv[2], **read_app_check_result(opts.repo_root, sys.argv[2]))
+opts = ConductOptions(plan_path=Path(sys.argv[2]), repo_root=Path.cwd(), spawn=lambda _: "")
+result = finish_app_check(opts, sys.argv[3], **read_app_check_result(opts.repo_root, sys.argv[3]))
 for value in (result.summary, result.next_command, result.diagnostic):
     if value:
         print(value)
-' "$PLAN_PATH" "$APP_CHECK_ID"
+' "$(dirname "$SKILL_DIR")" "$PLAN_PATH" "$APP_CHECK_ID"
 ```
 
 Both problem handbacks leave `status = "awaiting_user"` with the blocker `app check <problem>`. Read Step 9b in `references/phase-loop.md` for its shape. Include the list of behaviours with what you saw for each. The user can commit a fix and rerun with `--resume`. Conduct reruns CI parity when it is owed, then offers the check again. The user can also set the field to `none` and resume with a valid review marker. Do not change the field yourself.

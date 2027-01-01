@@ -43,7 +43,7 @@ Older shared names (`state-<plan-stem>-<digest>.json` and `state-<plan-stem>.jso
 - If present without `--resume`: warn, print state summary, suggest `--resume` or `--abort-run` using Suggested Conduct Commands in `SKILL.md`, then exit without entering the phase loop.
 - If absent: initialise with `plan_content_hash = compute_plan_hash(plan)`, `base_sha = git rev-parse HEAD`, `phase_index = 0`, `current_phase_title = ""`, `last_summary = ""`, `iteration_count = 0`, `stall_signatures = []`, `stall_count = 0`, `autonomous = false`, `plan_id = sha1(abs(plan_path))[:12]`, `state_author = "codex"`, `schema_version = 3`, `status = "running"`.
 
-Acquire an advisory lock on the runtime-specific state lock before any write (see `lock.py` shipped with this skill). Save through `_persist_state` to stamp the version and timestamp on every write.
+Acquire an advisory lock on the runtime-specific state lock before any write (see `lock.py` shipped with this skill). `run_preflight` takes this lock itself. If the lock is held, it returns `preflight_fail` with the lock error as its diagnostic. Save through `_persist_state` to stamp the version and timestamp on every write.
 
 ### 5. Phase parsing
 

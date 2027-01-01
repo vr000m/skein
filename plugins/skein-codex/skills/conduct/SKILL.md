@@ -160,7 +160,7 @@ Use `_finish_or_hold` and `_terminal_result` for terminal state and handback. Re
 
 ## Review Gauntlet Auto-Chain
 
-After the CI-parity gate resolves (or is skipped/not activated), at the point where conduct would otherwise set `status = complete`, read the plan's `**Review Gates:**` header field (values `none | quick | full`, default `none`) and decide whether to auto-chain `review-gauntlet`.
+After the CI-parity gate resolves (or is skipped/not activated), read the plan's `**Review Gates:**` header field (values `none | quick | full`, default `none`) and decide whether to auto-chain `review-gauntlet` at the trigger point below.
 
 ### Activation
 
@@ -170,8 +170,9 @@ After the CI-parity gate resolves (or is skipped/not activated), at the point wh
 
 ### Trigger point
 
-- This is a single-exit hook, same shape as the CI-parity gate: it fires only on the healthy path where `conduct()` would otherwise return `status=complete` - after the CI-parity gate has passed, been skipped (`--skip-ci-parity`), or was never activated. It never fires on an intermediate `--resume`.
-- It does not fire on any hard-stop path or on `ci_failed`. If the CI-parity gate reports `failed`, `status` stays `ci_failed` and conduct hands back per the normal rules; `review-gauntlet` is not consulted.
+- When App Check is optional, the hook runs on the healthy path where `conduct()` would otherwise return `status=complete`, after CI parity passes, is skipped (`--skip-ci-parity`), or was never activated.
+- When App Check is required, `conduct()` hands back `awaiting_user` with `run_app_check`. Follow [references/app-check.md](references/app-check.md) and wait for the selected gauntlet to return clean before recording the pass.
+- The hook does not fire on other hard stops, intermediate `--resume` handbacks, or `ci_failed`. If the CI-parity gate reports `failed`, `status` stays `ci_failed` and conduct hands back per the normal rules.
 
 ### Dispatch
 

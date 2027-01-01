@@ -51,7 +51,8 @@ def run_tests(
             shell=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             start_new_session=True,
         )
         stdout, stderr = proc.communicate(timeout=timeout)

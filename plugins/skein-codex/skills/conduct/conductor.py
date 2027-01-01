@@ -503,18 +503,28 @@ def _check_preflight_health(
 
 
 def run_preflight(opts: ConductOptions) -> ConductResult | None:
+    """Take the state lock and return None on success or a preflight failure."""
     sp = _state_path(opts)
     try:
-        _ensure_safe_conduct_dir(opts.repo_root)
-        _ensure_safe_fs_path(sp, expect_dir=False)
+        lock = _state_lock(opts)
     except UnsafeConductPathError:
         return _conduct_path_result("preflight_fail", "unsafe conduct state path", sp)
-    with StateLock(sp.with_suffix(sp.suffix + ".lock")):
-        state = (
-            json.loads(_safe_read_state_text(sp)) if opts.resume and sp.exists() else {}
+    try:
+        with lock:
+            state = (
+                json.loads(_safe_read_state_text(sp))
+                if opts.resume and sp.exists()
+                else {}
+            )
+            result = _preflight_plan(opts, state)
+            return result if isinstance(result, ConductResult) else None
+    except LockError as exc:
+        return ConductResult(
+            status="preflight_fail",
+            state={},
+            summary="conduct state is locked",
+            diagnostic=str(exc),
         )
-        result = _preflight_plan(opts, state)
-        return result if isinstance(result, ConductResult) else None
 
 
 # ---------------------------------------------------------------------------
@@ -909,7 +919,7 @@ _GATE_PENDING_STATUSES = ("awaiting_ci_parity", "ci_failed")
 
 
 def _phase_prefix_mismatch_result(
-    opts: ConductOptions, state: dict, detail: str
+    opts: ConductOptions, state: dict, detail: str, *, app_check_required: bool
 ) -> ConductResult:
     """Block on a completed-phase prefix the plan no longer fits.
 
@@ -918,6 +928,12 @@ def _phase_prefix_mismatch_result(
     the requested or failed gate running again."""
     blocker = "completed phase prefix no longer matches reviewed plan"
     if state.get("status") not in _GATE_PENDING_STATUSES:
+        if (
+            app_check_required
+            and (opts.run_ci_parity or opts.autonomous)
+            and not opts.skip_ci_parity
+        ):
+            _record_ci_parity_debt(opts, state)
         state["status"] = "blocked"
         state["blocker"] = blocker
         _persist_state(opts, state)
@@ -1183,7 +1199,7 @@ def _load_app_check_attempt(opts: ConductOptions, attempt_id: str) -> dict:
     return state
 
 
-def _app_check_lock(opts: ConductOptions) -> StateLock:
+def _state_lock(opts: ConductOptions) -> StateLock:
     sp = _state_path(opts)
     _ensure_safe_conduct_dir(opts.repo_root)
     _ensure_safe_fs_path(sp, expect_dir=False)
@@ -1215,26 +1231,29 @@ def _prepare_app_check_evidence(repo_root: Path, attempt_id: str) -> None:
     if result_file.exists():
         raise ValueError(f"App Check result path already exists: {result_file}")
     evidence.mkdir(exist_ok=True)
-    ignored = _git(
-        ["check-ignore", "-q", str(result_file.relative_to(repo_root))],
-        repo_root,
-        check=False,
-    )
-    if ignored.returncode == 1:
-        try:
-            with ignore_file.open("x", encoding="utf-8") as handle:
-                handle.write("*\n")
-        except FileExistsError:
-            raise ValueError(
-                f"App Check result is not ignored by {ignore_file}"
-            ) from None
-    else:
+    for path in (result_file, evidence / "evidence"):
+        ignored = _git(
+            ["check-ignore", "-q", str(path.relative_to(repo_root))],
+            repo_root,
+            check=False,
+        )
+        if ignored.returncode == 1:
+            break
         ignored.check_returncode()
+    else:
+        return
+    try:
+        with ignore_file.open("x", encoding="utf-8") as handle:
+            handle.write("*\n")
+    except FileExistsError:
+        raise ValueError(
+            f"App Check result or evidence is not ignored by {ignore_file}"
+        ) from None
 
 
 def start_app_check(opts: ConductOptions, attempt_id: str) -> tuple[str, str]:
     """Claim the pending check and return its new attempt ID and commit."""
-    with _app_check_lock(opts):
+    with _state_lock(opts):
         state = _load_app_check_attempt(opts, attempt_id)
         record = state["app_check"]
         if record.get("started"):
@@ -1263,7 +1282,7 @@ def finish_app_check(
     else:
         raise ValueError("outcome must be passed, failed or could not run")
 
-    with _app_check_lock(opts):
+    with _state_lock(opts):
         state = _load_app_check_attempt(opts, attempt_id)
         record = state["app_check"]
         if not record.get("started"):
@@ -1341,6 +1360,20 @@ def _finish_or_hold(
     state["blocker"] = None
 
 
+def _record_ci_parity_debt(opts: ConductOptions, state: dict) -> str | None:
+    request = state.get("ci_parity_request") or {}
+    owed = state.get("ci_parity_owed") or {}
+    override = (
+        request.get("ci_cmd")
+        if request.get("ci_entrypoint_kind") == "override"
+        else None
+    )
+    ci_cmd = opts.ci_cmd or owed.get("ci_cmd") or override
+    state["ci_parity_owed"] = {"ci_cmd": ci_cmd}
+    state.pop("ci_parity_skipped", None)
+    return ci_cmd
+
+
 def _reopen_ci_parity(
     opts: ConductOptions,
     state: dict,
@@ -1381,14 +1414,7 @@ def _reopen_ci_parity(
     if owed or (
         app_check_required and (request or explicit_request or state.get("autonomous"))
     ):
-        override = (
-            request.get("ci_cmd")
-            if request.get("ci_entrypoint_kind") == "override"
-            else None
-        )
-        ci_cmd = opts.ci_cmd or (owed or {}).get("ci_cmd") or override
-        state["ci_parity_owed"] = {"ci_cmd": ci_cmd}
-        state.pop("ci_parity_skipped", None)
+        ci_cmd = _record_ci_parity_debt(opts, state)
         if request and (state.get("status") != "awaiting_ci_parity" or not current):
             _withdraw_ci_parity_request(state)
         if not opts.skip_ci_parity:
@@ -1461,6 +1487,10 @@ def run_ci_parity(request: dict, *, timeout: float | None = None) -> Path:
     validate_plan_id(plan_id)
     path = root / ".conduct" / f"ci-parity-result-{plan_id}.json"
     head_sha = _head_sha(root)
+    if head_sha != request.get("head_sha"):
+        raise ValueError(
+            "HEAD does not match the CI parity request; run conduct with --resume to request CI for the current commit"
+        )
     result = run_tests(request["ci_cmd"], timeout=timeout, cwd=root)
     if _head_sha(root) != head_sha:
         raise ValueError("HEAD changed during CI parity; no result was written")
@@ -1701,11 +1731,13 @@ def _dispatch_ci_parity_if_eligible(
     plan_id = state.get("plan_id") or _compute_cross_runtime_plan_id(opts.plan_path)
     state["plan_id"] = plan_id
     existing_request = state.get("ci_parity_request")
+    head_sha = head_sha or _head_sha(opts.repo_root)
     if isinstance(existing_request, dict):
         request = dict(existing_request)
+        if request.get("head_sha") != head_sha:
+            request = _refresh_ci_parity_request(state, request, head_sha)
     else:
         written_at = time.time()
-        head_sha = head_sha or _head_sha(opts.repo_root)
         request = {
             "plan_path": str(opts.plan_path),
             "base_sha": state.get("base_sha") or head_sha,
@@ -1751,7 +1783,9 @@ def _dispatch_ci_parity_if_eligible(
         )
         if validation_error is not None:
             if validation_error.startswith("head_sha "):
-                return _stale_ci_parity_result(opts, state, request, validation_error)
+                return _redispatch_ci_parity(
+                    opts, state, request, f"stale file ignored: {validation_error}"
+                )
             state["status"] = "schema_error"
             state["blocker"] = (
                 f"ci-parity worker report did not match request: {validation_error}"
@@ -1811,20 +1845,9 @@ def _skip_ci_parity(state: dict, app_check_required: bool) -> None:
     state["ci_parity_dispatched"] = True
 
 
-def _stale_ci_parity_result(
-    opts: ConductOptions, state: dict, request: dict, mismatch: str
+def _redispatch_ci_parity(
+    opts: ConductOptions, state: dict, request: dict, reason: str
 ) -> ConductResult:
-    if mismatch == "head_sha mismatch":
-        head_sha = _head_sha(opts.repo_root)
-        if request.get("head_sha") != head_sha:
-            # A fresh report can only describe the current commit.
-            written_at = time.time()
-            request = request | {
-                "head_sha": head_sha,
-                "request_written_at_unix": written_at,
-            }
-            state["ci_parity_request"] = request
-            state["ci_parity_request_written_at"] = written_at
     state.update(
         status="awaiting_ci_parity", blocker=None, ci_parity_missing_resume_count=0
     )
@@ -1832,9 +1855,35 @@ def _stale_ci_parity_result(
     return ConductResult(
         status="awaiting_ci_parity",
         state=state,
-        summary=f"awaiting ci-parity result (stale file ignored: {mismatch})",
+        summary=f"awaiting ci-parity result ({reason})",
         next_action="dispatch_ci_parity",
         request=request,
+    )
+
+
+def _refresh_ci_parity_request(state: dict, request: dict, head_sha: str) -> dict:
+    written_at = time.time()
+    if written_at == _unix_time(request.get("request_written_at_unix")):
+        written_at = math.nextafter(written_at, math.inf)
+    request = request | {"head_sha": head_sha, "request_written_at_unix": written_at}
+    state["ci_parity_request"] = request
+    state["ci_parity_request_written_at"] = written_at
+    state["ci_parity_missing_resume_count"] = 0
+    return request
+
+
+def _awaiting_ci_parity_needs_resume(state: dict) -> ConductResult:
+    return ConductResult(
+        status="blocked",
+        state=state,
+        summary=(
+            "state shows awaiting_ci_parity; use --resume to consume the "
+            "ci-parity result or --skip-ci-parity to abandon the gate"
+        ),
+        diagnostic=(
+            "state shows awaiting_ci_parity; use --resume to consume or "
+            "--skip-ci-parity to abandon"
+        ),
     )
 
 
@@ -1863,20 +1912,6 @@ def _preflight_ci_parity_resume(
             summary=state["blocker"],
             diagnostic=str(exc),
         )
-    if not opts.resume and not opts.skip_ci_parity:
-        return ConductResult(
-            status="blocked",
-            state=state,
-            summary=(
-                "state shows awaiting_ci_parity; use --resume to consume the "
-                "ci-parity result or --skip-ci-parity to abandon the gate"
-            ),
-            diagnostic=(
-                "state shows awaiting_ci_parity; use --resume to consume or "
-                "--skip-ci-parity to abandon"
-            ),
-        )
-
     if opts.skip_ci_parity:
         _skip_ci_parity(state, app_check_required)
         _finish_or_hold(state, app_check_required, head_sha=head_sha)
@@ -1886,6 +1921,13 @@ def _preflight_ci_parity_resume(
         _persist_state(opts, state)
         return _terminal_result(
             opts, state, "ci-parity skipped from awaiting_ci_parity (--skip-ci-parity)"
+        )
+
+    head_sha = head_sha or _head_sha(opts.repo_root)
+    if request and request.get("head_sha") != head_sha:
+        request = _refresh_ci_parity_request(state, request, head_sha)
+        return _redispatch_ci_parity(
+            opts, state, request, "HEAD changed; request refreshed"
         )
 
     require_head = app_check_required or bool(state.get("ci_parity_owed"))
@@ -1928,7 +1970,9 @@ def _preflight_ci_parity_resume(
             request, report, require_head=require_head
         )
         if mismatch:
-            return _stale_ci_parity_result(opts, state, request, mismatch)
+            return _redispatch_ci_parity(
+                opts, state, request, f"stale file ignored: {mismatch}"
+            )
 
         outcome = _consume_ci_parity_result(
             opts, state, report, app_check_required, head_sha=head_sha
@@ -2804,11 +2848,9 @@ def conduct(opts: ConductOptions) -> ConductResult:
     _validate_options(opts)
     sp = _state_path(opts)
     try:
-        _ensure_safe_conduct_dir(opts.repo_root)
-        _ensure_safe_fs_path(sp, expect_dir=False)
+        lock = _state_lock(opts)
     except UnsafeConductPathError:
         return _conduct_path_result("preflight_fail", "unsafe conduct state path", sp)
-    lock = StateLock(str(sp.with_suffix(sp.suffix + ".lock")))
     with lock:
         state_exists = sp.exists()
         state = {}
@@ -2873,7 +2915,11 @@ def conduct(opts: ConductOptions) -> ConductResult:
 
         phases, prefix_error = _phase_window(state, all_phases)
         if prefix_error is not None:
-            return _phase_prefix_mismatch_result(opts, state, prefix_error)
+            return _phase_prefix_mismatch_result(
+                opts, state, prefix_error, app_check_required=app_check_required
+            )
+        if awaiting_ci and not (opts.resume or opts.skip_ci_parity):
+            return _awaiting_ci_parity_needs_resume(state)
         if state_exists and not awaiting_ci and not opts.resume:
             return _resume_required_result(opts, state)
         _rebind_completed_positions(state, phases)
