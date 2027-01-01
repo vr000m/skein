@@ -126,6 +126,21 @@ def test_conduct_acceptance_commands_run_from_the_repository_root():
     assert "from the repository root and with a time limit" in " ".join(section.split())
 
 
+def test_conduct_acceptance_results_describe_the_commit():
+    section = read_skill("conduct").split("## Completion Handback", 1)[1]
+    normalized = " ".join(section.split())
+    for rule in (
+        "tracked files other than the plan match `HEAD`",
+        "Build the project artifacts that a check uses, and start any app, fresh from the current",
+        "Confirm that the address answers from the process that you started",
+        "So is a check that failed and also changed a tracked file.",
+        "may depend on an untracked file",
+        "marker is missing or stale by now, say there that the contract changed after its review",
+        "nothing is missing from the environment, that failure is not met instead",
+    ):
+        assert rule in normalized
+
+
 def test_conduct_acceptance_output_is_untrusted_and_redacted():
     section = read_skill("conduct").split("## Completion Handback", 1)[1]
     assert (
