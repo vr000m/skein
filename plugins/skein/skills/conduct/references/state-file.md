@@ -100,7 +100,7 @@ Mid-run downgrades are unsupported: a 0.16.1 conductor that saves a v3 file does
 
 Future schema versions MUST add only optional fields, or fields with documented safe defaults for older readers. Required-semantics fields require an explicit `incompatible_with_pre_vN: true` marker that older loaders hard-fail on — the contract is "older loaders silently degrade to the known subset unless the writer explicitly opts the field into a hard-fail".
 
-**Named exception: `app_check`.** Its semantics are required, but it does not write `incompatible_with_pre_vN`: the check is opt-in, and mid-run downgrades are already unsupported. The consequence is that an older conductor ignores an open check and can end the run `complete` without a pass.
+**Named exceptions: `app_check` and `ci_parity_owed`.** Their semantics are required, but they do not write `incompatible_with_pre_vN`: both are opt-in, and mid-run downgrades are already unsupported. The consequence is that an older conductor ignores an open check and an owed CI gate, and can end the run `complete` without either.
 
 ### Locking
 

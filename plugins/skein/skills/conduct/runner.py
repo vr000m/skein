@@ -48,6 +48,7 @@ def run_tests(
             shell=True,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
             check=False,
         )

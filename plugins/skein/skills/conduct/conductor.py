@@ -587,10 +587,27 @@ def _preflight_plan(opts: ConductOptions) -> PlanSnapshot | ConductResult:
 
 
 def run_preflight(opts: ConductOptions) -> ConductResult | None:
-    """Returns None on success, else a ConductResult describing the hard stop."""
-    with _app_check_lock(opts):
-        result = _preflight_plan(opts)
-        return result if isinstance(result, ConductResult) else None
+    """Returns None on success, else a ConductResult describing the hard stop.
+
+    Takes the state lock itself, so a caller that holds it gets the hard stop."""
+    try:
+        with _state_lock(opts):
+            result = _preflight_plan(opts)
+    except UnsafeConductPathError as exc:
+        return ConductResult(
+            status="preflight_fail",
+            state={},
+            summary="unsafe conduct state path",
+            diagnostic=str(exc),
+        )
+    except LockError as exc:
+        return ConductResult(
+            status="preflight_fail",
+            state={},
+            summary="conduct state is locked",
+            diagnostic=str(exc),
+        )
+    return result if isinstance(result, ConductResult) else None
 
 
 # ---------------------------------------------------------------------------
@@ -1272,7 +1289,7 @@ def _load_app_check_attempt(opts: ConductOptions, attempt_id: str) -> dict:
     return state
 
 
-def _app_check_lock(opts: ConductOptions) -> StateLock:
+def _state_lock(opts: ConductOptions) -> StateLock:
     sp = _state_path(opts)
     _ensure_safe_conduct_dir(opts.repo_root)
     _ensure_safe_fs_path(sp, expect_dir=False)
@@ -1307,21 +1324,26 @@ def _prepare_app_check_evidence(repo_root: Path, attempt_id: str) -> None:
     if result_file.exists():
         raise ValueError(f"App Check result path already exists: {result_file}")
     evidence.mkdir(exist_ok=True)
-    ignored = _git(
-        ["check-ignore", "-q", str(result_file.relative_to(repo_root))],
-        repo_root,
-        check=False,
-    )
-    if ignored.returncode == 1:
+    # A rule such as `*.json` covers the result but not the logs and screenshots.
+    ignored = [
+        _git(
+            ["check-ignore", "-q", str(path.relative_to(repo_root))],
+            repo_root,
+            check=False,
+        )
+        for path in (result_file, evidence / "evidence")
+    ]
+    if any(check.returncode == 1 for check in ignored):
         try:
             with ignore_file.open("x", encoding="utf-8") as handle:
                 handle.write("*\n")
         except FileExistsError:
             raise ValueError(
-                f"App Check result is not ignored by {ignore_file}"
+                f"App Check result or evidence is not ignored by {ignore_file}"
             ) from None
-    else:
-        ignored.check_returncode()
+    for check in ignored:
+        if check.returncode != 1:
+            check.check_returncode()
 
 
 def start_app_check(opts: ConductOptions, attempt_id: str) -> tuple[str, str]:
@@ -1329,7 +1351,7 @@ def start_app_check(opts: ConductOptions, attempt_id: str) -> tuple[str, str]:
 
     Returns the ID that ``finish_app_check`` needs and the commit to check.
     Takes the state lock itself."""
-    with _app_check_lock(opts):
+    with _state_lock(opts):
         state = _load_app_check_attempt(opts, attempt_id)
         record = state["app_check"]
         if record.get("started"):
@@ -1362,7 +1384,7 @@ def finish_app_check(
     else:
         raise ValueError("outcome must be passed, failed or could not run")
 
-    with _app_check_lock(opts):
+    with _state_lock(opts):
         state = _load_app_check_attempt(opts, attempt_id)
         record = state["app_check"]
         if not record.get("started"):
@@ -1585,13 +1607,18 @@ def load_ci_parity_request(opts: ConductOptions) -> dict:
 def run_ci_parity(request: dict, *, timeout: float | None = None) -> Path:
     """Run the requested CI command and write its report.
 
-    The report names the commit that the command ran on. When HEAD moved
-    meanwhile there is no such commit, so nothing is written."""
+    The report names the commit that the command ran on. Nothing is written when
+    HEAD is not the requested commit, or moves meanwhile."""
     root = Path(request["repo_root"])
     plan_id = request["plan_id"]
     validate_plan_id(plan_id)
     path = root / ".conduct" / f"ci-parity-result-{plan_id}.json"
     head_sha = _head_sha(root)
+    if head_sha != request.get("head_sha"):
+        raise ValueError(
+            "HEAD does not match the CI parity request; run conduct with --resume "
+            "to request CI for the current commit"
+        )
     result = run_tests(request["ci_cmd"], timeout=timeout, cwd=root)
     if _head_sha(root) != head_sha:
         raise ValueError("HEAD changed during CI parity; no result was written")
@@ -1858,17 +1885,24 @@ _GATE_PENDING_STATUSES = ("awaiting_ci_parity", "ci_failed")
 
 
 def _phase_prefix_mismatch_result(
-    opts: ConductOptions, state: dict, detail: str
+    opts: ConductOptions, state: dict, detail: str, ci_owed: dict | None = None
 ) -> ConductResult:
     """Block on a completed-phase prefix the plan no longer fits.
 
     State with a pending ci-parity gate is not saved: overwriting its status
     would let a resume after the prefix is restored end ``complete`` without
-    the requested or failed gate running again."""
+    the requested or failed gate running again. ``ci_owed`` is the gate that this
+    run asked for. It is saved with the block for the same reason."""
     blocker = "completed phase prefix no longer matches reviewed plan"
     if state.get("status") not in _GATE_PENDING_STATUSES:
         state["status"] = "blocked"
         state["blocker"] = blocker
+        if ci_owed and not opts.skip_ci_parity:
+            saved = state.get("ci_parity_owed") or {}
+            state["ci_parity_owed"] = {
+                "ci_cmd": ci_owed["ci_cmd"] or saved.get("ci_cmd")
+            }
+            state.pop("ci_parity_skipped", None)
         _persist_state(opts, state)
     return ConductResult(
         status="blocked",
@@ -1989,14 +2023,13 @@ def _dispatch_ci_parity_if_eligible(
     # makes ``--ci-cmd`` overrides on a re-resume non-mutating (the live
     # request was already persisted at dispatch time).
     existing_request = state.get("ci_parity_request")
+    head_sha = head_sha or _head_sha(opts.repo_root)
     if existing_request:
         request = dict(existing_request)
-        written_at = state.get("ci_parity_request_written_at") or existing_request.get(
-            "request_written_at_unix"
-        )
+        if request.get("head_sha") != head_sha:
+            request = _refresh_ci_parity_request(state, request, head_sha)
     else:
         written_at = time.time()
-        head_sha = head_sha or _head_sha(opts.repo_root)
         request = {
             "plan_path": str(opts.plan_path),
             "base_sha": state.get("base_sha", ""),
@@ -2116,20 +2149,20 @@ def _skip_ci_parity(state: dict, app_check_required: bool) -> None:
     state["ci_parity_dispatched"] = True
 
 
+def _refresh_ci_parity_request(state: dict, request: dict, head_sha: str) -> dict:
+    """Ask for ``head_sha`` instead, under a new time that no old report echoes."""
+    written_at = time.time()
+    request = request | {"head_sha": head_sha, "request_written_at_unix": written_at}
+    state["ci_parity_request"] = request
+    state["ci_parity_request_written_at"] = written_at
+    state["ci_parity_missing_resume_count"] = 0
+    return request
+
+
 def _stale_ci_parity_result(
-    opts: ConductOptions, state: dict, request: dict, mismatch: str
+    opts: ConductOptions, state: dict, request: dict, reason: str
 ) -> ConductResult:
-    """Ignore a report that does not match the request, and ask again."""
-    head_sha = _head_sha(opts.repo_root)
-    if mismatch == "head_sha mismatch" and request.get("head_sha") != head_sha:
-        # No later report can name the requested commit, so ask for this one.
-        written_at = time.time()
-        request = request | {
-            "head_sha": head_sha,
-            "request_written_at_unix": written_at,
-        }
-        state["ci_parity_request"] = request
-        state["ci_parity_request_written_at"] = written_at
+    """Ignore any report on disk, and ask again."""
     state.update(
         status="awaiting_ci_parity", blocker=None, ci_parity_missing_resume_count=0
     )
@@ -2137,7 +2170,7 @@ def _stale_ci_parity_result(
     return ConductResult(
         status="awaiting_ci_parity",
         state=state,
-        summary=f"awaiting ci-parity result (stale file ignored: {mismatch})",
+        summary=f"awaiting ci-parity result ({reason})",
         next_action="dispatch_ci_parity",
         request=request,
     )
@@ -2175,7 +2208,8 @@ def _preflight_ci_parity_resume(
     in practice this helper always returns a ConductResult when state is in
     ``awaiting_ci_parity``).
 
-    Five sub-cases (see plan Phase 3):
+    A request for a commit other than HEAD is made again for HEAD first. Five
+    sub-cases follow for a request that names HEAD (see plan Phase 3):
       1. Present + valid + matches state → consume, move file to .consumed.
       2. Present but stale (``_ci_parity_request_validation_error`` names a
          field) → re-emit awaiting_ci_parity; reset missing-counter.
@@ -2208,6 +2242,14 @@ def _preflight_ci_parity_resume(
             opts,
             state,
             "ci-parity skipped from awaiting_ci_parity (--skip-ci-parity)",
+        )
+
+    head_sha = head_sha or _head_sha(opts.repo_root)
+    if request.get("head_sha") != head_sha:
+        # A result for the requested commit says nothing about this one.
+        request = _refresh_ci_parity_request(state, request, head_sha)
+        return _stale_ci_parity_result(
+            opts, state, request, "HEAD changed; request refreshed"
         )
 
     require_head = app_check_required or bool(state.get("ci_parity_owed"))
@@ -2260,7 +2302,9 @@ def _preflight_ci_parity_resume(
         )
         if mismatch is not None:
             # Sub-case 2: ignore, re-emit awaiting_ci_parity.
-            return _stale_ci_parity_result(opts, state, request, mismatch)
+            return _stale_ci_parity_result(
+                opts, state, request, f"stale file ignored: {mismatch}"
+            )
         # Sub-case 1: consume.
         outcome = _consume_ci_parity_result(
             opts, state, report, app_check_required, head_sha=head_sha
@@ -3101,7 +3145,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
         # trusts the window. So a prefix the plan no longer fits blocks here,
         # whatever the flags or stored status.
         if prefix_error is not None:
-            return _phase_prefix_mismatch_result(opts, state, prefix_error)
+            return _phase_prefix_mismatch_result(opts, state, prefix_error, ci_owed)
         _rebind_completed_positions(state, phases)
         if opts.resume or app_check_required:
             state["plan_content_hash"] = snapshot.plan_hash

@@ -55,6 +55,9 @@ _FIELD_LIKE = re.compile(
     re.IGNORECASE,
 )
 _UNBOLD_FIELD = re.compile(r"^App Check\s*:", re.IGNORECASE)
+# What may follow the value: the next table cell, a remark in parentheses or a
+# comment, or the template's own list of values.
+_FIELD_REMARK = re.compile(r"[`*\s]*(?:$|\||\(|<!--)")
 
 CHECKBOX_RE = re.compile(r"^\s*-\s+\[(?P<mark>[ xX])\]")
 
@@ -94,25 +97,31 @@ def parse_app_check(plan_text: str) -> str:
         marker = last_marker_index(lines, include_placeholder=True)
 
     fields = []
+    values = set()
     for number, line in enumerate(lines[:marker], start=1):
         if line.startswith("## "):
             break
         content = _HEADER_PREFIX.sub("", line, count=1)
         match = APP_CHECK_RE.match(content)
         if match:
-            fields.append((number, match[1].strip("`*")))
+            value = match[1].strip("`*")
+            values.add(value)
+            rest = content[match.end() :]
+            if not _FIELD_REMARK.match(rest):
+                value += rest.partition("|")[0].rstrip()
+            fields.append((number, value))
         if (not match and _FIELD_LIKE.match(content)) or _UNBOLD_FIELD.match(content):
             print(
                 f"conduct: nonstandard App Check field on line {number}: {content!r}",
                 file=sys.stderr,
             )
 
-    values = {value for _, value in fields}
-    if len(values) > 1 or values - {"none", "required"}:
+    unknown = {value for _, value in fields} - {"none", "required"}
+    if len(values) > 1 or unknown:
         issues = []
         if len(values) > 1:
             issues.append("conflicting App Check values")
-        if values - {"none", "required"}:
+        if unknown:
             issues.append("unknown App Check value")
         details = ", ".join(f"line {number}: {value!r}" for number, value in fields)
         print(f"conduct: {', '.join(issues)} ({details})", file=sys.stderr)

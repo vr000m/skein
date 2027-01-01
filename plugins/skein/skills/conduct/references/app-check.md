@@ -25,7 +25,7 @@ print(app_check_result_path(opts.repo_root, attempt_id))
 ' "$PLAN_PATH" "$APP_CHECK_ID"
 ```
 
-If the command refuses, stop and follow its message. The helper takes the state lock, so a session that stops here leaves an unfinished run. It also prepares the evidence folder, `.conduct/app-check/`. It refuses a symlink there, and checks whether the attempt result path is ignored before creating an ignore file. If an existing `.gitignore` leaves the path visible, the command refuses and names that file. It never changes a file that it did not create.
+If the command refuses, stop and follow its message. The helper takes the state lock, so a session that stops here leaves an unfinished run. It also prepares the evidence folder, `.conduct/app-check/`. It refuses a symlink there, and creates an ignore file unless Git already ignores both the attempt result and a neutral evidence path in the folder. If an existing `.gitignore` leaves either path visible, the command refuses and names that file. It never changes a file that it did not create.
 
 The check must describe the commit that conduct hands back. Do not switch commits during the check.
 

@@ -1034,7 +1034,7 @@ def test_ci_parity_skip_ci_parity_during_awaiting_preserves_artifacts(repo):
         "ci_parity_request": {
             "plan_path": str(plan),
             "base_sha": "",
-            "head_sha": "",
+            "head_sha": conductor_mod._head_sha(repo),
             "ci_entrypoint_kind": "override",
             "ci_cmd": "echo ci",
             "repo_root": str(repo),
@@ -1359,7 +1359,7 @@ def _seed_awaiting_state(repo: Path, plan: Path, written_at: float, **overrides)
         "ci_parity_request": {
             "plan_path": str(plan),
             "base_sha": "",
-            "head_sha": "",
+            "head_sha": conductor_mod._head_sha(repo),
             "ci_entrypoint_kind": "override",
             "ci_cmd": "echo ci",
             "repo_root": str(repo),
@@ -4307,7 +4307,7 @@ def test_a_reviewed_run_keeps_the_marker_refresh_for_other_edits(repo):
     opts, _ = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
     text = opts.plan_path.read_text()
     opts.plan_path.write_text(text.replace("# Scratch", "# Changed scratch"))
-    lock = conductor_mod._app_check_lock(opts)
+    lock = conductor_mod._state_lock(opts)
     with lock, pytest.raises(conductor_mod.LockError):
         _resume(opts)
     # Another session holds the run, so its marker is not touched.
@@ -4529,11 +4529,11 @@ def test_a_new_ci_request_replaces_a_skip_before_dispatch(repo, monkeypatch):
     assert _resume(opts).request["ci_cmd"] == "echo ci"
 
 
-def _report_for(request: dict, **extra) -> str:
+def _report_for(request: dict, *, status: str = "passed", **extra) -> str:
     return _ci_parity_report(
         request["plan_id"],
         request["request_written_at_unix"],
-        "passed",
+        status,
         command_run=request["ci_cmd"],
         **extra,
     )
@@ -4594,16 +4594,159 @@ def test_a_ci_report_head_must_be_a_string(repo):
 
 
 @pytest.mark.parametrize("field", ["", "**App Check:** required"])
-def test_ci_run_on_a_commit_made_after_the_request_can_finish(repo, field):
-    opts, waiting = _app_check_run(repo, field)
+def test_ci_does_not_start_for_a_commit_that_head_left(repo, field):
+    opts, waiting = _app_check_run(repo, field, ci_cmd="touch ci-ran")
     _new_head(repo)
-    conductor_mod.run_ci_parity(waiting.request)
-    again = _resume(opts)
-    assert again.status == "awaiting_ci_parity"
-    assert again.request["head_sha"] == conductor_mod._head_sha(repo)
+    with pytest.raises(ValueError, match="HEAD does not match the CI parity request"):
+        conductor_mod.run_ci_parity(waiting.request)
+    assert not (repo / "ci-ran").exists()
+    assert not _ci_parity_result_path(opts, waiting.request["plan_id"]).exists()
+    assert _resume(opts).status == "awaiting_ci_parity"
     conductor_mod.run_ci_parity(conductor_mod.load_ci_parity_request(opts))
     done = _resume(opts)
     assert done.status == ("awaiting_user" if field else "complete")
+
+
+@pytest.mark.parametrize("field", ["", "**App Check:** required"])
+@pytest.mark.parametrize(
+    "result", ["absent", "passed", "failed", "malformed", "consumed"]
+)
+def test_a_resume_asks_for_ci_again_when_head_moved(repo, field, result):
+    opts, waiting = _app_check_run(repo, field)
+    request = waiting.request
+    path = _ci_parity_result_path(opts, request["plan_id"])
+    status = result if result == "failed" else "passed"
+    report = _report_for(request, status=status, head_sha=request["head_sha"])
+    if result == "malformed":
+        path.write_text("not a report")
+    elif result == "consumed":
+        path.with_name(path.stem + ".consumed-1.json").write_text(report)
+    elif result != "absent":
+        _write_ci_parity_result(path, report)
+    _new_head(repo)
+    again = _resume(opts)
+    assert (again.status, again.next_action) == (
+        "awaiting_ci_parity",
+        "dispatch_ci_parity",
+    )
+    saved = _saved(opts)
+    assert saved["ci_parity_request"] == again.request
+    assert again.request["head_sha"] == conductor_mod._head_sha(repo)
+    assert (
+        saved["ci_parity_request_written_at"]
+        == again.request["request_written_at_unix"]
+        != request["request_written_at_unix"]
+    )
+    assert saved["ci_parity_missing_resume_count"] == 0
+    assert saved["blocker"] is None
+
+
+def test_a_gate_reopened_after_missing_results_asks_for_head(repo):
+    opts, _ = _app_check_run(repo, "")
+    assert [_resume(opts).status for _ in range(3)][-1] == "blocked"
+    _new_head(repo)
+    again = _resume(opts, run_ci_parity=True, ci_cmd="echo ci")
+    assert again.status == "awaiting_ci_parity", again.summary
+    assert again.request["head_sha"] == conductor_mod._head_sha(repo)
+
+
+@pytest.mark.parametrize("change", ["HEAD", "command"])
+def test_without_resume_a_waiting_gate_keeps_its_request(repo, change):
+    opts, _ = _app_check_run(repo, "**App Check:** required")
+    before = _state_path(opts).read_bytes()
+    if change == "HEAD":
+        _new_head(repo)
+    else:
+        opts = replace(opts, ci_cmd="echo other")
+    result = conduct(opts)
+    assert result.status == "blocked"
+    assert "state shows awaiting_ci_parity" in result.summary
+    assert _state_path(opts).read_bytes() == before
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_a_phase_prefix_block_keeps_the_ci_that_was_asked_for(repo, skip):
+    opts, held = _app_check_run(repo, "**App Check:** required", autonomous=False)
+    assert held.status == "awaiting_user"
+    text = opts.plan_path.read_text()
+    assert "### Phase 1: Phase 1" in text
+    opts.plan_path.write_text(
+        text.replace("### Phase 1: Phase 1", "### Phase 1: Renamed")
+    )
+    blocked = _resume(
+        opts, run_ci_parity=True, ci_cmd="echo asked", skip_ci_parity=skip
+    )
+    assert blocked.summary.startswith("completed phase prefix no longer matches")
+    opts.plan_path.write_text(text)
+    resumed = _resume(opts, ci_cmd=None)
+    if skip:
+        assert resumed.next_action == "run_app_check"
+        assert "ci_parity_owed" not in _saved(opts)
+    else:
+        assert resumed.status == "awaiting_ci_parity"
+        assert resumed.request["ci_cmd"] == "echo asked"
+
+
+@pytest.mark.parametrize(("code", "status"), [(0, "passed"), (3, "failed")])
+def test_ci_output_that_is_not_utf8_still_gets_a_report(repo, code, status):
+    _, waiting = _app_check_run(repo, "", ci_cmd=f"printf 'caf\\351\\n'; exit {code}")
+    path = conductor_mod.run_ci_parity(waiting.request)
+    report = conductor_mod._parse_ci_parity_report(path.read_text())
+    assert report["status"] == status
+    assert report["last_2000_bytes_of_output"] == "caf\ufffd\n"
+
+
+def test_app_check_evidence_is_ignored_when_only_json_was(repo):
+    opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    (repo / ".git/info/exclude").write_text("*.json\n")
+    conductor_mod.start_app_check(opts, held.state["app_check"]["attempt_id"])
+    (repo / ".conduct/app-check/shot.png").write_text("")
+    _git(["check-ignore", "-q", ".conduct/app-check/shot.png"], repo)
+
+
+@pytest.mark.parametrize(
+    ("line", "value"),
+    [
+        ("**App Check:** required later", "required"),
+        ("| App Check | required later |", "required"),
+        ("| App Check | none later |", "none"),
+    ],
+)
+def test_text_after_an_app_check_value_is_reported(line, value, capsys):
+    assert conductor_mod.parse_app_check(f"# Plan\n{line}\n") == value
+    assert "unknown App Check value (line 2: '" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "| **App Check** | required |",
+        "**App Check:** required <!-- none | required -->",
+        "**App Check:** `required` (needs a browser)",
+    ],
+)
+def test_a_remark_after_an_app_check_value_is_silent(line, capsys):
+    assert conductor_mod.parse_app_check(f"# Plan\n{line}\n") == "required"
+    assert capsys.readouterr().err == ""
+
+
+def test_run_preflight_reports_a_held_lock_and_an_unsafe_path(repo):
+    opts, _ = _app_check_run(repo, "")
+    with conductor_mod._state_lock(opts):
+        held = conductor_mod.run_preflight(opts)
+    assert (held.status, held.summary) == (
+        "preflight_fail",
+        "conduct state is locked",
+    )
+    assert held.diagnostic
+    assert conductor_mod.run_preflight(opts) is None
+    (repo / ".conduct").rename(repo / "moved")
+    (repo / ".conduct").symlink_to(repo / "moved")
+    unsafe = conductor_mod.run_preflight(opts)
+    assert (unsafe.status, unsafe.summary) == (
+        "preflight_fail",
+        "unsafe conduct state path",
+    )
 
 
 @pytest.mark.parametrize("timeout", [None, 17.0])
@@ -4675,16 +4818,17 @@ def test_start_app_check_never_changes_an_existing_ignore_file(repo):
     opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
     ignore = repo / ".conduct/app-check/.gitignore"
     ignore.parent.mkdir()
-    ignore.write_text("*.log\n")
     before = _saved(opts)
     attempt = held.state["app_check"]["attempt_id"]
-    with pytest.raises(ValueError, match=re.escape(str(ignore))):
-        conductor_mod.start_app_check(opts, attempt)
-    assert ignore.read_text() == "*.log\n"
-    assert _saved(opts) == before
-    ignore.write_text("*.log\nresult-*.json\n")
+    for rules in ("*.log\n", "*.log\nresult-*.json\n"):
+        ignore.write_text(rules)
+        with pytest.raises(ValueError, match=re.escape(str(ignore))):
+            conductor_mod.start_app_check(opts, attempt)
+        assert ignore.read_text() == rules
+        assert _saved(opts) == before
+    ignore.write_text("/*\n")
     conductor_mod.start_app_check(opts, attempt)
-    assert ignore.read_text() == "*.log\nresult-*.json\n"
+    assert ignore.read_text() == "/*\n"
 
 
 @pytest.mark.parametrize("field", ["", "**App Check:** required"])

@@ -44,7 +44,7 @@ Read `references/state-file.md` if the state schema, migration or lock and persi
 - If present without `--resume`: warn, print state summary, suggest `--resume` or `--abort-run` using Suggested Conduct Commands in `SKILL.md`, then exit without entering the phase loop.
 - If absent: initialise with `base_sha = git rev-parse HEAD`, `phase_index = 0`, `iteration_count = 0`, `status = "running"`.
 
-Acquire an advisory lock on `.conduct/state-<plan-id>.json.lock` before any write (see `lock.py` shipped with this skill). Take it before check 2, because that check reads the saved state and can rewrite the marker.
+Acquire an advisory lock on `.conduct/state-<plan-id>.json.lock` before any write (see `lock.py` shipped with this skill). Take it before check 2, because that check reads the saved state and can rewrite the marker. `conduct()` and `run_preflight()` take the lock themselves: do not hold it when you call them. `run_preflight()` returns `preflight_fail` when another process holds it.
 
 ### 5. Phase parsing
 
