@@ -84,6 +84,7 @@ Component values here are hand-entered (no plan file to derive from) and best-ef
 | Date | Type | Name | Comp | PR |
 |------|------|------|------|----|
 | 2027-01-01 | fix | conduct-lost-ci-request | | [#99](https://github.com/vr000m/skein/pull/99) |
+| 2027-01-01 | feature | measurable-acceptance-criteria | | [#96](https://github.com/vr000m/skein/pull/96) |
 | 2027-01-01 | feature | conduct-app-check | | [#93](https://github.com/vr000m/skein/pull/93) |
 | 2027-01-01 | chore | docs-only-ci-group | | [#98](https://github.com/vr000m/skein/pull/98) |
 | 2026-12-31 | chore | ci-parallel-and-path-selection | | [#97](https://github.com/vr000m/skein/pull/97) |
