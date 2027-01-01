@@ -33,9 +33,9 @@ class TestResult:
 
 
 def run_tests(
-    command: str, timeout: float = 300.0, cwd: Path | None = None
+    command: str, timeout: float | None = 300.0, cwd: Path | None = None
 ) -> TestResult:
-    """Run ``command`` via the shell, enforce wall clock, return a TestResult.
+    """Run ``command`` via the shell with an optional wall-clock limit.
 
     The command runs through ``/bin/sh -c`` so phase Test command slots that
     rely on shell features (pipes, `&&`, env vars) keep working.
@@ -51,7 +51,8 @@ def run_tests(
             shell=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             start_new_session=True,
         )
         stdout, stderr = proc.communicate(timeout=timeout)

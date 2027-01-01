@@ -30,9 +30,12 @@ Schema:
   "ci_parity_request_written_at": null,
   "ci_parity_result": null,
   "ci_parity_dispatched": false,
+  "ci_parity_skipped": true,
+  "ci_parity_owed": { "ci_cmd": null },
   "ci_parity_missing_resume_count": 0,
   "status": "awaiting_user | running | paused | blocked | schema_error | complete | awaiting_ci_parity | ci_failed",
   "blocker": null,
+  "app_check": { "result": "pending", "head_sha": "<git HEAD>", "attempt_id": "<opaque id>" },
   "paused_stash_rev": "<stash commit sha recorded by --pause-phase, or null>"
 }
 ```
@@ -68,19 +71,28 @@ Progress fields:
 - `plan_id` uses `sha1(abs(plan_path))[:12]` for future cross-runtime handoffs and is intentionally distinct from the state-file digest.
 - `state_author` is `"codex"` for Codex-owned runtime state.
 - `ci_parity_request` stores `{plan_path, base_sha, head_sha, ci_entrypoint_kind, ci_cmd, repo_root, plan_id, request_written_at_unix}` for an in-flight gate.
-- `ci_parity_request_written_at` is the dispatch timestamp used for result-file stale checks.
+- `ci_parity_request_written_at` is the dispatch timestamp. The result must echo it as `request_written_at_unix`. Conduct ignores result file mtime.
 - `ci_parity_result` stores the parsed CI-parity report after consume.
 - `ci_parity_dispatched` suppresses duplicate gate dispatch after consume or skip.
+- `ci_parity_skipped` is optional. An explicit skip sets it to `true`. Dispatching a new gate or entering a phase clears it.
 - `ci_parity_missing_resume_count` counts consecutive absent-result resume observations and resets on any non-absent outcome.
 
 Helpers cited by the state contract: `_check_iteration_bound`, `_dispatch_ci_parity_if_eligible`, `_consume_ci_parity_result`, `_write_ci_parity_result`, `_atomic_write_result_file`, `_compute_cross_runtime_plan_id`, `reviewer_findings_from_report(text, phase_position, phase_label)`, and `record_completed_phase(state, entry, reviewer_findings)`.
 
+App Check stores `result` (`pending`, `passed`, `failed: <reason>` or `could not run: <reason>`). `app_check_is_open(state)` is true when the record exists and its result is unfinished. An offer has an opaque `attempt_id` and the `head_sha` from the terminal decision. A new phase or failed CI invalidates an earlier app pass.
+
+`start_app_check(opts, attempt_id)` claims the check, sets `started`, and returns the new ID and commit. `finish_app_check(opts, attempt_id, outcome, reason=None)` returns a `ConductResult` through the shared terminal path. Both helpers lock and reload the existing run. Only the current attempt can record a result. A pass requires the same HEAD and the reviewed plan from the offer. The record names the commit that was checked. If HEAD moves after the comparison, the next resume reopens the check. Recording a result retires the attempt and removes `started`.
+
+The optional top-level `ci_parity_owed` stores a command override or null under `ci_cmd`. The first state save records it when a required check has an unsettled CI request, including one activated by saved autonomous mode. Entering a phase clears the gate's request, result and flags together. Debt survives phase entry, failed or invalid results, and turning off App Check. Only an accepted pass for HEAD or an explicit skip clears it. `_reopen_ci_parity` restores the gate from debt and `_finish_or_hold` requires settled CI and any required app pass.
+
 Forward-compat contract: future `schema_version` values must add only optional fields or fields with safe defaults for older readers. Required-semantics additions must set `incompatible_with_pre_vN: true`, which older loaders hard-fail. Runtime ownership is represented by the runtime-specific state filename plus `state_author`, not by `schema_version`.
+
+Named exception for `app_check` and `ci_parity_owed`: the check is opt-in and mid-run downgrades are unsupported. Neither field sets `incompatible_with_pre_vN`. An older conductor ignores an open App Check and can finish without running owed CI.
 
 ### Locking
 
 - Primary: `lock.py` acquires `fcntl.flock` on `<state-file>.lock` fd.
-- Fallback if Python is unavailable: atomic `mkdir <state-file>.lockdir`.
-- Flock-backed lockfiles are never broken by age alone. For the fallback `mkdir` lockdir path, stale lockdirs older than 1 hour are broken only when the recorded pid is missing or dead.
+- Fallback if Python has no `fcntl`: atomic `mkdir <state-file>.lockdir`.
+- An existing fallback lockdir blocks acquisition. Check the reported pid and remove the lockdir by hand only after the owner exits. Abort acquires the same lock before deleting state.
 - `flock(1)` is NOT used — unavailable by default on macOS.
 - Two `/conduct` invocations on the same plan in the same worktree race on the same lock. Sibling worktrees resolve to distinct repo-roots via `git rev-parse --show-toplevel` and therefore distinct state files.

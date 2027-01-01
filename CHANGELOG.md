@@ -6,6 +6,10 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 
 ### Added
 - `just ci-parallel [GROUP...]`: runs the CI groups side by side on one machine, each with its own log and `TMPDIR`. With no arguments it covers the same recipes as `just ci`.
+- `conduct` and `dev-plan` (Claude and Codex): an optional `**App Check:** none | required` plan header field. With `required`, `conduct` runs the changed app after the CI-parity gate and confirms that each user-visible behaviour works. The run cannot become `complete` without a recorded pass for the commit and the reviewed plan that it hands back. See `references/app-check.md` in the skill.
+- `conduct` (Claude and Codex): with that field, a CI-parity gate that was requested stays owed until CI passes for the current commit or `--skip-ci-parity` settles it. A plain `--resume` runs it again.
+- `conduct` (Claude and Codex): one documented command runs the CI-parity gate for a waiting plan. It has no time limit, and its report names the tested commit.
+- `fan-out` and Pi `conduct` do not run the App Check and say that it is still to do.
 
 ### Changed
 - CI: `scripts/ci-select.sh` maps skills to the two slowest groups. A change that cannot affect `parity-release` (the `release` suites) or `gauntlet-c` (the `review-gauntlet` stop-rule suite) skips it, on pull requests, on pushes to `main` and in `just ci-normal`. Shared scripts and paths with no rule still select every group.
@@ -13,6 +17,21 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - `just ci-normal` runs its groups side by side.
 - The re-sync round-trip check in `tests/release/test-scripts.sh` runs at most 8 jobs at once, not 40.
 - CI: the large-cluster check in `tests/gauntlet/test-root-cause-stop-rule.sh` runs under a small stack limit on Linux, so it goes over the command-line length limit with about 1,300 files, not 10,500. It took 15 of the 25 minutes of the slowest CI group.
+
+### Fixed
+- `conduct` (Claude and Codex): a commit made while a CI-parity gate waits makes `--resume` request CI for the new commit, for every plan. Before, a plan could finish on the older commit's pass, or stop after three resumes.
+- `conduct` (Claude and Codex): CI or test output that is not valid UTF-8 no longer stops the run.
+- `conduct` (Claude and Codex): a phase added to a finished plan no longer runs with `status: complete` on disk, and the CI-parity gate after it tests the new commit. Before, the gate could reuse the request or the pass of the older commit.
+- `conduct` (Claude and Codex): the review marker, the plan hash, the phases and the App Check field come from one read of the plan. A plan that changes during preflight, for example while the lint check runs, stops with `plan changed during preflight`. Before, the changed text was used without a review.
+- `conduct` (Claude): a phase added after `--skip-ci-parity` clears the whole CI-parity gate, so a later `--run-ci-parity` runs CI. Before, conduct said that the gate was already consumed.
+- `conduct` (Claude and Codex): the lock status command no longer reports a held lock as free when the lockfile is replaced during the probe.
+- `conduct` (Claude): `--abort-run` returns `blocked` and changes nothing when another session holds the state lock. Before, it deleted the state of the live run and unlinked the lock that the run held.
+- `conduct` (Claude and Codex): two sessions can no longer both hold the state lock after one of them unlinks the lockfile. Claude no longer replaces a lockfile because it is older than an hour.
+- `conduct` (Claude and Codex): where Python has no `fcntl`, conduct and `--abort-run` no longer remove a lock directory that they do not hold. The error names the directory and its recorded process ID, and a person removes it after that process is gone. `--abort-run` always takes the lock first and returns `blocked` when it cannot.
+- `conduct` (Codex): `--skip-ci-parity` now checks the review marker before it finishes an outstanding CI-parity gate.
+
+### Removed
+- `conduct` (Claude): the `release` command of `lock.py`, which could unlink a lock that another session held. No skill step used it.
 
 ## [0.19.0] - 2026-12-29
 

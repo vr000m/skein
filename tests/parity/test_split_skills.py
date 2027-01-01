@@ -286,6 +286,7 @@ def _pointers(skill: Path) -> dict[str, str]:
 # assembled text sees these rules. They are pinned here, on the raw SKILL.md.
 POINTER_RULES = {
     "conduct": {
+        "app-check": ["before you start the app"],
         "preflight": ["A failed check stops the run."],
         "phase-loop": ["Commit at the phase boundary with explicit paths"],
         "state-file": [
@@ -426,6 +427,7 @@ def test_the_conduct_command_rule_differs_only_by_the_codex_hook_handback() -> N
 #   info  it only says where something is or what runs next
 PREREQUISITES: dict[str, dict[str, dict[str, str]]] = {
     "conduct": {
+        "app-check": {"self": "phase-loop"},
         "ci-parity": {"self": "phase-loop"},
         "phase-loop": {"self": "state-file"},
         "preflight": {"self": "state-file", "info": "phase-loop"},
@@ -562,7 +564,7 @@ CONDUCT_START: Loads = {
     "state-file": "before loading state",
 }
 CONDUCT_GATE: Loads = {
-    "ci-parity": "or the stored status is `awaiting_ci_parity` or `ci_failed`",
+    "ci-parity": "the stored status is `awaiting_ci_parity` or `ci_failed`",
     "phase-loop": "Before a handback, ",
 }
 CONDUCT_STATE: Loads = {"state-file": "before you act on `--status`, `--pause-phase`"}
@@ -587,6 +589,7 @@ GAUNTLET_ROUND: Loads = {
     "terminal": "**When the loop ends, ",
 }
 GAUNTLET_START: Loads = {"target-and-resume": "**Before anything else in a run, "}
+CONDUCT_APP_CHECK: Loads = {"app-check": "**When the field is `required`, "}
 GAUNTLET_STOP: Loads = {
     "resume": "**On `--resume`, `--repair-triage`, or an auto-chain entry",
     "post-stop-triage": "**Only when a root-cause stop is open**",
@@ -601,10 +604,12 @@ ENTRY_POINTS: dict[str, dict[str, Loads]] = {
     "conduct": {
         "new run": CONDUCT_START
         | {"phase-loop": "**At the start of every phase, "}
-        | {"ci-parity": CONDUCT_GATE["ci-parity"]},
+        | {"ci-parity": CONDUCT_GATE["ci-parity"]}
+        | CONDUCT_APP_CHECK,
         "--resume with a phase left": CONDUCT_START
-        | {"phase-loop": "**At the start of every phase, "},
-        "--resume in the CI gate": CONDUCT_START | CONDUCT_GATE,
+        | {"phase-loop": "**At the start of every phase, "}
+        | CONDUCT_APP_CHECK,
+        "--resume in the CI gate": CONDUCT_START | CONDUCT_GATE | CONDUCT_APP_CHECK,
         "existing state without --resume": CONDUCT_START,
         "--status, --pause-phase, --abort-run": CONDUCT_STATE,
     },
@@ -692,7 +697,7 @@ SHARED_RULES: dict[str, list[tuple[str, str | Pair, str | tuple[str, ...]]]] = {
             ("new run", "--resume with a phase left", "--resume in the CI gate"),
         ),
         (
-            "and its `ci_cmd` as `command_run`",
+            "`HEAD changed during CI parity; no result was written`",
             "ci-parity",
             ("new run", "--resume in the CI gate"),
         ),
@@ -1956,11 +1961,11 @@ def test_triage_shows_how_to_find_the_plan(checkout: Path, mirror: str) -> None:
 @BOTH_MIRRORS
 def test_a_resumed_phase_keeps_its_fix_loop_counters(mirror: str) -> None:
     core = _raw(mirror, "conduct/SKILL.md")
-    (rule,) = re.findall(r"^\*\*On entering a new phase\*\*: .*$", core, re.MULTILINE)
+    (rule,) = re.findall(r"^\*\*On entering a phase\*\*: .*$", core, re.MULTILINE)
     assert (
-        "reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to "
+        "Reset `iteration_count` to 0, `stall_signatures` to `[]` and `stall_count` to "
         "0 only when `current_phase_title` differs from the phase title (absent counts "
-        "as different), and persist before Step 1. A resumed phase with the same title "
+        "as different). Persist before Step 1. A resumed phase with the same title "
         "keeps its counters."
     ) in rule
     detail = _raw(mirror, "conduct/references/phase-loop.md")

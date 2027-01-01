@@ -50,6 +50,7 @@ from conductor import (
     detect_lint_command,
     pause_phase,
 )
+from lock import StateLock
 from marker import marker_is_stale, write_marker
 from runner import (
     TestResult as _TestResult,
@@ -1306,6 +1307,73 @@ def test_abort_run_deletes_state_without_touching_tree(repo):
     assert plan.exists()
     stash = _git(["stash", "list"], repo).stdout
     assert "conduct-" not in stash
+
+
+def test_abort_run_refuses_when_state_lock_held(repo):
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    (repo / ".conduct").mkdir()
+    state_file = _state_file_for(plan, repo)
+    state_file.write_text("{}")
+    opts = ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
+    lockfile = state_file.with_suffix(state_file.suffix + ".lock")
+    with StateLock(lockfile):
+        result = abort_run(opts)
+        assert result.status == "blocked"
+        assert result.summary == "conduct state lock unavailable"
+        assert state_file.exists()
+        assert lockfile.exists()
+    assert abort_run(opts).status == "aborted"
+    assert not state_file.exists()
+    assert not lockfile.exists()
+
+
+@pytest.mark.parametrize("owner_written", [True, False])
+def test_abort_run_cannot_remove_fallback_lock_before_state(
+    repo, monkeypatch, owner_written
+):
+    monkeypatch.setattr("lock.fcntl", None)
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    state_file = _state_file_for(plan, repo)
+    lockfile = state_file.with_suffix(state_file.suffix + ".lock")
+    lockdir = lockfile.with_suffix(lockfile.suffix + ".lockdir")
+    with StateLock(lockfile):
+        if not owner_written:
+            (lockdir / "pid").unlink()
+        result = abort_run(
+            ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
+        )
+        assert result.status == "blocked"
+        assert "remove" in result.diagnostic
+        assert lockdir.is_dir()
+        assert not state_file.exists()
+    assert not lockdir.exists()
+
+
+def test_abort_run_leaves_next_fallback_owner_lock_intact(repo, monkeypatch):
+    monkeypatch.setattr("lock.fcntl", None)
+    plan = _scratch_plan(repo, PLAN_ONE_PHASE)
+    state_file = _state_file_for(plan, repo)
+    lockfile = state_file.with_suffix(state_file.suffix + ".lock")
+    lockdir = lockfile.with_suffix(lockfile.suffix + ".lockdir")
+    next_owner = StateLock(lockfile)
+    release = StateLock.release
+
+    def release_and_acquire(lock):
+        release(lock)
+        next_owner.acquire()
+
+    try:
+        with monkeypatch.context() as context:
+            context.setattr(StateLock, "release", release_and_acquire)
+            assert (
+                abort_run(
+                    ConductOptions(plan_path=plan, repo_root=repo, spawn=lambda r: "")
+                ).status
+                == "aborted"
+            )
+        assert (lockdir / "pid").is_file()
+    finally:
+        next_owner.release()
 
 
 @pytest.mark.parametrize("no_tests", [False, True])

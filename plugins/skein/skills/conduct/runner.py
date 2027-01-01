@@ -30,9 +30,9 @@ class TestResult:
 
 
 def run_tests(
-    command: str, timeout: float = 300.0, cwd: Path | None = None
+    command: str, timeout: float | None = 300.0, cwd: Path | None = None
 ) -> TestResult:
-    """Run ``command`` via the shell, enforce wall clock, return a TestResult.
+    """Run ``command`` via the shell with an optional wall-clock limit.
 
     The command runs through ``/bin/sh -c`` so phase Test command slots that
     rely on shell features (pipes, `&&`, env vars) keep working.
@@ -48,6 +48,7 @@ def run_tests(
             shell=True,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
             check=False,
         )

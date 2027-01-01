@@ -180,6 +180,7 @@ Hard-stops hand back regardless of `--autonomous`:
 - Max-iterations-ceiling hit (autonomous-runway cap exceeded).
 - Max-phases cap hit (`--max-phases` ceiling reached).
 - `awaiting_ci_parity` missing-result-after-3-resumes.
+- App Check hold, with `status = "awaiting_user"`. Blocker `app check pending` and `next_action = "run_app_check"`: run the App Check protocol now, there is no resume command to print. Blocker `app check failed: <reason>` or `app check could not run: <reason>`: hand back with the reason, what you saw for each behaviour, and the resume command with the `Run: ` prefix.
 
 On any hard-stop:
 

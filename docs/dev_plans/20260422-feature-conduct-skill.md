@@ -275,6 +275,7 @@ All reports use two distinct phase identifiers:
 - [x] Document state file schema in `SKILL.md` exactly as specified in Requirements §"State file"
 - [x] Document path resolution: `$(git rev-parse --show-toplevel)/.conduct/state-$(basename <plan>).json`
 - [x] Write `lock.py` helper: `fcntl.flock` on lockfile fd; 1 h stale-break rule; atomic `mkdir` fallback if Python is unavailable
+  - Note (2026-12-30): the stale-break rule was removed later, because it let two sessions hold the lock. See the state lock entries in `CHANGELOG.md`.
 - [x] Add `.conduct/` to `.gitignore`
 - [x] Write `tests/test_parser.py`: phase regex on synthetic headings (colons, parens, non-contiguous numbering, already-completed phases); `Test command:` regex (backticks, multiple matches, malformed)
 - [x] Write `tests/test_marker.py`: hash-strip idempotency (marker in final line strips; marker-shaped lines in body do NOT strip); round-trip through append-or-replace

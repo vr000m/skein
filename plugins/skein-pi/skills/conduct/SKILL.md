@@ -105,6 +105,9 @@ after any validated comment notices:
 Next: run /skill:skein-update-docs to sync the docs and offer decision-record promotion.
 ```
 
+Pi conduct does not run the plan's `**App Check:**`. If the field is `required`,
+say above that line that the app check was not run and is still to do.
+
 The pointer is text only: conduct never invokes the update-docs skill itself.
 Use these route rules; no automatic chain or new execution modes are added:
 

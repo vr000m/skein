@@ -165,6 +165,12 @@ def validate_report(obj: dict[str, Any], expected_role: str) -> None:
         raise SchemaError(
             f"ci-parity status must be 'passed' or 'failed', got {obj.get('status')!r}"
         )
+    if (
+        expected_role == "ci-parity"
+        and "head_sha" in obj
+        and not isinstance(obj["head_sha"], str)
+    ):
+        raise SchemaError("ci-parity head_sha must be a string")
     # Positive conditional, not an early return: a role with no flag schema
     # still falls through to any check appended below this block in the
     # future, instead of silently exempting reviewer/ci-parity from it.

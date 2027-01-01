@@ -8,6 +8,7 @@ can either invoke this module or inline the equivalent logic.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 
 from conduct.marker import last_marker_index
@@ -32,6 +33,28 @@ VALIDATION_COMMAND_RE = re.compile(r"^\*\*Validation cmd:\*\*\s+`([^`]+)`\s*$")
 IMPL_FILES_RE = re.compile(r"^\*\*Impl files:\*\*\s+(.+?)\s*$")
 TEST_FILES_RE = re.compile(r"^\*\*Test files:\*\*\s+(.+?)\s*$")
 
+_APP_CHECK_KEY = r"(?:\*\*)?App Check(?:\*\*)?"
+_HEADER_PREFIX = re.compile(
+    r"^\s*(?:(?:>\s*|(?:[-*+]|[0-9]+[.)]|\[[ xX]\]|#{3,6})\s+))*"
+)
+# Any other line that starts with the field's name and gives it a value, or
+# stops there. Prose goes on with another word.
+_FIELD_LIKE = re.compile(
+    r"^(?:<!--|<\w[^>]*>|[^\w<]|_)*App[\s_-]*Check"
+    r"(?:</?\w[^>]*>|\([^)]*\)|[*_`~\s])*"
+    r"(?:[:=|]|(?:[-–—][-–—\s]*)?(?:none|required)\W*$|(?:-->\s*)?$)",
+    re.IGNORECASE,
+)
+_UNBOLD_FIELD = re.compile(r"^App Check\s*:", re.IGNORECASE)
+APP_CHECK_RE = re.compile(
+    rf"^(?:"
+    rf"\|\s*{_APP_CHECK_KEY}\s*(?::(?:\*\*)?\s*)?\|\s*:?\s*"
+    rf"|{_APP_CHECK_KEY}\s*:(?:\*\*)?\s*)((?:(?!<!--)[^\s|(])*)",
+    re.IGNORECASE,
+)
+_APP_CHECK_REMARK = re.compile(r"\s*(\||\(|<!--)")
+_PARENTHESIS = re.compile(r"[()]")
+
 CHECKBOX_RE = re.compile(r"^\s*-\s+\[(?P<mark>[ xX])\]")
 
 PROGRESS_ITEM_RE = re.compile(
@@ -54,6 +77,69 @@ class Phase:
     test_command: str | None = None
     validation_command: str | None = None
     is_complete: bool = False
+
+
+def _app_check_suffix_is_annotation(suffix: str) -> bool:
+    pos = 0
+    while match := _APP_CHECK_REMARK.match(suffix, pos):
+        if match[1] == "|":
+            return True
+        if match[1] == "<!--":
+            end = suffix.find("-->", match.end())
+            if end == -1:
+                return False
+            pos = end + 3
+        else:
+            depth = 1
+            for paren in _PARENTHESIS.finditer(suffix, match.end()):
+                depth += 1 if paren[0] == "(" else -1
+                if depth == 0:
+                    pos = paren.end()
+                    break
+            else:
+                return False
+    return not suffix[pos:].strip()
+
+
+def parse_app_check(plan_text: str) -> str:
+    """Require the check when any header field asks for it."""
+    lines = plan_text.splitlines()
+    marker = last_marker_index(lines)
+    if marker is None:
+        marker = last_marker_index(lines, include_placeholder=True)
+
+    fields = []
+    unknown = False
+    for number, line in enumerate(lines[:marker], start=1):
+        if line.startswith("## "):
+            break
+        content = _HEADER_PREFIX.sub("", line, count=1)
+        match = APP_CHECK_RE.match(content)
+        if match:
+            value = match[1].strip("`*")
+            tail = content[match.end() :].strip()
+            if content.startswith("|"):
+                tail = tail.removesuffix("|").rstrip()
+            if _app_check_suffix_is_annotation(tail):
+                tail = ""
+            unknown |= value not in {"none", "required"} or bool(tail)
+            fields.append((number, value, f"{value} {tail}" if tail else value))
+        if (not match and _FIELD_LIKE.match(content)) or _UNBOLD_FIELD.match(content):
+            print(
+                f"conduct: nonstandard App Check field on line {number}: {content!r}",
+                file=sys.stderr,
+            )
+
+    values = {value for _, value, _ in fields}
+    if len(values) > 1 or unknown:
+        issues = []
+        if len(values) > 1:
+            issues.append("conflicting App Check values")
+        if unknown:
+            issues.append("unknown App Check value")
+        details = ", ".join(f"line {number}: {text!r}" for number, _, text in fields)
+        print(f"conduct: {', '.join(issues)} ({details})", file=sys.stderr)
+    return "required" if "required" in values else "none"
 
 
 def _split_checklist(plan_text: str) -> list[str]:

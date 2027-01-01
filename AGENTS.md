@@ -86,7 +86,7 @@ Promote the changelog and bump both plugin manifests in the release-bearing PR. 
 ## Skill Workflow
 
 1. `skein:dev-plan create feature xyz` captures repo facts and the implementation contract. `skein:review-plan` checks that contract before implementation.
-2. `skein:conduct` walks a reviewed plan. Use `**Impl files:**`, `**Test files:**`, `**Test command:**`, optional `**Validation cmd:**` and optional `**Goal:**` (injected as `{{PHASE_GOAL}}`). On Claude and Codex, conduct hands back before spawning when the test command does not resolve. `--no-tests` is the explicit opt-in.
+2. `skein:conduct` walks a reviewed plan. Use `**Impl files:**`, `**Test files:**`, `**Test command:**`, optional `**Validation cmd:**` and optional `**Goal:**` (injected as `{{PHASE_GOAL}}`). On Claude and Codex, the header field `**App Check:** required` makes conduct run the changed app before it finishes, and conduct hands back before spawning when the test command does not resolve. `--no-tests` is the explicit opt-in.
 3. `skein:fan-out` can run independent tasks on local task branches. Its worktree discovery requires Git 2.36 or newer. Use the approved base and task tip OID for any merge or publish operation.
 4. `skein:deep-review` reviews implementation. `skein:review-gauntlet` chains supported gates and can be selected via the plan's `**Review Gates:**` field. Use `skein:update-docs` before opening or updating a PR.
 

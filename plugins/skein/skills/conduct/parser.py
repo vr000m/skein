@@ -8,6 +8,7 @@ can either invoke this module or inline the equivalent logic.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 
 from marker import last_marker_index
@@ -32,6 +33,32 @@ VALIDATION_COMMAND_RE = re.compile(r"^\*\*Validation cmd:\*\*\s+`([^`]+)`\s*$")
 IMPL_FILES_RE = re.compile(r"^\*\*Impl files:\*\*\s+(.+?)\s*$")
 TEST_FILES_RE = re.compile(r"^\*\*Test files:\*\*\s+(.+?)\s*$")
 
+# A bold line, or the table form that plan headers also use, after any run of
+# quote, bullet, ordered-item, task-box and heading prefixes. A form that is
+# missed would drop a required check without a word.
+_HEADER_PREFIX = re.compile(
+    r"^\s*(?:(?:>\s*|(?:[-*+]|[0-9]+[.)]|\[[ xX]\]|#{3,6})\s+))*"
+)
+_APP_CHECK_KEY = r"(?:\*\*)?App Check(?:\*\*)?"
+APP_CHECK_RE = re.compile(
+    rf"^(?:"
+    rf"\|\s*{_APP_CHECK_KEY}\s*(?::(?:\*\*)?\s*)?\|\s*:?\s*"
+    rf"|{_APP_CHECK_KEY}\s*:(?:\*\*)?\s*)([^\s|]*)",
+    re.IGNORECASE,
+)
+# Any other line that starts with the field's name and gives it a value, or
+# stops there. Prose goes on with another word.
+_FIELD_LIKE = re.compile(
+    r"^(?:<!--|<\w[^>]*>|[^\w<]|_)*App[\s_-]*Check"
+    r"(?:</?\w[^>]*>|\([^)]*\)|[*_`~\s])*"
+    r"(?:[:=|]|(?:[-–—][-–—\s]*)?(?:none|required)\W*$|(?:-->\s*)?$)",
+    re.IGNORECASE,
+)
+_UNBOLD_FIELD = re.compile(r"^App Check\s*:", re.IGNORECASE)
+# What may follow the value: the next table cell, a remark in parentheses or a
+# comment, or the template's own list of values.
+_FIELD_REMARK = re.compile(r"[`*\s]*(?:$|\||\(|<!--)")
+
 CHECKBOX_RE = re.compile(r"^\s*-\s+\[(?P<mark>[ xX])\]")
 
 PROGRESS_ITEM_RE = re.compile(
@@ -54,6 +81,51 @@ class Phase:
     test_command: str | None = None
     validation_command: str | None = None
     is_complete: bool = False
+
+
+def parse_app_check(plan_text: str) -> str:
+    """``required`` when any header line sets the App Check field to it, else ``none``.
+
+    The header ends at the review marker or at the first ``## `` line. A field in
+    a comment, a fence or a list counts too: a check that nobody wanted is
+    visible, a lost one is not. Fields that disagree, have no known value or
+    are written in another form are reported on stderr.
+    """
+    lines = plan_text.splitlines()
+    marker = last_marker_index(lines)
+    if marker is None:
+        marker = last_marker_index(lines, include_placeholder=True)
+
+    fields = []
+    values = set()
+    for number, line in enumerate(lines[:marker], start=1):
+        if line.startswith("## "):
+            break
+        content = _HEADER_PREFIX.sub("", line, count=1)
+        match = APP_CHECK_RE.match(content)
+        if match:
+            value = match[1].strip("`*")
+            values.add(value)
+            rest = content[match.end() :]
+            if not _FIELD_REMARK.match(rest):
+                value += rest.partition("|")[0].rstrip()
+            fields.append((number, value))
+        if (not match and _FIELD_LIKE.match(content)) or _UNBOLD_FIELD.match(content):
+            print(
+                f"conduct: nonstandard App Check field on line {number}: {content!r}",
+                file=sys.stderr,
+            )
+
+    unknown = {value for _, value in fields} - {"none", "required"}
+    if len(values) > 1 or unknown:
+        issues = []
+        if len(values) > 1:
+            issues.append("conflicting App Check values")
+        if unknown:
+            issues.append("unknown App Check value")
+        details = ", ".join(f"line {number}: {value!r}" for number, value in fields)
+        print(f"conduct: {', '.join(issues)} ({details})", file=sys.stderr)
+    return "required" if "required" in values else "none"
 
 
 def _split_checklist(plan_text: str) -> list[str]:

@@ -20,7 +20,6 @@ import pytest
 
 from conduct import conductor
 from conduct.lock import (
-    STALE_SECONDS,
     LockError,
     StateLock,
     lock_is_held,
@@ -28,7 +27,7 @@ from conduct.lock import (
 from conduct.lock import (
     main as lock_main,
 )
-from conduct.marker import write_marker
+from conduct.marker import compute_plan_hash, write_marker
 from conduct.parser import Phase, parse_phases
 from conduct.schema import parse_report
 from conduct.tests._scaffold import assembled_skill
@@ -106,7 +105,7 @@ def test_completion_reports_findings_against_each_phase_commit(
         "## Implementation Checklist\n### Phase 1: Title 1\n### Phase 2: Title 2\n"
     )
     opts.resume = True
-    monkeypatch.setattr(conductor, "run_preflight", lambda _: None)
+    write_marker(opts.plan_path)
     monkeypatch.setattr(conductor, "_head_sha", lambda _: second)
     completed = conductor.conduct(opts)
     assert completed.status == "complete"
@@ -937,9 +936,9 @@ def test_resume_check_never_raises_on_a_stored_plan_path(boundary_state, kind):
         state["plan_path"] = _LEGACY_PLAN_VALUES[kind](plan)
     assert conductor._state_path_matches_plan(state, opts) is (kind == "this")
     state["plan_content_hash"] = initial["plan_content_hash"]
-    assert conductor._state_matches_plan(state, opts, initial["plan_content_hash"]) is (
-        kind == "this"
-    )
+    assert conductor._state_matches_plan(
+        state, opts, initial["plan_content_hash"], initial["plan_content_hash"]
+    ) is (kind == "this")
 
 
 @pytest.mark.parametrize(
@@ -1021,8 +1020,8 @@ def test_conduct_rejects_boolean_integer_fields(
 ):
     opts, state = boundary_state
     opts.plan_path.write_text("# Plan\n")
-    state["plan_content_hash"] = conductor.compute_plan_hash(opts.plan_path)
-    monkeypatch.setattr(conductor, "run_preflight", lambda _: None)
+    state["plan_content_hash"] = compute_plan_hash(opts.plan_path)
+    write_marker(opts.plan_path)
     path = conductor._state_path(opts)
     path.parent.mkdir()
     payload = json.dumps(state | {field: value})
@@ -1179,7 +1178,7 @@ def test_repeated_phase_label_completes_every_phase(
     )
     opts.autonomous = True
     opts.skip_ci_parity = True
-    monkeypatch.setattr(conductor, "run_preflight", lambda _: None)
+    write_marker(opts.plan_path)
     head = state["base_sha"]
     commit_shas = iter(["b" * 40, "c" * 40])
     monkeypatch.setattr(conductor, "_head_sha", lambda _: head)
@@ -1264,7 +1263,7 @@ def test_resume_saves_only_after_state_is_accepted(
     opts, state = boundary_state
     opts.resume = True
     opts.plan_path.write_text("## Implementation Checklist\n### Phase 1: First\n")
-    monkeypatch.setattr(conductor, "run_preflight", lambda _: None)
+    write_marker(opts.plan_path)
     stored_plan = opts.plan_path if same_plan else opts.plan_path.with_name("other.md")
     sp = conductor._state_path(opts)
     sp.parent.mkdir(parents=True, exist_ok=True)
@@ -1320,11 +1319,39 @@ def test_lock_contention_raises(tmp_path: Path):
         first.release()
 
 
+def test_flock_rejects_a_retired_inode(tmp_path: Path, monkeypatch):
+    from conduct import lock
+
+    if lock.fcntl is None:
+        pytest.skip("fcntl is unavailable")
+    path = tmp_path / "state.json.lock"
+    first = StateLock(path)
+    first.acquire()
+    replacement = StateLock(path)
+    flock = lock.fcntl.flock
+    retired = False
+
+    def replace_before_acquire(fd, operation):
+        nonlocal retired
+        if not retired:
+            retired = True
+            first.release()
+            replacement.acquire()
+        return flock(fd, operation)
+
+    monkeypatch.setattr(lock.fcntl, "flock", replace_before_acquire)
+    try:
+        with pytest.raises(LockError), StateLock(path):
+            pytest.fail("acquired a lock on the retired inode")
+    finally:
+        replacement.release()
+
+
 def test_old_flock_lockfile_does_not_split_lock_ownership(tmp_path: Path):
     lockfile = tmp_path / "state.json.lock"
     first = StateLock(lockfile)
     first.acquire()
-    old = time.time() - (STALE_SECONDS + 60)
+    old = time.time() - (2 * 60 * 60)
     os.utime(lockfile, (old, old))
     try:
         with pytest.raises(LockError):
@@ -1333,16 +1360,19 @@ def test_old_flock_lockfile_does_not_split_lock_ownership(tmp_path: Path):
         first.release()
 
 
-def test_stale_fallback_lockdir_breaks_when_owner_dead(tmp_path: Path, monkeypatch):
+def test_stale_fallback_lockdir_requires_manual_removal(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("conduct.lock.fcntl", None)
     lockfile = tmp_path / "state.json.lock"
     lockdir = lockfile.with_suffix(lockfile.suffix + ".lockdir")
     lockdir.mkdir()
     (lockdir / "pid").write_text("999999\n")
-    old = time.time() - (STALE_SECONDS + 60)
+    old = time.time() - (2 * 60 * 60)
     os.utime(lockdir, (old, old))
-    with StateLock(lockfile):
-        pass
+    with pytest.raises(LockError, match="999999.*remove.*by hand") as error:
+        StateLock(lockfile).acquire()
+    assert str(lockdir) in str(error.value)
+    assert lock_is_held(lockfile)
+    assert (lockdir / "pid").read_text() == "999999\n"
 
 
 def test_lock_cli_rejects_release_action():
@@ -1448,3 +1478,30 @@ def test_state_save_creates_mode_0600(tmp_path, prior_mode):
             assert stat.S_IMODE(sp.stat().st_mode) == 0o600
     finally:
         os.umask(umask)
+
+
+def test_lock_status_retries_after_inode_replacement(tmp_path, monkeypatch):
+    from conduct import lock
+
+    if lock.fcntl is None:
+        pytest.skip("fcntl is unavailable")
+    path = tmp_path / "state.json.lock"
+    first = StateLock(path)
+    first.acquire()
+    replacement = StateLock(path)
+    flock = lock.fcntl.flock
+    retired = False
+
+    def replace_before_probe(fd, operation):
+        nonlocal retired
+        if not retired:
+            retired = True
+            first.release()
+            replacement.acquire()
+        return flock(fd, operation)
+
+    monkeypatch.setattr(lock.fcntl, "flock", replace_before_probe)
+    try:
+        assert lock_is_held(path)
+    finally:
+        replacement.release()
