@@ -286,6 +286,7 @@ def _pointers(skill: Path) -> dict[str, str]:
 # assembled text sees these rules. They are pinned here, on the raw SKILL.md.
 POINTER_RULES = {
     "conduct": {
+        "acceptance-check": ["**Before the Acceptance Check, "],
         "app-check": ["before you start the app"],
         "preflight": ["A failed check stops the run."],
         "phase-loop": ["Commit at the phase boundary with explicit paths"],
@@ -589,7 +590,10 @@ GAUNTLET_ROUND: Loads = {
     "terminal": "**When the loop ends, ",
 }
 GAUNTLET_START: Loads = {"target-and-resume": "**Before anything else in a run, "}
-CONDUCT_APP_CHECK: Loads = {"app-check": "**When the field is `required`, "}
+CONDUCT_FINISH: Loads = {
+    "app-check": "**When the field is `required`, ",
+    "acceptance-check": "**Before the Acceptance Check, ",
+}
 GAUNTLET_STOP: Loads = {
     "resume": "**On `--resume`, `--repair-triage`, or an auto-chain entry",
     "post-stop-triage": "**Only when a root-cause stop is open**",
@@ -605,11 +609,11 @@ ENTRY_POINTS: dict[str, dict[str, Loads]] = {
         "new run": CONDUCT_START
         | {"phase-loop": "**At the start of every phase, "}
         | {"ci-parity": CONDUCT_GATE["ci-parity"]}
-        | CONDUCT_APP_CHECK,
+        | CONDUCT_FINISH,
         "--resume with a phase left": CONDUCT_START
         | {"phase-loop": "**At the start of every phase, "}
-        | CONDUCT_APP_CHECK,
-        "--resume in the CI gate": CONDUCT_START | CONDUCT_GATE | CONDUCT_APP_CHECK,
+        | CONDUCT_FINISH,
+        "--resume in the CI gate": CONDUCT_START | CONDUCT_GATE | CONDUCT_FINISH,
         "existing state without --resume": CONDUCT_START,
         "--status, --pause-phase, --abort-run": CONDUCT_STATE,
     },
