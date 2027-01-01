@@ -181,7 +181,7 @@ Each criterion names how to check it and the result that counts as met. For a nu
 - [Outcome only a person can judge] - check: manual, [who decides and on what]
 - Tests pass - check: `[full test command]`; expect: exit 0
 - Code is reviewed - check: manual, [who approves]
-- Docs match the change (if applicable) - check: manual, [which docs]
+- Docs match the change (if applicable) - check: manual, [who decides, and which docs]
 
 <!-- reviewed: YYYY-MM-DD @ <hash> -->
 <!-- /review-plan writes the marker line above. Everything below is the workspace: edits here do NOT invalidate the marker. -->
