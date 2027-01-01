@@ -303,6 +303,7 @@ Options:
 Options 1, 3 and 4 push nothing; branches stay local until the caller's single batched push after integration tests and `review-gauntlet`. Option 2 is the only push (see Phase 6).
 
 When the source plan's reviewed header says `**App Check:** required`, include this in the final handback: “The required app check was not run and is still to do.”
+When the source plan has acceptance criteria, include this in the final handback: “The acceptance criteria were not checked and are still to do.”
 
 ### Phase 6: Merge (on `/fan-out merge` or user choosing option 1)
 
