@@ -372,7 +372,7 @@ A new phase, a new HEAD or a failed CI-parity gate turns a `passed` record back 
 
 `ci_parity_owed` is optional and was added without a version bump. It is an object that exists while a CI-parity gate still has to run: its `ci_cmd` is the `--ci-cmd` value, or null when conduct detects the command. Only a plan that requires the App Check gets it.
 
-- Set: in the first state save of a run that asks for the gate, before any phase runs. A `--resume` also sets it when the last request is outstanding, failed or malformed, or passed for an older HEAD or a different command.
+- Set: in the first state save of a run that asks for the gate, before any phase runs. A `--resume` also sets it when the last request is outstanding, failed or malformed, or passed for an older HEAD or a different command. A run that blocks on changed finished phases also sets it when it asked for the gate.
 - Kept: by a phase start, a failed, missing or malformed result, and a header that no longer requires the App Check. A plain `--resume` with every phase done then runs the gate.
 - Cleared: by an accepted pass for HEAD, or by `--skip-ci-parity` once every phase is done.
 
