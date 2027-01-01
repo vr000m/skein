@@ -1469,6 +1469,102 @@ def _finish_or_hold(
     state["blocker"] = None
 
 
+def _record_ci_parity_debt(opts: ConductOptions, state: dict) -> str | None:
+    """Save that the gate is owed, with the command override to run it with."""
+    request = state.get("ci_parity_request") or {}
+    owed = state.get("ci_parity_owed") or {}
+    override = (
+        request.get("ci_cmd")
+        if request.get("ci_entrypoint_kind") == "override"
+        else None
+    )
+    ci_cmd = opts.ci_cmd or owed.get("ci_cmd") or override
+    state["ci_parity_owed"] = {"ci_cmd": ci_cmd}
+    state.pop("ci_parity_skipped", None)
+    return ci_cmd
+
+
+def _ci_parity_is_unsettled(state: dict) -> bool:
+    """Whether the run asked for CI and has no pass for that request and no skip."""
+    request = state.get("ci_parity_request")
+    if (
+        not request
+        or state.get("status") == "complete"
+        or state.get("ci_parity_skipped")
+    ):
+        return False
+    return _ci_parity_outcome(state) != "passed"
+
+
+def _ci_parity_outcome(state: dict) -> str | None:
+    """The saved result of the current request. An older result can outlive its
+    request, and says nothing about this one."""
+    report = state.get("ci_parity_result") or {}
+    if _ci_parity_request_validation_error(state["ci_parity_request"], report):
+        return None
+    return report.get("status")
+
+
+def _keep_ci_parity_request(
+    opts: ConductOptions, state: dict, phases_done: bool
+) -> None:
+    """Stop a plain resume from losing a CI request that has no pass.
+
+    A stop such as three missing results, a malformed result or a phase cap
+    replaces the status that waits for CI. The run would then look like one that
+    never asked for it. Put the waiting status back with the same request, so a
+    result that arrived late still counts. A failed gate, another
+    ``--ci-cmd`` and an unfinished phase need a new request, so they turn it into
+    debt, which keeps the command. All of it is derived from the
+    request, so it also works for state that an older version saved.
+    """
+    if phases_done and state.get("status") in ("awaiting_ci_parity", "ci_failed"):
+        return
+    command = state["ci_parity_request"].get("ci_cmd")
+    if (
+        not phases_done
+        or _ci_parity_outcome(state) == "failed"
+        or opts.ci_cmd not in (None, command)
+    ):
+        was_settled = "ci_parity_dispatched" in state
+        _record_ci_parity_debt(opts, state)
+        _withdraw_ci_parity_request(state)
+        if was_settled:
+            # Not absent, as in ``_reset_ci_parity_for_phase``: the phase cap goes
+            # before a gate that already ran once.
+            state["ci_parity_dispatched"] = False
+        return
+    _set_malformed_ci_result_aside(opts, state)
+    state["status"] = "awaiting_ci_parity"
+    state["blocker"] = None
+    state["ci_parity_missing_resume_count"] = 0
+
+
+def _set_malformed_ci_result_aside(opts: ConductOptions, state: dict) -> None:
+    """Rename a result file that stopped the run, if nothing has replaced it, so
+    the next CI run is not judged by it. Best-effort, like the consumed move."""
+    # The blocker, because a resume has already replaced the status.
+    if not (state.get("blocker") or "").startswith(
+        ("ci-parity result file malformed", "ci-parity result file unreadable")
+    ):
+        return
+    plan_id = (
+        state["ci_parity_request"].get("plan_id")
+        or state.get("plan_id")
+        or _compute_cross_runtime_plan_id(opts.plan_path)
+    )
+    path = _ci_parity_result_path(opts, plan_id)
+    try:
+        _parse_ci_parity_report(read_result_file(path)[0])
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeDecodeError, SchemaError):
+        try:
+            path.rename(path.with_name(f"{path.stem}.malformed-{time.time_ns()}.json"))
+        except OSError:
+            pass
+
+
 def _reopen_ci_parity(
     opts: ConductOptions,
     state: dict,
@@ -1516,14 +1612,7 @@ def _reopen_ci_parity(
         return opts, True
 
     if owed or (app_check_required and (request or asked)):
-        override = (
-            request.get("ci_cmd")
-            if request.get("ci_entrypoint_kind") == "override"
-            else None
-        )
-        ci_cmd = opts.ci_cmd or (owed or {}).get("ci_cmd") or override
-        state["ci_parity_owed"] = {"ci_cmd": ci_cmd}
-        state.pop("ci_parity_skipped", None)
+        ci_cmd = _record_ci_parity_debt(opts, state)
         if request and (state.get("status") != "awaiting_ci_parity" or not current):
             _withdraw_ci_parity_request(state)
         if not opts.skip_ci_parity:
@@ -1996,6 +2085,8 @@ def _dispatch_ci_parity_if_eligible(
                 + warnings
             )
             state["last_summary"] = state["blocker"]
+            # No request exists yet, so only the debt tells a resume to ask again.
+            _record_ci_parity_debt(opts, state)
             _persist_state(opts, state)
             return ConductResult(
                 status="blocked",
@@ -3158,6 +3249,14 @@ def conduct(opts: ConductOptions) -> ConductResult:
 
         head_sha = None
         ci_settled = False
+        if (
+            not (
+                app_check_required or opts.skip_ci_parity or state.get("ci_parity_owed")
+            )
+            and not (phases_done and (opts.run_ci_parity or opts.autonomous))
+            and _ci_parity_is_unsettled(state)
+        ):
+            _keep_ci_parity_request(opts, state, phases_done)
         if app_check_required or state.get("ci_parity_owed"):
             head_sha = _head_sha(opts.repo_root)
             if app_check_required:

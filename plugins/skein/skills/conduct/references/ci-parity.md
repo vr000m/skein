@@ -60,7 +60,9 @@ When the plan requires the App Check, a gate that was asked for is owed until it
 - Gate passed for an older HEAD, a different `--ci-cmd`, or with unfinished phases: owed.
 - Gate skipped (`ci_parity_skipped`) or never requested: not owed, until a run asks for the gate again.
 
-Only an accepted pass for HEAD, or `--skip-ci-parity` once every phase is done, clears the debt. A failed or invalid result keeps it. A run saved before these fields existed owes any gate that it requested and that has no valid pass, once its plan requires the check. A plan that never required the check never gets the field.
+Only an accepted pass for HEAD, or `--skip-ci-parity` once every phase is done, clears the debt. A failed or invalid result keeps it. A run saved before these fields existed owes any gate that it requested and that has no valid pass, once its plan requires the check.
+
+A plan without a required App Check must not finish without CI that it asked for either. It owes the gate when no CI command was found, and when a `--resume` without `--skip-ci-parity` has a phase to run while the CI request has no pass. When every phase is done and the run stopped with a request that has no pass (no result after three resumes, a malformed result, or a phase cap after a failure), a plain `--resume` waits for the same request again. For a failed gate or another `--ci-cmd` it owes a new one. A result for that request that arrived late still counts. A malformed file is renamed to `ci-parity-result-<plan-id>.malformed-<unix-ns>.json` first. A gate that is already owed always gets a new request instead, and CI runs again.
 
 Conduct offers the App Check only for the commit whose CI result it accepted. If HEAD moves while a gate runs in the same turn, its pass is not used: conduct blocks and the debt stays.
 
