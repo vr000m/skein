@@ -64,7 +64,7 @@ Drive each behaviour through the app's real surface: the page, the command or th
 
 ### Result
 
-Supply the shell-quoted plan path and the ID printed by the start command. The helper reloads and saves state under the lock. Before recording a pass, it checks the current plan and asks you to resume if the recorded phases no longer fit or any phase is unfinished.
+Supply the shell-quoted plan path and the ID printed by the start command. The helper reloads and saves state under the lock. Before recording a pass, it asks you to resume if the plan no longer matches the reviewed contract from the offer, the review marker is missing or stale, the recorded phases no longer fit, or any phase is unfinished.
 
 - **passed**: you saw at least one listed behaviour and every listed behaviour worked. If the plan selects `review-gauntlet`, run it and keep the check open until it returns clean. If it committed fixes, resume conduct, reconcile CI parity and run the check once more on the new HEAD. Reuse the clean gauntlet outcome in the same session. Conduct does not save that outcome. After `--resume` in a new session, run the gauntlet again. Then record outcome `passed` without a reason.
 - **failed**: a behaviour was wrong or missing. Do not fix it here. Record outcome `failed` with a reason and hand back.

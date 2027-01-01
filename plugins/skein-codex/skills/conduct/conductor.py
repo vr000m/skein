@@ -404,6 +404,16 @@ class PlanSnapshot:
     app_check_required: bool
 
 
+def _review_marker(text: str) -> tuple[str, str] | None:
+    lines = text.splitlines()
+    marker_index = last_marker_index(lines)
+    if marker_index is None:
+        return None
+    marker = MARKER_RE.match(lines[marker_index])
+    assert marker is not None
+    return marker.group(1), marker.group(2)
+
+
 def _preflight_plan(
     opts: ConductOptions,
     state: dict,
@@ -431,13 +441,10 @@ def _preflight_plan(
             PlanSnapshot(text, plan_hash, unmasked_hash, required),
         )
 
-    lines = text.splitlines()
-    marker_index = last_marker_index(lines)
-    if marker_index is None:
+    marker = _review_marker(text)
+    if marker is None:
         return refuse("no review marker")
-    marker = MARKER_RE.match(lines[marker_index])
-    assert marker is not None
-    old_iso, old_sha = marker.groups()
+    old_iso, old_sha = marker
     if old_sha not in (plan_hash, unmasked_hash):
         if not opts.resume or (
             isinstance(state.get("app_check"), dict) and not required
@@ -1267,9 +1274,20 @@ def finish_app_check(
                 raise ValueError(
                     "HEAD changed; use --resume to run the app check again"
                 )
-            phases, prefix_error = _phase_window(
-                state, parse_phases(opts.plan_path.read_text())
-            )
+            changed = "plan changed since the app check was offered; use --resume"
+            try:
+                text = opts.plan_path.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                raise ValueError(changed) from None
+            marker = _review_marker(text)
+            plan_hash = _masked_hash(text)
+            if (
+                plan_hash != state.get("plan_content_hash")
+                or marker is None
+                or (marker[1] != plan_hash and marker[1] != _unmasked_hash(text))
+            ):
+                raise ValueError(changed)
+            phases, prefix_error = _phase_window(state, parse_phases(text))
             if prefix_error is not None or len(phases) != len(
                 state["completed_phases"]
             ):
@@ -1756,6 +1774,7 @@ def _dispatch_ci_parity_if_eligible(
         )
 
     state["status"] = "awaiting_ci_parity"
+    state["blocker"] = None
     _ensure_safe_conduct_dir(opts.repo_root)
     _persist_state(opts, state)
     return ConductResult(
@@ -1806,7 +1825,9 @@ def _stale_ci_parity_result(
             }
             state["ci_parity_request"] = request
             state["ci_parity_request_written_at"] = written_at
-    state.update(status="awaiting_ci_parity", ci_parity_missing_resume_count=0)
+    state.update(
+        status="awaiting_ci_parity", blocker=None, ci_parity_missing_resume_count=0
+    )
     _persist_state(opts, state)
     return ConductResult(
         status="awaiting_ci_parity",
@@ -1952,6 +1973,7 @@ def _preflight_ci_parity_resume(
             opts.on_handback(state)
         return result
 
+    state["blocker"] = None
     _persist_state(opts, state)
     return ConductResult(
         status="awaiting_ci_parity",
@@ -2862,6 +2884,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
         if app_check_required or state.get("ci_parity_owed"):
             head_sha = _head_sha(opts.repo_root)
             if app_check_required:
+                state["plan_content_hash"] = plan_hash
                 _prepare_app_check(state, phases_done=phases_done, head_sha=head_sha)
             opts, ci_settled = _reopen_ci_parity(
                 opts,
