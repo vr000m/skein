@@ -159,7 +159,7 @@ for ac_mirror in skein skein-codex; do
 		'If HEAD moves after the comparison, the next resume reopens the check.' \
 		'prepares the evidence folder' \
 		'Keep filenames and app-observed text out of Python source and argv.' \
-		'A pass requires the same HEAD.' \
+		'A pass requires the same HEAD and the reviewed plan from the offer.' \
 		'checks whether the attempt result path is ignored before creating an ignore file' \
 		'If an existing `.gitignore` leaves the path visible, the command refuses and names that file.' \
 		'Redact secrets and credentials from saved evidence' \
