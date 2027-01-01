@@ -3470,7 +3470,8 @@ def test_legacy_complete_without_a_valid_ci_result_is_still_owed(repo, gate):
         for _ in range(3):
             result = _resume(opts)
     assert result.status == ("schema_error" if gate == "schema error" else "blocked")
-    assert _resume(opts).status == "complete"
+    # Older versions ended the run on a plain resume here, without CI.
+    conductor._persist_state(opts, _saved(opts) | {"status": "complete"})
     assert "ci_parity_skipped" not in _saved(opts)
     _edit_plan(opts, "**App Check:** none", "**App Check:** required")
     assert _resume(opts).status == "awaiting_ci_parity"
@@ -4508,3 +4509,154 @@ def test_documented_app_check_commands_preserve_child_pythonpath(
     monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
     run(start if operation == "start" else finish)
     assert set(log.read_text().splitlines()) == {caller_path}
+
+
+def _report_for(request: dict, status: str = "passed", **extra: Any) -> str:
+    return _ci_parity_report(
+        request["plan_id"],
+        request["request_written_at_unix"],
+        status,
+        command_run=request["ci_cmd"],
+        **extra,
+    )
+
+
+def _stop_waiting_gate(opts: ConductOptions, request: dict, stop: str) -> None:
+    """Take a run that waits for CI to a stop that leaves no accepted pass."""
+    path = _result_path(opts.repo_root, opts.plan_path, request["plan_id"])
+    if stop == "no result":
+        stopped = [_resume(opts).status for _ in range(3)][-1]
+        assert stopped == "blocked"
+    elif stop == "malformed":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("not a report")
+        assert _resume(opts).status == "schema_error"
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_report_for(request, status="failed"))
+        assert _resume(opts).status == "ci_failed"
+        assert _resume(opts, max_phases=1).status == "blocked"
+
+
+@pytest.mark.parametrize("command", ["echo ci", None])
+@pytest.mark.parametrize("stop", ["no result", "malformed", "failed, then capped"])
+def test_a_plain_resume_does_not_drop_a_gate_without_a_pass(
+    repo, monkeypatch, stop, command
+):
+    monkeypatch.setattr(
+        conductor, "detect_ci_entrypoint", lambda *_, **__: ("just", "just ci")
+    )
+    opts, waiting = _app_check_run(repo, "", ci_cmd=command)
+    assert waiting.status == "awaiting_ci_parity"
+    _stop_waiting_gate(opts, waiting.request, stop)
+
+    again = _resume(opts)
+    assert (again.status, again.next_action) == (
+        "awaiting_ci_parity",
+        "dispatch_ci_parity",
+    )
+    assert again.request["ci_cmd"] == (command or "just ci")
+    path = _result_path(opts.repo_root, opts.plan_path, again.request["plan_id"])
+    path.write_text(_report_for(again.request, head_sha=again.request["head_sha"]))
+    assert _resume(opts).status == "complete"
+    assert "ci_parity_owed" not in _saved(opts)
+    assert _resume(opts).status == "complete"
+
+
+@pytest.mark.parametrize("stop", ["no result", "malformed"])
+def test_a_skip_settles_a_gate_that_stopped_without_a_result(repo, stop):
+    opts, waiting = _app_check_run(repo, "")
+    _stop_waiting_gate(opts, waiting.request, stop)
+    assert _resume(opts, skip_ci_parity=True).status == "complete"
+    assert _resume(opts).status == "complete"
+    assert "ci_parity_owed" not in _saved(opts)
+
+
+def test_a_plain_resume_does_not_drop_a_gate_without_an_entrypoint(repo, monkeypatch):
+    monkeypatch.setattr(conductor, "detect_ci_entrypoint", lambda *_, **__: None)
+    opts, blocked = _app_check_run(repo, "", ci_cmd=None)
+    assert blocked.status == "blocked"
+    assert "entrypoint not detected" in _resume(opts).summary
+    assert _resume(opts, ci_cmd="echo ci").status == "awaiting_ci_parity"
+
+
+@pytest.mark.parametrize("stop", ["waiting", "failed"])
+def test_a_phase_added_before_the_gate_passed_does_not_drop_it(repo, stop):
+    opts, waiting = _app_check_run(repo, "")
+    if stop == "failed":
+        path = _result_path(repo, opts.plan_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_report_for(waiting.request, status="failed"))
+        assert _resume(opts).status == "ci_failed"
+    first = "- [ ] task 1"
+    _edit_plan(opts, first, first + _plan_with_phases(2).partition(first)[2])
+    _wire_normal_phase(opts.spawn, "2")
+    assert _resume(opts).status == "awaiting_user"
+    again = _resume(opts)
+    assert again.status == "awaiting_ci_parity"
+    assert again.request["ci_cmd"] == "echo ci"
+
+
+def test_a_result_that_arrives_after_three_misses_still_counts(repo):
+    opts, waiting = _app_check_run(repo, "")
+    _stop_waiting_gate(opts, waiting.request, "no result")
+    path = _result_path(opts.repo_root, opts.plan_path, waiting.request["plan_id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_report_for(waiting.request))
+    assert _resume(opts).status == "complete"
+    assert _saved(opts)["ci_parity_result"]["status"] == "passed"
+
+
+def test_a_malformed_result_stops_the_gate_only_once(repo):
+    opts, waiting = _app_check_run(repo, "")
+    _stop_waiting_gate(opts, waiting.request, "malformed")
+    path = _result_path(opts.repo_root, opts.plan_path, waiting.request["plan_id"])
+    for _ in range(2):
+        again = _resume(opts)
+        assert (again.status, again.request) == ("awaiting_ci_parity", waiting.request)
+    (kept,) = path.parent.glob(f"{path.stem}.malformed-*.json")
+    assert kept.read_text() == "not a report"
+
+
+def test_an_older_pass_does_not_settle_a_newer_request(repo):
+    opts, waiting = _app_check_run(repo, "")
+    path = _result_path(opts.repo_root, opts.plan_path, waiting.request["plan_id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_report_for(waiting.request))
+    assert _resume(opts).status == "complete"
+    assert _resume(opts, max_phases=1).status == "blocked"
+    _git(["commit", "--allow-empty", "-qm", "new HEAD"], repo)
+    newer = _resume(opts, run_ci_parity=True, ci_cmd="echo ci")
+    assert newer.status == "awaiting_ci_parity"
+    _stop_waiting_gate(opts, newer.request, "no result")
+    assert _resume(opts).status == "awaiting_ci_parity"
+
+
+@pytest.mark.parametrize("stop", ["no result", "malformed"])
+def test_a_resume_after_a_stop_can_change_the_ci_command(repo, stop):
+    opts, waiting = _app_check_run(repo, "")
+    _stop_waiting_gate(opts, waiting.request, stop)
+    again = _resume(opts, ci_cmd="echo other")
+    assert again.status == "awaiting_ci_parity"
+    assert again.request["ci_cmd"] == "echo other"
+
+
+def test_an_older_failure_does_not_discard_a_late_pass(repo):
+    opts, waiting = _app_check_run(repo, "")
+    _stop_waiting_gate(opts, waiting.request, "failed, then capped")
+    _git(["commit", "--allow-empty", "-qm", "new HEAD"], repo)
+    newer = _resume(opts, run_ci_parity=True, ci_cmd="echo ci")
+    _stop_waiting_gate(opts, newer.request, "no result")
+    path = _result_path(opts.repo_root, opts.plan_path, newer.request["plan_id"])
+    path.write_text(_report_for(newer.request, head_sha=newer.request["head_sha"]))
+    assert _resume(opts).status == "complete"
+
+
+def test_a_failed_gate_still_waits_for_the_phase_cap(repo):
+    opts, waiting = _app_check_run(repo, "")
+    _stop_waiting_gate(opts, waiting.request, "failed, then capped")
+    for _ in range(2):
+        capped = _resume(opts, max_phases=1)
+        assert capped.summary == "max_phases ceiling hit (1)"
+    again = _resume(opts)
+    assert (again.status, again.request["ci_cmd"]) == ("awaiting_ci_parity", "echo ci")
