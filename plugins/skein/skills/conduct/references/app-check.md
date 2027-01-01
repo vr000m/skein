@@ -85,12 +85,15 @@ from conductor import ConductOptions, finish_app_check, read_app_check_result
 
 opts = ConductOptions(plan_path=Path(sys.argv[1]), repo_root=Path.cwd(), spawn=lambda _: "")
 result = finish_app_check(opts, sys.argv[2], **read_app_check_result(opts.repo_root, sys.argv[2]))
-for value in (result.summary, result.next_command, result.diagnostic):
+next_command = result.next_command if result.status != "complete" else None
+for value in (result.summary, next_command, result.diagnostic):
     if value:
         print(value)
 ' "$PLAN_PATH" "$APP_CHECK_ID"
 ```
 
-A pass is refused when HEAD is no longer the commit that the check started on. It is also refused when the plan is no longer the reviewed contract that conduct offered the check for, when its review marker is missing or stale, or when a phase is unfinished or no longer fits the recorded phases. In each case, rerun conduct with `--resume` and run the check again. After a pass, the output holds the reviewer findings table, when there is one, and the `Next:` line: use both in the Completion Handback, which leaves the `Next:` line out when an acceptance criterion is not met.
+A pass is refused when HEAD is no longer the commit that the check started on. It is also refused when the plan is no longer the reviewed contract that conduct offered the check for, when its review marker is missing or stale, or when a phase is unfinished or no longer fits the recorded phases. In each case, rerun conduct with `--resume` and run the check again. After a pass, the output holds the reviewer findings table, when there is one: use it in the Completion Handback.
+
+The finish command prints `next_command` only when `result.status != "complete"`. On `complete`, the Completion Handback prints `Next:` unless a criterion is not met.
 
 Both problem handbacks leave `status = "awaiting_user"` with the blocker `app check <problem>`. Read Step 9b in `references/phase-loop.md` for its shape. Include the list of behaviours with what you saw for each. The user can fix the problem, commit it and rerun with `--resume`. That runs the CI-parity gate again when it is owed, because its result described the older code, and then offers the check again. Or the user can set the field to `none`, get a valid review marker with `/review-plan`, and resume. Conduct does not refresh the marker over an edit that turns the check off. A CI gate that is owed still runs. Do not change the field yourself.
