@@ -370,9 +370,9 @@ A new phase, a new HEAD or a failed CI-parity gate turns a `passed` record back 
 
 `ci_parity_skipped` is optional and was added without a version bump. It is `true` after `--skip-ci-parity` resolved the CI-parity gate. A new CI request or a phase start removes it. In a file from before this field, a requested gate with no valid pass counts as owed when the plan requires the App Check.
 
-`ci_parity_owed` is optional and was added without a version bump. It is an object that exists while a CI-parity gate still has to run: its `ci_cmd` is the `--ci-cmd` value, or null when conduct detects the command. Only a plan that requires the App Check gets it.
+`ci_parity_owed` is optional and was added without a version bump. It is an object that exists while a CI-parity gate still has to run: its `ci_cmd` is the `--ci-cmd` value, or null when conduct detects the command. A plan without a required App Check gets it only when a resume would otherwise lose a gate that it asked for.
 
-- Set: in the first state save of a run that asks for the gate, before any phase runs. A `--resume` also sets it when the last request is outstanding, failed or malformed, or passed for an older HEAD or a different command. A run that blocks on changed finished phases also sets it when it asked for the gate.
+- Set: in the first state save of a run that asks for the gate, before any phase runs. A `--resume` also sets it when the last request is outstanding, failed or malformed, or passed for an older HEAD or a different command. A run that blocks on changed finished phases also sets it when it asked for the gate. These three rules need a required App Check. For every plan, a run that finds no CI command sets it, and so does a `--resume` without `--skip-ci-parity` that has a phase to run while the last request has no pass, or that follows a phase cap after a failed gate.
 - Kept: by a phase start, a failed, missing or malformed result, and a header that no longer requires the App Check. A plain `--resume` with every phase done then runs the gate.
 - Cleared: by an accepted pass for HEAD, or by `--skip-ci-parity` once every phase is done.
 

@@ -19,6 +19,7 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 - CI: the large-cluster check in `tests/gauntlet/test-root-cause-stop-rule.sh` runs under a small stack limit on Linux, so it goes over the command-line length limit with about 1,300 files, not 10,500. It took 15 of the 25 minutes of the slowest CI group.
 
 ### Fixed
+- `conduct` (Claude and Codex): a plain `--resume` no longer ends a run as `complete` when the CI-parity gate was asked for but never passed. On a plan without a required App Check this happened after three resumes with no CI result, after a malformed result, when no CI command was found, when a phase cap followed a failed gate, and when a phase was added before the gate passed. `--skip-ci-parity` still ends the gate.
 - `conduct` (Claude and Codex): a commit made while a CI-parity gate waits makes `--resume` request CI for the new commit, for every plan. Before, a plan could finish on the older commit's pass, or stop after three resumes.
 - `conduct` (Claude and Codex): CI or test output that is not valid UTF-8 no longer stops the run.
 - `conduct` (Claude and Codex): a phase added to a finished plan no longer runs with `status: complete` on disk, and the CI-parity gate after it tests the new commit. Before, the gate could reuse the request or the pass of the older commit.
