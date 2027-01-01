@@ -498,6 +498,16 @@ def _plan_matches_snapshot(plan_path: Path, text: str) -> bool:
         return False
 
 
+def _is_reviewed_contract(text: str, plan_hash: object) -> bool:
+    """True when ``text`` has a valid review marker over the contract that
+    ``plan_hash`` names."""
+    with tempfile.TemporaryDirectory() as tmp:
+        # As in _preflight_plan: marker.py reads a path each time.
+        copy = Path(tmp) / "plan.md"
+        copy.write_bytes(text.encode("utf-8"))
+        return marker_is_stale(copy) is False and compute_plan_hash(copy) == plan_hash
+
+
 def _preflight_plan(opts: ConductOptions) -> PlanSnapshot | ConductResult:
     """Validate the plan, or describe the hard stop. The caller holds the state
     lock, because the saved app check decides whether a resume may refresh the
@@ -1363,9 +1373,16 @@ def finish_app_check(
                 raise ValueError(
                     "HEAD changed; use --resume to run the app check again"
                 )
-            phases, prefix_error = _phase_window(
-                state, parse_phases(opts.plan_path.read_text())
-            )
+            # One read decides. The phases come from it too, because Progress
+            # below the marker is not part of the hash.
+            changed = "plan changed since the app check was offered; use --resume"
+            try:
+                text = opts.plan_path.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                raise ValueError(changed) from None
+            if not _is_reviewed_contract(text, state.get("plan_content_hash")):
+                raise ValueError(changed)
+            phases, prefix_error = _phase_window(state, parse_phases(text))
             if prefix_error is not None or len(phases) != len(
                 state["completed_phases"]
             ):
@@ -2051,6 +2068,7 @@ def _dispatch_ci_parity_if_eligible(
     # return ``awaiting_ci_parity`` so ``conduct()`` releases the lock by
     # falling out of ``with lock:``.
     state["status"] = "awaiting_ci_parity"
+    state["blocker"] = None
     _ensure_safe_conduct_dir(opts.repo_root)
     _persist_state(opts, state)
     return ConductResult(
@@ -2112,7 +2130,9 @@ def _stale_ci_parity_result(
         }
         state["ci_parity_request"] = request
         state["ci_parity_request_written_at"] = written_at
-    state.update(status="awaiting_ci_parity", ci_parity_missing_resume_count=0)
+    state.update(
+        status="awaiting_ci_parity", blocker=None, ci_parity_missing_resume_count=0
+    )
     _persist_state(opts, state)
     return ConductResult(
         status="awaiting_ci_parity",
@@ -2289,6 +2309,7 @@ def _preflight_ci_parity_resume(
         if opts.on_handback:
             opts.on_handback(state)
         return result
+    state["blocker"] = None
     _persist_state(opts, state)
     return ConductResult(
         status="awaiting_ci_parity",
@@ -3082,7 +3103,7 @@ def conduct(opts: ConductOptions) -> ConductResult:
         if prefix_error is not None:
             return _phase_prefix_mismatch_result(opts, state, prefix_error)
         _rebind_completed_positions(state, phases)
-        if opts.resume:
+        if opts.resume or app_check_required:
             state["plan_content_hash"] = snapshot.plan_hash
 
         phases_done = len(phases) <= len(state.get("completed_phases") or [])

@@ -56,7 +56,7 @@ from conductor import (
     _write_ci_parity_result,
     conduct,
 )
-from marker import write_marker
+from marker import compute_plan_hash, compute_unmasked_plan_hash, write_marker
 
 
 def _ci_parity_report(plan_id: str, written_at: float, status: str, **extra) -> str:
@@ -2984,6 +2984,46 @@ def _edit_plan(opts: ConductOptions, old: str, new: str) -> None:
     write_marker(opts.plan_path)
 
 
+def test_ci_dispatch_clears_pending_app_check_blocker(repo):
+    opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
+    assert held.next_action == "run_app_check"
+    assert _saved(opts)["blocker"] == "app check pending"
+
+    waiting = _resume(opts, run_ci_parity=True, ci_cmd="echo ci")
+    assert waiting.next_action == "dispatch_ci_parity"
+    saved = _saved(opts)
+    assert saved["status"] == "awaiting_ci_parity"
+    assert saved["blocker"] is None
+
+
+def test_ci_redispatch_after_head_mismatch_clears_schema_error_blocker(repo):
+    opts, failed = _app_check_run(repo, "", ci_parity_spawn=lambda _: "invalid report")
+    assert failed.status == "schema_error"
+    assert _saved(opts)["blocker"].startswith("ci-parity worker schema error:")
+
+    waiting = _resume(
+        opts,
+        run_ci_parity=True,
+        ci_cmd="echo ci",
+        ci_parity_spawn=_scripted_spawner("passed", head_sha="wrong"),
+    )
+    assert "head_sha mismatch" in waiting.summary
+    saved = _saved(opts)
+    assert saved["status"] == "awaiting_ci_parity"
+    assert saved["blocker"] is None
+
+
+def test_ci_missing_report_clears_blocker_left_by_old_dispatch(repo):
+    opts, waiting = _app_check_run(repo, "**App Check:** required")
+    assert waiting.status == "awaiting_ci_parity"
+    conductor_mod._persist_state(opts, _saved(opts) | {"blocker": "app check pending"})
+
+    assert "file absent" in _resume(opts).summary
+    saved = _saved(opts)
+    assert saved["status"] == "awaiting_ci_parity"
+    assert saved["blocker"] is None
+
+
 def test_ci_owed_after_a_failed_app_check_survives_a_blocked_resume(repo):
     opts, _ = _app_check_run(
         repo, "**App Check:** required", ci_parity_spawn=_scripted_spawner("passed")
@@ -4093,11 +4133,145 @@ def test_a_superseded_session_writes_only_its_own_result(repo):
         conductor_mod.read_app_check_result(repo, "../state")
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "none",
+        "below marker",
+        "lifecycle values",
+        "finished phase scope",
+        "field removed",
+        "marker removed",
+        "marker stale",
+        "plan deleted",
+        "not UTF-8",
+        "signed contract edit",
+    ],
+)
+@pytest.mark.parametrize("outcome", ["passed", "failed", "could not run"])
+def test_app_check_pass_requires_the_offered_reviewed_plan(repo, edit, outcome):
+    header = "**Status**: active\n**Completed**: -\n**App Check:** required"
+    opts, held = _app_check_run(repo, header, skip_ci_parity=True)
+    attempt, _ = conductor_mod.start_app_check(
+        opts, held.state["app_check"]["attempt_id"]
+    )
+    plan = opts.plan_path
+    original = plan.read_text()
+    if edit == "below marker":
+        plan.write_text(original + "\n## Progress\n\nA note after the check started.\n")
+    elif edit == "lifecycle values":
+        plan.write_text(
+            original.replace("**Status**: active", "**Status**: done").replace(
+                "**Completed**: -", "**Completed**: 2026-12-31"
+            )
+        )
+    elif edit == "finished phase scope":
+        plan.write_text(original.replace("- [ ] task 1", "- [ ] task 1 and more work"))
+    elif edit == "field removed":
+        plan.write_text(original.replace("**App Check:** required\n", ""))
+    elif edit == "marker removed":
+        plan.write_text(original.partition("<!-- reviewed:")[0])
+        assert compute_plan_hash(plan) == held.state["plan_content_hash"]
+    elif edit == "marker stale":
+        plan.write_text(original.replace(held.state["plan_content_hash"], "0" * 40))
+    elif edit == "plan deleted":
+        plan.unlink()
+    elif edit == "not UTF-8":
+        plan.write_bytes(original.encode("utf-8") + b"\xff")
+    elif edit == "signed contract edit":
+        _edit_plan(opts, "- [ ] task 1", "- [ ] task 1 and more work")
+
+    if outcome != "passed":
+        result = conductor_mod.finish_app_check(opts, attempt, outcome, "app problem")
+        assert result.status == "awaiting_user"
+        assert _saved(opts)["app_check"]["result"] == f"{outcome}: app problem"
+    elif edit in {"none", "below marker", "lifecycle values"}:
+        assert (
+            conductor_mod.finish_app_check(opts, attempt, outcome).status == "complete"
+        )
+    else:
+        before = conductor_mod._state_path(opts).read_bytes()
+        with pytest.raises(
+            ValueError,
+            match=r"^plan changed since the app check was offered; use --resume$",
+        ):
+            conductor_mod.finish_app_check(opts, attempt, outcome)
+        assert conductor_mod._state_path(opts).read_bytes() == before
+        if edit == "field removed":
+            resumed = _resume(opts)
+            assert (resumed.status, resumed.summary) == (
+                "preflight_fail",
+                "stale review marker",
+            )
+            assert conductor_mod._state_path(opts).read_bytes() == before
+            return
+        if edit in {"marker removed", "plan deleted", "not UTF-8"}:
+            plan.write_text(original)
+        resumed = _resume(opts)
+        assert resumed.next_action == "run_app_check"
+        assert resumed.state["app_check"]["attempt_id"] != attempt
+        _record(opts)
+        assert _saved(opts)["status"] == "complete"
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_awaiting_ci_skip_offers_app_check_with_the_masked_plan_hash(repo, resume):
+    header = "**Status**: active\n**Completed**: -\n**App Check:** required"
+    opts, waiting = _app_check_run(repo, header)
+    assert waiting.status == "awaiting_ci_parity"
+    plan = opts.plan_path
+    masked = compute_plan_hash(plan)
+    unmasked = compute_unmasked_plan_hash(plan)
+    assert masked != unmasked
+    state = _saved(opts)
+    state["plan_content_hash"] = unmasked
+    conductor_mod._persist_state(opts, state)
+    plan.write_text(plan.read_text().replace(masked, unmasked))
+    if resume:
+        _edit_plan(opts, "# Scratch", "# Revised")
+        masked = compute_plan_hash(plan)
+
+    held = conductor_mod.conduct(replace(opts, resume=resume, skip_ci_parity=True))
+    assert held.next_action == "run_app_check"
+    assert _saved(opts)["plan_content_hash"] == masked
+    _record(opts)
+    assert _saved(opts)["status"] == "complete"
+
+
+def test_app_check_pass_refuses_a_phase_reopened_below_the_marker(repo):
+    body = _plan_with_phases(2).replace(
+        "# Scratch", "# Scratch\n**App Check:** required"
+    )
+    plan = _plan_with_progress(
+        repo, ["- [ ] Phase 1: Phase 1", "- [x] Phase 2: Phase 2"], body
+    )
+    spawner = StubSpawner(repo)
+    _wire_normal_phase(spawner, "1")
+    opts = ConductOptions(
+        plan_path=plan,
+        repo_root=repo,
+        spawn=spawner,
+        test_runner=StubTestRunner(queue=[_passing()]),
+        autonomous=True,
+        skip_ci_parity=True,
+    )
+    held = conductor_mod.conduct(opts)
+    assert held.next_action == "run_app_check"
+    attempt, _ = conductor_mod.start_app_check(
+        opts, held.state["app_check"]["attempt_id"]
+    )
+    before = conductor_mod._state_path(opts).read_bytes()
+    plan.write_text(plan.read_text().replace("- [x] Phase 2:", "- [ ] Phase 2:"))
+    with pytest.raises(
+        ValueError, match=r"^plan phases changed or are unfinished; use --resume$"
+    ):
+        conductor_mod.finish_app_check(opts, attempt, "passed")
+    assert conductor_mod._state_path(opts).read_bytes() == before
+
+
 @pytest.mark.parametrize("plan_edit", ["add phase", "rename phase"])
 @pytest.mark.parametrize("outcome", ["passed", "failed", "could not run"])
-def test_app_check_pass_requires_current_plan_phases_to_be_done(
-    repo, plan_edit, outcome
-):
+def test_app_check_pass_refuses_signed_phase_edits(repo, plan_edit, outcome):
     opts, held = _app_check_run(repo, "**App Check:** required", skip_ci_parity=True)
     attempt, _ = conductor_mod.start_app_check(
         opts, held.state["app_check"]["attempt_id"]
@@ -4117,7 +4291,8 @@ def test_app_check_pass_requires_current_plan_phases_to_be_done(
 
     before = conductor_mod._state_path(opts).read_bytes()
     with pytest.raises(
-        ValueError, match=r"^plan phases changed or are unfinished; use --resume$"
+        ValueError,
+        match=r"^plan changed since the app check was offered; use --resume$",
     ):
         conductor_mod.finish_app_check(opts, attempt, outcome)
     assert conductor_mod._state_path(opts).read_bytes() == before
