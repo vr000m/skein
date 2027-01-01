@@ -56,6 +56,10 @@ SITE="$({
 	printf '%s\n' "$SITE_OWNER"
 	always_groups
 } | norm)"
+DOCS="$({
+	ci_group_owning docs-tests
+	always_groups
+} | norm)"
 ALWAYS="$(always_groups | norm)"
 LIGHT="$(ci_legs | grep -vxE 'parity-release|gauntlet-c' | norm)"
 
@@ -64,6 +68,7 @@ expand() {
 	all) printf '%s' "$ALL" ;;
 	site) printf '%s' "$SITE" ;;
 	core | always) printf '%s' "$ALWAYS" ;;
+	docs) printf '%s' "$DOCS" ;;
 	light) printf '%s' "$LIGHT" ;;
 	+release) printf '%s\nparity-release\n' "$(tr ' ' '\n' <<<"$LIGHT")" | norm ;;
 	+gauntlet) printf '%s\ngauntlet-c\n' "$(tr ' ' '\n' <<<"$LIGHT")" | norm ;;
@@ -91,7 +96,7 @@ run_split() {
 
 # --- scratch repo --------------------------------------------------------
 
-SEED_FILES="site/a.txt site/b.txt README.md AGENTS.md docs/d.md scripts/s.sh plugins/skein/skills/x/SKILL.md tests/t.sh justfile ci-tools.env .pre-commit-config.yaml ruff.toml .github/workflows/ci.yml top.txt"
+SEED_FILES="site/a.txt site/b.txt README.md AGENTS.md CHANGELOG.md LICENSE docs/d.md docs/state-schema.md docs/decisions/README.md scripts/s.sh plugins/skein/skills/x/SKILL.md tests/t.sh justfile ci-tools.env .pre-commit-config.yaml ruff.toml .github/workflows/ci.yml top.txt"
 
 mk_repo() {
 	local dir="$1" f
@@ -235,9 +240,9 @@ run_split "$BASH" -c 'cd "$1" && shift && "$@"' _ "$R" "$BASH" "$SELECT" --base 
 check "unclaimed path with a space" all
 
 # One site/ path whose name embeds a newline then a doc-looking segment: a
-# newline-splitting reader would see the unclaimed "README.md" and select all.
+# newline-splitting reader would see the unclaimed "top-new.txt" and select all.
 reset_repo "$R"
-nl_name=$'site/ok\nREADME.md'
+nl_name=$'site/ok\ntop-new.txt'
 printf 'x\n' >"$R/$nl_name"
 git -C "$R" add -A
 git -C "$R" commit -q -m newline
@@ -399,6 +404,29 @@ for heavy in parity-release gauntlet-c; do
 	fi
 done
 
+# A suite that reads a docs-only file of this checkout must run in the docs or an
+# always-on group, or a docs-only change could break it unseen. This finds paths
+# built from a root variable on one line; a path built another way needs care.
+# In shell suites $REPO is a scratch repository, not this checkout.
+DOCS_RECIPES="$(for g in $(ci_group_owning docs-tests) $(always_groups); do ci_group_recipes "$g"; done)"
+docs_suites="$(for recipe in $DOCS_RECIPES; do just --justfile "$ROOT/justfile" --show "$recipe"; done | grep -oE 'tests/[^ :]+')"
+reader_re='(ROOT|REPO|ROOT_DIR|REPO_ROOT)[])}"/ ]*(README\.md|AGENTS\.md|CHANGELOG\.md|docs/)'
+readers=""
+unlisted=""
+while IFS= read -r suite; do
+	grep -E "$reader_re" "$ROOT/$suite" | grep -qvE 'docs/(state-schema|decisions/README)\.md|\$REPO/' || continue
+	# A suite no recipe runs cannot be missed.
+	grep -qF "$suite" "$ROOT/justfile" || [[ "$suite" == tests/pi/* ]] || continue
+	readers="$readers $suite"
+	case "$suite" in tests/site/*) suite=tests/site ;; esac
+	grep -qxF "$suite" <<<"$docs_suites" || unlisted="$unlisted $suite"
+done < <(cd "$ROOT" && find tests -type f \( -name 'test*.sh' -o -name 'test*.py' \) ! -path '*/fixtures/*' | sort)
+if [[ -n "$readers" && -z "$unlisted" ]]; then
+	pass "every suite that reads a docs-only file runs on a docs-only change"
+else
+	fail "these suites read a docs-only file but a docs-only change skips them (add them to docs-tests):${unlisted:- none found at all}"
+fi
+
 # --- recorded reasons ---------------------------------------------------
 
 reset_repo "$R"
@@ -466,10 +494,10 @@ else
 	fail "--base with --head exited $RC"
 fi
 got="$(printf '%s\n' "$OUT" | norm)"
-if [[ "$got" == "$LIGHT" ]]; then
+if [[ "$got" == "$DOCS" ]]; then
 	pass "two-commit mode diffs main..work directly, so main's doc change counts"
 else
-	fail "two-commit mode: selected [$got], expected [$LIGHT]"
+	fail "two-commit mode: selected [$got], expected [$DOCS]"
 fi
 : "$MB_BASE"
 

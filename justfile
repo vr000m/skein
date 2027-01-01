@@ -283,6 +283,23 @@ pytest-tests:
     uv run --with pytest pytest plugins/skein-codex/skills/plan-view -q
     uv run --with pytest pytest plugins/skein-codex/skills/fan-out -q
 
+# Every test outside plugin-tests, site-tests and the core group that reads a
+# file ci-select.sh treats as docs-only. A docs-only change runs only `core` and
+# the `docs` group, so a new test that reads such a file must be listed here.
+# The commands also stay in their own suites; together they take about a minute.
+docs-tests:
+    bash tests/gauntlet/test-goal-docs.sh
+    bash tests/parity/test-conduct-skip-prose.sh
+    bash tests/parity/test-in-your-own-words-docs.sh
+    bash tests/parity/test-show-me-triggers-claude.sh
+    uv run --with pytest python -m pytest tests/parity/test_split_skills.py -q
+    uv run --with pytest python -m pytest tests/parity/test_release_skill_contract.py -q
+    uv run --with pytest python -m pytest tests/pi/test_update_docs.py tests/pi/test_plan_composition.py tests/pi/test_skill_inventory.py -q
+    uv run --with pytest pytest plugins/skein/skills/fan-out/tests/test_cadence.py::test_documented_git_floor_matches_script -q
+    uv run --with pytest pytest plugins/skein-codex/skills/fan-out/tests/test_cadence.py::test_documented_git_floor_matches_script -q
+    /bin/bash tests/ci/test-ci-groups.sh
+    /bin/bash tests/ci/test-tool-pins.sh
+
 # Pi mirror suites (tests/pi): extension/package guards and the Pi release
 # skill's prose pins, which carry the valid-body predicate inline.
 pi-tests:
@@ -468,7 +485,7 @@ pytest-py313-tests:
 # path-selected groups as matrix legs (every group on a dispatch or scheduled
 # run). The list is hand-written; check-ci-coverage proves it equal to the CI
 # group map in both directions.
-ci: lint check-sync check-decisions check-plan-vocabulary check-trunk-snippet-parity release-baseline-check check-ci-coverage parity-tests gauntlet-tests lens-tests reconciliation-tests plugin-tests pytest-tests pi-tests site-tests ci-tests
+ci: lint check-sync check-decisions check-plan-vocabulary check-trunk-snippet-parity release-baseline-check check-ci-coverage parity-tests gauntlet-tests lens-tests reconciliation-tests docs-tests plugin-tests pytest-tests pi-tests site-tests ci-tests
 
 # Golden comparisons, negative cases and exit-code contract for the release
 # skill's extracted lib/ scripts (Phase 2 of the release-skill restructure).

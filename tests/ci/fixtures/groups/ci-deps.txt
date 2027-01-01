@@ -9,6 +9,7 @@ parity-tests
 gauntlet-tests
 lens-tests
 reconciliation-tests
+docs-tests
 plugin-tests
 pytest-tests
 pi-tests

@@ -1,18 +1,32 @@
 # Committed-diff table for tests/ci/test-ci-select.sh: name|expected|ops
-# expected: all (every leg, extra included), site (site-tests owner + core), core,
+# expected: all (every leg, extra included), site (site-tests owner + core),
+#   docs (docs-tests owner + core), core,
 #   light (all without parity-release and gauntlet-c), +release / +gauntlet (light
 #   plus parity-release / gauntlet-c)
 # ops (';'-separated): M:path modify, A:path add, D:path delete,
 #   R:old>new rename, C:old>new copy, T:path type change (file -> symlink)
 empty|core|
-docs-only-readme|light|M:README.md
-docs-only-agents|light|M:AGENTS.md
-docs-only-dir|light|M:docs/d.md
+docs-only-readme|docs|M:README.md
+docs-only-agents|docs|M:AGENTS.md
+docs-only-dir|docs|M:docs/d.md
+docs-only-changelog|docs|M:CHANGELOG.md
+docs-only-license|docs|M:LICENSE
+docs-nested-add|docs|A:docs/dev_plans/new.md
+docs-non-markdown|light|A:docs/tool.py
+docs-state-schema|light|M:docs/state-schema.md
+docs-decision-rules|light|M:docs/decisions/README.md
+docs-and-skill|light|M:README.md;M:plugins/skein/skills/x/SKILL.md
+docs-and-release|+release|M:CHANGELOG.md;A:plugins/skein/skills/release/SKILL.md
+docs-and-scripts|all|M:docs/d.md;M:scripts/s.sh
+nested-readme-is-not-docs|all|A:tests/README.md
+rename-doc-within-docs|docs|R:docs/d.md>docs/e.md
+rename-doc-into-skill|light|R:docs/d.md>plugins/skein/skills/x/references/d.md
+rename-skill-into-docs|light|R:plugins/skein/skills/x/SKILL.md>docs/moved.md
 site-only|site|M:site/a.txt
 site-add|site|A:site/new.txt
 site-nested-add|site|A:site/deep/er/new.txt
-site-and-doc|light|M:site/a.txt;M:README.md
-site-and-agents|light|M:site/a.txt;M:AGENTS.md
+site-and-doc|docs|M:site/a.txt;M:README.md
+site-and-agents|docs|M:site/a.txt;M:AGENTS.md
 agents-scripts-site|all|M:AGENTS.md;M:scripts/s.sh;M:site/a.txt
 site-and-unclaimed|all|M:site/a.txt;A:top-new.txt
 skill-file|light|M:plugins/skein/skills/x/SKILL.md
@@ -26,16 +40,16 @@ ruff-change|all|M:ruff.toml
 unclaimed-top-level|all|A:top-new.txt
 rename-within-site|site|R:site/a.txt>site/c.txt
 rename-out-of-site|light|R:site/a.txt>docs/a.txt
-rename-into-site|light|R:docs/d.md>site/d.md
+rename-into-site|docs|R:docs/d.md>site/d.md
 rename-out-of-skill-into-site|light|R:plugins/skein/skills/x/SKILL.md>site/moved.md
 copy-from-site|light|C:site/a.txt>docs/a-copy.txt
 copy-within-site|site|C:site/a.txt>site/a-copy.txt
-copy-from-unchanged-doc-into-site|light|C:docs/d.md>site/d-copy.md
+copy-from-unchanged-doc-into-site|docs|C:docs/d.md>site/d-copy.md
 copy-from-unchanged-skill-into-site|light|C:plugins/skein/skills/x/SKILL.md>site/skill-copy.md
 type-change-site|site|T:site/b.txt
 type-change-doc|light|T:README.md
 delete-site|site|D:site/b.txt
-delete-doc|light|D:docs/d.md
+delete-doc|docs|D:docs/d.md
 delete-skill|light|D:plugins/skein/skills/x/SKILL.md
 skill-pi|light|A:plugins/skein-pi/skills/release/SKILL.md
 skill-release|+release|A:plugins/skein/skills/release/lib/a.sh

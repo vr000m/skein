@@ -2,12 +2,13 @@
 # name|expected|ops; ops as in cases.txt plus U:path (untracked file), S:path (stage a modification)
 clean-tree|core|
 uncommitted-site|site|M:site/a.txt
-uncommitted-doc|light|M:README.md
-staged-doc|light|M:README.md;S:README.md
+uncommitted-doc|docs|M:README.md
+staged-doc|docs|M:README.md;S:README.md
 untracked-doc|all|U:notes-new.md
 untracked-site|site|U:site/untracked.txt
 untracked-site-and-doc|all|U:site/untracked.txt;U:README-new.md
 uncommitted-delete-site|site|D:site/b.txt
-uncommitted-delete-doc|light|D:docs/d.md
+uncommitted-delete-doc|docs|D:docs/d.md
 uncommitted-rename-site|site|R:site/a.txt>site/c.txt
-staged-copy-from-unchanged-doc-into-site|light|C:docs/d.md>site/d-copy.md;S:site/d-copy.md
+staged-copy-from-unchanged-doc-into-site|docs|C:docs/d.md>site/d-copy.md;S:site/d-copy.md
+untracked-doc-in-docs|docs|U:docs/new.md
