@@ -85,7 +85,8 @@ from conduct.conductor import ConductOptions, finish_app_check, read_app_check_r
 
 opts = ConductOptions(plan_path=Path(sys.argv[2]), repo_root=Path.cwd(), spawn=lambda _: "")
 result = finish_app_check(opts, sys.argv[3], **read_app_check_result(opts.repo_root, sys.argv[3]))
-for value in (result.summary, result.next_command, result.diagnostic):
+next_command = result.next_command if result.status != "complete" else None
+for value in (result.summary, next_command, result.diagnostic):
     if value:
         print(value)
 ' "$(dirname "$SKILL_DIR")" "$PLAN_PATH" "$APP_CHECK_ID"
