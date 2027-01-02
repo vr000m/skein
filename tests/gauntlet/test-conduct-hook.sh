@@ -218,7 +218,7 @@ for ac_mirror in skein skein-codex; do
 	for ac_pin in \
 		'run this after CI parity, any required App Check and any selected `review-gauntlet`, before Completion Handback' \
 		'A `--resume` of a finished run repeats it' \
-		'Skip only when the plan has a review marker and no `## Acceptance Criteria` above it.' \
+		'Skip when the plan has no unfenced `## Acceptance Criteria` above its review marker, or none at all when the marker is missing.' \
 		'open with `Acceptance criteria not met: <n> of <total>` and omit `Next:`' \
 		'Read only the unfenced `## Acceptance Criteria` above it.' \
 		'A marker refreshed by `--resume` is valid.' \
@@ -246,9 +246,9 @@ for ac_mirror in skein skein-codex; do
 		'include this in any handback from that invocation, including phase, blocked and final handbacks. “The plan changed after its review and was re-signed without one.”' \
 		'If `ci_parity_skipped` is set, say that CI was skipped and name no commit as passed.' \
 		'say the pass was requested for that commit and later commits did not go through it. Claim a tested commit only from `ci_parity_result.head_sha`.' \
-		'next_command = result.next_command if result.status != "complete" else None' \
-		'for value in (result.summary, next_command, result.diagnostic):' \
-		'On `complete`, the Completion Handback prints `Next:` unless a criterion is not met.' \
+		'If a recorded App Check pass has a `state["app_check"]["head_sha"]` that differs from HEAD, say that the app check ran on that commit and did not cover later commits.' \
+		'for value in (result.summary, result.next_command, result.diagnostic):' \
+		'On `complete`, the output has no `Next:` line: the Completion Handback prints it unless a criterion is not met.' \
 		'run the Acceptance Check and follow Completion Handback' \
 		'include what it saw in the handback, before that line if it is printed' \
 		'Unless a criterion is not met, end the handback with this line:' \
