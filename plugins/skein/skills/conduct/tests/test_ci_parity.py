@@ -4105,7 +4105,7 @@ def test_app_check_recorder_outcomes_and_terminal_handback(
         assert result.status == "complete"
         assert "| Phase | commit_sha | Count | Findings |" in result.summary
         assert "Logic (Minor)" in result.summary
-        assert result.next_command.startswith("Next: run /update-docs")
+        assert result.next_command is None
     else:
         assert result.status == "awaiting_user"
         assert "--resume" in result.next_command
