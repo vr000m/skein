@@ -234,9 +234,9 @@ for ac_mirror in skein skein-codex; do
 		'Redact secrets and personal data.' \
 		'Run only checks that observe, from the repository root.' \
 		'Set a 10-minute limit unless the criterion names another.' \
-		'Never commit, push, publish, release, deploy, delete, message anyone, or change shared or remote state.' \
+		'Never commit, push, publish, release, deploy, delete, message anyone, or change shared or remote state. A check that creates and removes its own temporary files and repositories still only observes.' \
 		'Never start a reviewer, fixer or other skill for a criterion.' \
-		'Build required artifacts and start apps fresh from the current tree. Stop only what you started.' \
+		'Build required artifacts and start apps fresh from the current tree, with local test data only. Stop only what you started.' \
 		'Reuse a pass only if you observed these rules hold at the same HEAD and contract in this run.' \
 		'Compare HEAD, tracked status, diff hash and plan bytes to baseline before and after checks. Recheck HEAD at handback.' \
 		'On other drift before a check, stop and mark remaining criteria **not checked**. Give each criterion the first applicable result:' \
