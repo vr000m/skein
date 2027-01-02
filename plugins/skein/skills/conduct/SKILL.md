@@ -171,7 +171,7 @@ After the CI-parity gate resolves (or is skipped/not activated), at the point wh
 
 On healthy terminal routes, run this after CI parity, any required App Check and any selected `review-gauntlet`, before Completion Handback. A `--resume` of a finished run repeats it. Without a required App Check, a passed CI gate stays settled.
 
-Skip when the plan has no unfenced `## Acceptance Criteria` above its review marker, or none at all when the marker is missing. If any criterion is not met, open with `Acceptance criteria not met: <n> of <total>` and omit `Next:`.
+Skip when the plan has no unfenced `## Acceptance Criteria` above its review marker. If the marker is missing, look in the whole plan instead, and skip when there is none there. If any criterion is not met, open with `Acceptance criteria not met: <n> of <total>` and omit `Next:`.
 
 <!-- BEGIN REFERENCE: references/acceptance-check.md -->
 **Before the Acceptance Check, Read [references/acceptance-check.md](references/acceptance-check.md).**

@@ -174,7 +174,7 @@ Context lifecycle — what enters context at each step, and whether it clears or
 
 ## Acceptance Criteria
 
-Each criterion names how to check it and the result that counts as met. For a number that should change, also give today's value. `/conduct` checks each one when the last phase is done.
+Each criterion names how to check it and the result that counts as met. For a number that should change, also give today's value. `/conduct` checks each one when the last phase is done. A check stops after 10 minutes unless the criterion names another limit.
 
 - [Outcome] - check: `[command]`; expect: [exact result or threshold] (today: [value])
 - [Outcome] - check: [what to open or do, and where to look]; expect: [what must be seen]
