@@ -124,10 +124,12 @@ checked.
 Show each command and get approval before you run it. Run only checks that
 observe, from the repository root and with a time limit: 10 minutes unless the
 criterion names another. Build the artifacts that a check uses and start any app
-fresh from the current tree, and stop only what you started. Never commit, push,
-publish, release, deploy, delete, message anyone, change shared or remote state,
-or start a worker or another skill for a criterion. Reuse a pass only if you saw
-these rules hold at the same `HEAD` and contract in this run.
+fresh from the current tree, with local test data only, and stop only what you
+started. Never commit, push, publish, release, deploy, delete, message anyone,
+change shared or remote state, or start a worker or another skill for a
+criterion. A check that creates and removes its own temporary files and
+repositories still only observes. Reuse a pass only if you saw these rules hold
+at the same `HEAD` and contract in this run.
 
 Give each criterion the first result that applies:
 
