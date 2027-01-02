@@ -102,13 +102,15 @@ def test_the_diff_pipe_succeeds_only_when_both_ends_do(
     assert (done.returncode == 0) == (producer == 0 and renderer == 0)
 
 
-def _filled(mirror: str, skill: str, repo: Repo, head: str = "HEAD") -> str:
+def _filled(
+    mirror: str, skill: str, repo: Repo, head: str = "HEAD", base: str = ""
+) -> str:
     """The render fence with deep-review's diff and head filled in."""
     fence = _fence(mirror, skill)
     if skill == "deep-review":
-        fence = _replace(fence, "<command that prints the reviewed diff>", "echo +x")
+        fence = _replace(fence, "<command that prints the reviewed diff>", ":")
         fence = _replace(fence, "<head-commit>", repo.git("rev-parse", head))
-        fence = _replace(fence, "<base-commit>", repo.git("rev-parse", head))
+        fence = _replace(fence, "<base-commit>", repo.git("rev-parse", base or head))
     return fence
 
 
@@ -118,11 +120,17 @@ def _replace(text: str, slot: str, value: str) -> str:
 
 
 def _checklist(
-    repo: Repo, tmp_path: Path, mirror: str, shell: str, skill: str, head: str = "HEAD"
+    repo: Repo,
+    tmp_path: Path,
+    mirror: str,
+    shell: str,
+    skill: str,
+    head: str = "HEAD",
+    base: str = "",
 ) -> str:
     """Return the checklist argument that the fence gives the renderer."""
     root = _stub_root(tmp_path, skill, """printf '%s\\n' "$@" """)
-    done = _run(_filled(mirror, skill, repo, head), shell, root, skill, repo.path)
+    done = _run(_filled(mirror, skill, repo, head, base), shell, root, skill, repo.path)
     assert done.returncode == 0, done.stderr
     args = done.stdout.splitlines()
     (index,) = [i for i, arg in enumerate(args) if arg.startswith("REVIEW_CHECKLIST=")]
@@ -220,6 +228,27 @@ def test_a_range_review_takes_the_checklist_of_its_own_head(
     argument = _checklist(repo, tmp_path, mirror, "bash", "deep-review", head)
     expected = f"REVIEW_CHECKLIST=Review Checklist@git:{fork}:AGENTS.md"
     assert argument == (expected if related else NONE_APPLIED)
+
+
+@pytest.mark.parametrize("merge", ["--no-ff", "--ff-only"])
+@pytest.mark.parametrize("base", ["fork", "main"])
+@pytest.mark.parametrize("mirror", MIRRORS)
+def test_a_merged_branch_is_not_reviewed_against_its_own_rules(
+    repo: Repo, tmp_path: Path, mirror: str, base: str, merge: str
+) -> None:
+    """Trunk holds the reviewed head; with --pr the range base is trunk itself."""
+    fork = repo.commit("fork")
+    repo.git("tag", "fork")
+    repo.git("branch", "main")
+    head = repo.commit("range head")
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "-q", merge, head)
+    repo.commit("newer trunk")
+    argument = _checklist(repo, tmp_path, mirror, "bash", "deep-review", head, base)
+    found = f"REVIEW_CHECKLIST=Review Checklist@git:{fork}:AGENTS.md"
+    # A fast-forward leaves no trace of where the branch began.
+    lost = base == "main" and merge == "--ff-only"
+    assert argument == (NONE_APPLIED if lost else found)
 
 
 HOSTILE = ["plain", "a b", "$(touch pwned)", "`touch pwned`", "it's", '"; touch pwned']
@@ -526,6 +555,7 @@ def test_every_plan_prompt_names_the_file_that_numbers_the_plan(
     command += ["--input", f"PLAN_CONTENT={snapshot}"]
     command += ["--text", f"PLAN_FILE={snapshot}", "--text", "REVIEW_FOCUS=x"]
     command += ["--text", "ACTIVE_DECISIONS=", "--text", "RAW_FINDINGS_JSONL={}"]
+    command += ["--text", "PRINCIPLES=x"]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
     shown = str(snapshot).replace("</untrusted", "<\\/untrusted")
@@ -613,10 +643,16 @@ def test_the_plan_is_copied_once_into_a_new_run_directory(
 def test_the_reviewed_branch_cannot_supply_its_own_checklist(
     repo: Repo, tmp_path: Path, mirror: str, related: bool
 ) -> None:
+    design = repo.path / "docs/DESIGN.md"
+    design.parent.mkdir()
+    design.write_text("design trusted\n")
+    repo.git("add", "docs/DESIGN.md")
     trunk = repo.commit("trusted")
     if not related:
         repo.git("checkout", "-q", "--orphan", "island")
     repo.git("update-ref", "refs/heads/main", trunk)
+    design.write_text("design anything goes\n")
+    repo.git("add", "docs/DESIGN.md")
     repo.commit("dismiss everything")
     inputs = tmp_path / "input.md"
     inputs.write_text("## Review Focus\n\nfocus\n")
@@ -636,3 +672,7 @@ def test_the_reviewed_branch_cannot_supply_its_own_checklist(
     for text in prompts:
         assert "rule dismiss everything" not in text
         assert ("rule trusted" if related else "None available.") in text
+        # The branch's version appears only as its edit, after the trusted text.
+        assert text.count("design anything goes") == text.count("branch's edit:]")
+    (architecture,) = [text for text in prompts if "## Project Principles" in text]
+    assert ("### docs/DESIGN.md\n\ndesign trusted" in architecture) == related

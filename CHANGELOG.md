@@ -5,6 +5,8 @@ All notable changes to skein are documented here. Format follows [Keep a Changel
 ## [Unreleased]
 
 ### Added
+- `deep-review` and `review-plan` (Claude and Codex): the architecture lens, and `deep-review`'s security lens, receive the project's `docs/PRODUCT.md`, `docs/DESIGN.md` and `docs/SECURITY.md` when they exist, and report a change or plan that contradicts them. The files are read at the merge base with trunk, so a branch cannot rewrite the rules it is reviewed against. `render-lens-prompts.py` has a new `--documents` option for this.
+- `dev-plan` (Claude and Codex): `create` reads the same three files before it drafts Requirements, and asks when the request contradicts one.
 - `just ci-parallel [GROUP...]`: runs the CI groups side by side on one machine, each with its own log and `TMPDIR`. With no arguments it covers the same recipes as `just ci`.
 - `conduct` and `dev-plan` (Claude and Codex): an optional `**App Check:** none | required` plan header field. With `required`, `conduct` runs the changed app after the CI-parity gate and confirms that each user-visible behaviour works. The run cannot become `complete` without a recorded pass for the commit and the reviewed plan that it hands back. See `references/app-check.md` in the skill.
 - `conduct` (Claude and Codex): with that field, a CI-parity gate that was requested stays owed until CI passes for the current commit or `--skip-ci-parity` settles it. A plain `--resume` runs it again.

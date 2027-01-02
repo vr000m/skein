@@ -14,7 +14,8 @@ Usage:
   render-lens-prompts.py --root <repo-root> --skill <deep-review|review-plan> \\
       --run-id <id> --attempt <n> --lens <name> [--lens <name> ...] \\
       [--units-file <json>] [--stdin NAME] [--input NAME=<file>] \\
-      [--section NAME=<heading>@<file>] [--text NAME=<literal>]
+      [--section NAME=<heading>@<file>] [--text NAME=<literal>] \\
+      [--documents NAME=git:<rev>:<path>[,<path>...]] [--documents-head <rev>]
 
   --stdin NAME        take the value from stdin (a diff); empty is refused
   --input NAME=FILE   take the value from a file
@@ -26,6 +27,18 @@ Usage:
                       and one stderr line with "default used" and the reason. For
                       any other name it is an error. See Sections below
   --text NAME=VALUE   take a literal, for fixed strings only
+  --documents NAME=git:REV:P1,P2
+                      take whole committed files, each under a "### <path>" line.
+                      A path that the revision does not hold, or that is blank
+                      there, is left out; with none left the value is "None
+                      available." An unknown revision is an error. A file longer
+                      than 24,000 bytes is cut at a line end, and the prompt and
+                      one stderr line say so. A symlink is followed inside the
+                      revision; one that leads nowhere gets a stderr line
+  --documents-head REV
+                      the reviewed revision. A document that it changes, adds or
+                      removes gets a line that says so and the edit as a diff,
+                      so that a lens can tell which rule the branch changes
   --units-file FILE   default: the run's expected.json. An object keyed by lens,
                       each value an array of strings. A narrowed retry names a
                       file with that lens as its only key. The script refuses
@@ -75,6 +88,7 @@ Exit: 0 rendered; 1 refused path or unreadable input; 2 usage.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -106,6 +120,7 @@ SECTION_DEFAULTS = {
     "REVIEW_FOCUS": "None provided.",
     "REVIEW_CHECKLIST": "None available.",
 }
+DOCUMENT_BYTES = 24_000
 RETRY_NOTE = (
     "This is a retry. The orchestrator already wrote your `start` record, so skip "
     "that one step of the persistence contract below. Write every other record.\n\n"
@@ -245,6 +260,70 @@ def read_section(root: Path, spec: str) -> tuple[str | None, str]:
         git_show(root, source[4:]) if source.startswith("git:") else read_file(source)
     )
     return (None, "no section") if text is None else find_section(text, heading)
+
+
+def show_document(root: Path, revision: str, path: str) -> str | None:
+    """Return a committed file with symlinks followed inside the revision."""
+    git_show(root, f"{revision}:{path}")  # an unknown revision is an error
+    command = ["git", "-C", str(root), "cat-file", "--batch", "--follow-symlinks"]
+    done = subprocess.run(
+        command, input=f"{revision}:{path}\n".encode(), capture_output=True, check=False
+    )
+    header, _, body = done.stdout.partition(b"\n")
+    if header.endswith(b" missing"):
+        return None
+    fields = header.split()
+    if done.returncode or len(fields) != 3 or fields[1] != b"blob":
+        report(f"{path}: not applied, its symlink does not lead to a committed file")
+        return None
+    return decode(body[: int(fields[2])])
+
+
+def document_edit(old: bytes, new: str, path: str) -> str:
+    """Return the edit of a document as a diff, cut like the document itself."""
+    before, after = old.decode("utf-8").splitlines(), new.splitlines()
+    lines = difflib.unified_diff(before, after, "before", "after", n=0, lineterm="")
+    raw = "\n".join(lines).encode("utf-8")
+    if len(raw) <= DOCUMENT_BYTES:
+        return raw.decode("utf-8")
+    note = f"{path}: edit cut, {DOCUMENT_BYTES} of {len(raw)} bytes shown"
+    report(note)
+    return f"{raw[:DOCUMENT_BYTES].decode('utf-8', errors='ignore')}\n\n[{note}]"
+
+
+def read_documents(root: Path, spec: str, head: str | None) -> str:
+    """Return the committed files that --documents names, or its default."""
+    scheme, _, rest = spec.partition(":")
+    revision, separator, paths = rest.partition(":")
+    if scheme != "git" or not separator or not all(paths.split(",")):
+        raise UsageError(f"expected git:<rev>:<path>[,<path>...], got: {spec}")
+    found = []
+    for path in paths.split(","):
+        text = show_document(root, revision, path) or ""
+        later = (show_document(root, head, path) or "") if head else text
+        changed = later.strip() != text.strip()
+        if not text.strip():
+            if changed:
+                note = "added by the reviewed branch, so its rules are not shown"
+                found.append(f"### {path}\n\n[{path}: {note}]")
+            continue
+        raw = text.encode("utf-8")
+        if len(raw) > DOCUMENT_BYTES:
+            kept = raw[:DOCUMENT_BYTES].decode("utf-8", errors="ignore")
+            text = kept[: kept.rfind("\n") + 1] or kept
+            shown = len(text.encode("utf-8"))
+            note = f"{path}: cut, {shown} of {len(raw)} bytes shown"
+            report(note)
+            text = f"{text.rstrip()}\n\n[{note}]"
+        text = text.strip()
+        if changed:
+            verb = "changed" if later.strip() else "removed"
+            text += (
+                f"\n\n[{path}: {verb} by the reviewed branch. The text above is the old "
+                f"version. The branch's edit:]\n\n{document_edit(raw, later, path)}"
+            )
+        found.append(f"### {path}\n\n{text}")
+    return "\n\n".join(found) or "None available."
 
 
 def refuse_symlink(path: Path, root: Path) -> None:
@@ -420,6 +499,9 @@ def collect_values(options: argparse.Namespace, root: Path) -> dict[str, str]:
             body = SECTION_DEFAULTS[name]
             report(f"{name}: default used, {problem}")
         add(name, body)
+    for item in options.documents:
+        name, spec = pair(item)
+        add(name, read_documents(root, spec, options.documents_head))
     for item in options.text:
         add(*pair(item))
     return {name: escape(value) for name, value in values.items()}
@@ -437,7 +519,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--lens", action="append", required=True)
     parser.add_argument("--units-file")
     parser.add_argument("--stdin")
-    for name in ("--input", "--section", "--text"):
+    parser.add_argument("--documents-head")
+    for name in ("--input", "--section", "--text", "--documents"):
         parser.add_argument(name, action="append", default=[])
     return parser.parse_args(argv)
 
