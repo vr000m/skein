@@ -36,7 +36,7 @@ Commands:
   publish <slug> <expected-tip-oid>                 Publish one approved tip from the repo root
   merge   <slug> <expected-tip-oid>                 Merge one approved tip from the repo root
   primary-root                                     Print the main checkout for the state file
-  spawn   <worktree-path> <prompt-file> <log-file> [--model MODEL] [--effort LEVEL]  Launch claude -p
+  spawn   <worktree-path> <prompt-file> <log-file> [--model MODEL] [--effort LEVEL] [--permission-mode auto|bypassPermissions]  Launch claude -p
   status  <state-file>                              Check agent PIDs
   cancel  <state-file> [task-id]                    Kill agent(s)
   cleanup [<state-file>]                            Remove worktrees and merged branches;
@@ -46,6 +46,7 @@ Commands:
 Environment:
   FANOUT_MODEL=opus|sonnet|haiku   Override default model (sonnet)
   FANOUT_EFFORT=high|medium|low   Override default effort (medium)
+  FANOUT_PERMISSION_MODE=auto|bypassPermissions   Override default permission mode (auto)
 EOF
 }
 
@@ -889,11 +890,16 @@ cmd_spawn() {
 	local log_file="$3"
 	local model="${FANOUT_MODEL:-$DEFAULT_MODEL}"
 	local effort="${FANOUT_EFFORT:-$DEFAULT_EFFORT}"
+	local permission_mode="${FANOUT_PERMISSION_MODE:-auto}"
 
-	# Parse optional --model / --effort flags
+	# A flag that is dropped here could start a worker without its checks, so an
+	# argument that is not understood is an error.
 	shift 3
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
+		--model=* | --effort=* | --permission-mode=*)
+			set -- "${1%%=*}" "${1#*=}" "${@:2}"
+			;;
 		--model)
 			if [[ $# -lt 2 ]]; then
 				echo "ERROR: --model requires a value" >&2
@@ -910,7 +916,18 @@ cmd_spawn() {
 			effort="$2"
 			shift 2
 			;;
-		*) shift ;;
+		--permission-mode)
+			if [[ $# -lt 2 ]]; then
+				echo "ERROR: --permission-mode requires a value" >&2
+				return 1
+			fi
+			permission_mode="$2"
+			shift 2
+			;;
+		*)
+			echo "ERROR: unknown spawn argument: $1" >&2
+			return 1
+			;;
 		esac
 	done
 
@@ -924,8 +941,32 @@ cmd_spawn() {
 		return 1
 	fi
 
+	# A worker has nobody to ask, so only these two modes can finish a task. Never
+	# fall back from auto to bypass: removing the checks is the user's choice.
+	case "$permission_mode" in
+	auto)
+		if ! command_supports_auto_mode claude; then
+			echo "ERROR: this Claude Code version has no auto permission mode. Update it, or pass --permission-mode bypassPermissions to run workers with no permission checks." >&2
+			return 1
+		fi
+		local started_mode
+		started_mode="$(session_permission_mode "$worktree_path" "$model")"
+		if [[ -z "$started_mode" ]]; then
+			echo "WARNING: could not confirm that auto mode is available; check the worker's log for denied actions." >&2
+		elif [[ "$started_mode" != auto ]]; then
+			echo "ERROR: Claude Code started in '$started_mode' mode instead of auto, so a worker would be denied most actions. Your settings, organization or model ($model) may not allow auto mode. Pass --permission-mode bypassPermissions to run workers with no permission checks." >&2
+			return 1
+		fi
+		;;
+	bypassPermissions) ;;
+	*)
+		echo "ERROR: --permission-mode must be auto or bypassPermissions, got: $permission_mode" >&2
+		return 1
+		;;
+	esac
+
 	local -a cmd_args
-	cmd_args=(claude -p "$(cat "$prompt_file")" --dangerously-skip-permissions --model "$model")
+	cmd_args=(claude -p "$(cat "$prompt_file")" --permission-mode "$permission_mode" --model "$model")
 	if [[ -n "$effort" ]]; then
 		if command_supports_effort claude; then
 			cmd_args+=(--effort "$effort")
@@ -933,6 +974,9 @@ cmd_spawn() {
 			echo "WARNING: --effort '$effort' requested but the resolved Claude command 'claude' does not advertise --effort; effort intent NOT applied." >&2
 		fi
 	fi
+
+	# A rerun must not show the previous attempt's report as its own.
+	rm -f -- "$worktree_path/.fan-out-result.md"
 
 	# Launch claude in the worktree directory.
 	# Unset CLAUDECODE to allow spawning from within a Claude Code session.
@@ -945,12 +989,56 @@ cmd_spawn() {
 	) &
 
 	local pid=$!
+	echo "Worker $pid permission mode: $permission_mode" >&2
 	echo "$pid"
+}
+
+# The mode a session really gets when it asks for auto, or nothing if unknown.
+# `claude --help` lists auto also where settings, the organization or the model
+# forbid it. The first event of a session names the mode, before any model
+# answer, so the session is stopped as soon as that event is written.
+session_permission_mode() {
+	local worktree_path="$1" model="$2" events pid mode="" tries=0
+	events="$(mktemp "${TMPDIR:-/tmp}/fanout-mode.XXXXXX")" || return 0
+	(
+		cd "$worktree_path"
+		unset CLAUDECODE
+		# No hooks, MCP servers or saved session: the worker runs those itself, and
+		# this session is stopped midway.
+		exec claude -p "Reply with OK." --permission-mode auto --model "$model" \
+			--settings '{"disableAllHooks":true}' --strict-mcp-config --no-session-persistence \
+			--output-format stream-json --verbose </dev/null >"$events" 2>/dev/null
+	) &
+	pid=$!
+	while ((++tries <= 150)); do
+		mode="$(sed -n 's/.*"subtype":"init".*"permissionMode":"\([A-Za-z]*\)".*/\1/p' "$events" | head -n 1)"
+		[[ -z "$mode" ]] || break
+		kill -0 "$pid" 2>/dev/null || {
+			# It may have written the event just before it ended.
+			mode="$(sed -n 's/.*"subtype":"init".*"permissionMode":"\([A-Za-z]*\)".*/\1/p' "$events" | head -n 1)"
+			break
+		}
+		sleep 0.2
+	done
+	kill "$pid" 2>/dev/null || true
+	wait "$pid" 2>/dev/null || true
+	rm -f -- "$events"
+	printf '%s\n' "$mode"
 }
 
 command_supports_effort() {
 	local cmd="$1"
 	"$cmd" --help 2>/dev/null | grep -q -- '--effort'
+}
+
+command_supports_auto_mode() {
+	local cmd="$1" help
+	help="$("$cmd" --help 2>/dev/null | tr -s '[:space:]' ' ')" || return 1
+	# Plain patterns, not =~: bash 3.2 and 5 read a quoted regular expression
+	# in different ways.
+	[[ "$help" == *"--permission-mode <mode>"* ]] || return 1
+	help="${help#*"--permission-mode <mode>"}"
+	[[ "${help%%")"*}" == *'"auto"'* ]]
 }
 
 # --- status: check agent PIDs from state file ---
