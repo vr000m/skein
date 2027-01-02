@@ -148,7 +148,7 @@ def test_conduct_acceptance_rules():
         "Show each command and get approval before you run it.",
         "Run only checks that observe, from the repository root and with a time limit: 10 minutes unless the criterion names another.",
         "start any app fresh from the current tree, with local test data only, and stop only what you started.",
-        "Never commit, push, publish, release, deploy, delete, message anyone, or change shared or remote state, unless that affects only build output or the temporary files and repositories that the check creates itself. Such work still only observes. Never start a worker or another skill for a criterion.",
+        "Never publish, release, deploy, message anyone, or change shared or remote state, with no exception. Never commit, push or delete, except on local build output and the temporary files and local repositories that the check creates itself. A push must stay between those repositories. Work within this exception still only observes. Never start a worker or another skill for a criterion.",
         "Reuse a pass only if you saw these rules hold at the same `HEAD` and contract in this run.",
         "Give each criterion the first result that applies:",
         "leave the edit in place and report the remaining criteria as not checked.",
