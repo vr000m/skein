@@ -191,7 +191,7 @@ After the CI-parity gate resolves (or is skipped/not activated), read the plan's
 
 On healthy terminal routes, run this after CI parity, any required App Check and any selected `review-gauntlet`, before Completion Handback. A `--resume` of a finished run repeats it. Without a required App Check, a passed CI gate stays settled.
 
-Skip only when the plan has a review marker and no `## Acceptance Criteria` above it. If any criterion is not met, open with `Acceptance criteria not met: <n> of <total>` and omit `Next:`.
+Skip when the plan has no unfenced `## Acceptance Criteria` above its review marker, or none at all when the marker is missing. If any criterion is not met, open with `Acceptance criteria not met: <n> of <total>` and omit `Next:`.
 
 <!-- BEGIN REFERENCE: references/acceptance-check.md -->
 **Before the Acceptance Check, read [references/acceptance-check.md](references/acceptance-check.md).**
@@ -202,6 +202,8 @@ Skip only when the plan has a review marker and no `## Acceptance Criteria` abov
 Only on the healthy terminal path, where conduct sets `status = complete` after the CI-parity gate, any required app check, and after any selected `review-gauntlet` auto-chain has returned clean, include `render_reviewer_findings_table(state)` in the final handback when it returns a table. It has one row per completed phase with the phase label, `commit_sha` (or `-`), finding count (`-` when unavailable), and each finding's category and severity. Then list the Acceptance Check results.
 
 If `ci_parity_skipped` is set, say that CI was skipped and name no commit as passed. Otherwise, compare HEAD with `ci_parity_request.head_sha` when both a request SHA and its accepted pass exist. If they differ, say the pass was requested for that commit and later commits did not go through it. Claim a tested commit only from `ci_parity_result.head_sha`.
+
+If a recorded App Check pass has a `state["app_check"]["head_sha"]` that differs from HEAD, say that the app check ran on that commit and did not cover later commits.
 
 Unless a criterion is not met, end the handback with this line:
 
