@@ -25,7 +25,7 @@ The marker acts as a **contract / workspace divider**. Everything above the mark
   - **Initial run** (no `--resume`): hard-stop with the same message. A stale marker before the first phase means the plan drifted between `/review-plan` and `/conduct`; re-review.
   - **`--resume`**: rewrite the marker in place with today's date and the new hash, log `conduct: review marker auto-refreshed on resume (was <iso> @ <old12>, now @ <new12>)` to stderr, and proceed. By construction workspace edits below the marker do not affect the hash, so a stale marker on resume always means a phase legitimately amended the contract section above the marker — refreshing preserves the divider invariant without forcing a re-review mid-run. State's `plan_content_hash` is resynced to the new value on the same load. One edit is refused: when the saved run has an `app_check` record and the edited header no longer says `required`, conduct does not refresh the marker and hard-stops with the same message as an initial run, also with `--skip-ci-parity`. Only a reviewed edit turns the check off. A stored `plan_content_hash` that equals the masked or the unmasked hash of the current plan counts as matching.
 
-If `--resume` preflight logs a refresh, include this in any handback from that invocation, including phase, blocked and final handbacks. “The plan changed after its review and was re-signed without one.”
+If `--resume` preflight logs a refresh, include this in any handback from that invocation, including phase, blocked and final handbacks. “The plan changed after its review and was re-signed without one.” This also covers each later `--resume` that you run in the same session to finish that run, such as the one that reads the CI result.
 
 ### 3. Pre-commit health check
 
