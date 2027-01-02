@@ -2939,6 +2939,16 @@ def test_documented_app_check_commands_preserve_problem_text(repo, app_check_com
     assert (repo / ".conduct/app-check/.gitignore").read_text() == "*\n"
     _git(["check-ignore", "-q", ".conduct/app-check/x"], repo)
 
+    retry_offer = _resume(opts).state["app_check"]["attempt_id"]
+    retry_start = start.replace(shlex.quote(offer), shlex.quote(retry_offer))
+    attempt, _, path = run(retry_start).splitlines()
+    Path(path).write_text(json.dumps({"outcome": "passed"}))
+    output = run(
+        finish.replace("'<ID printed by the start command>'", shlex.quote(attempt))
+    )
+    assert _saved(opts)["status"] == "complete"
+    assert output and "Next:" not in output
+
 
 @pytest.mark.parametrize("operation", ["start", "finish"])
 def test_documented_app_check_commands_ignore_checkout_module(
@@ -3573,7 +3583,7 @@ def test_app_check_recorder_outcomes_and_terminal_handback(
         assert result.status == "complete"
         assert "| Phase | commit_sha | Count | Findings |" in result.summary
         assert "Logic (Minor)" in result.summary
-        assert result.next_command.startswith("Next: run /update-docs")
+        assert result.next_command is None
     else:
         assert result.status == "awaiting_user"
         assert "--resume" in result.next_command

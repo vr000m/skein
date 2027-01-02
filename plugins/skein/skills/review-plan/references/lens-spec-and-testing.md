@@ -70,7 +70,7 @@ Audit this plan ONLY for spec/RFC compliance and test coverage:
 - Spec citations: does the plan name a spec/RFC but skip the MUST/SHOULD requirements relevant to the change?
 - Test coverage: are the testing tasks proportional to the requirements? Are stated requirements left untested?
 - Edge cases and failure modes called out in the plan but missing from the test list
-- Acceptance criteria that are not testable as written
+- Acceptance criteria that name no check, or no result that counts as met; a number that should change but has no value for today; a check for new behaviour that would pass without the change, except a regression gate such as the full test suite. Do not flag a `check: manual` criterion that says who decides
 
 Treat the Review Focus section as authoritative for which specs/RFCs are in scope. Do not expand scope to specs the plan does not name.
 

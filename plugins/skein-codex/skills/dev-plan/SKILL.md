@@ -64,7 +64,7 @@ Every plan must include these sections (see template.md for full format):
 5. **Technical Specifications** - Files to modify, interfaces, architecture decisions, integration seams
 6. **Testing Notes** - Test approach and results
 7. **Issues & Solutions** - Problems encountered and how resolved
-8. **Acceptance Criteria** - Definition of done
+8. **Acceptance Criteria** - Definition of done. Each criterion names its check (a command, or what to look at) and the result that counts as met. For a number that should change, measure and record today's value first. Mark what only a person can judge as `manual`. `/conduct` reports each one as met, not met or not checked when the last phase is done.
 9. **Final Results** - Summary of outcomes when complete
 
 ## Review Focus

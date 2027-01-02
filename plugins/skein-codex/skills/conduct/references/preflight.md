@@ -25,6 +25,8 @@ The marker acts as a **contract / workspace divider**. Everything above the mark
   - **Initial run** (no `--resume`): hard-stop with the same message. A stale marker before the first phase means the plan drifted between `/review-plan` and `/conduct`; re-review.
   - **`--resume`**, including with `--skip-ci-parity`: rewrite the stale marker and log `conduct: review marker auto-refreshed on resume (was <iso> @ <old12>, now @ <new12>)` to stderr. A saved `app_check` record requires a fresh review if the edited header no longer says `required`. State's `plan_content_hash` is resynced to the new value on the same load. A stored `plan_content_hash` that equals the masked or the unmasked hash of the current plan counts as matching.
 
+If `--resume` preflight logs a refresh, include this in any handback from that invocation, including phase, blocked and final handbacks. “The plan changed after its review and was re-signed without one.” This also covers each later `--resume` that you run in the same session to finish that run, such as the one that reads the CI result.
+
 ### 3. Optional pre-commit health check
 
 Preflight does **not** automatically execute repo-defined lint entrypoints. If the caller explicitly supplies a lint/preflight check, run it and hard-stop on failure with: `Tree has pre-existing lint/hook failures; fix them before running this skill`. If the `make lint` probe times out, stop lint detection before trying `npm run lint` or `ruff check .`, skip the lint check, and print `  Warning: make probe timed out after Ns` to stderr.

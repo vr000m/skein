@@ -1152,11 +1152,6 @@ def _terminal_result(opts: ConductOptions, state: dict, summary: str) -> Conduct
         status="complete",
         state=state,
         summary=summary,
-        next_command=(
-            "Next: run /update-docs to sync the docs and offer decision-record promotion."
-            if app_check_passed(state)
-            else None
-        ),
     )
 
 

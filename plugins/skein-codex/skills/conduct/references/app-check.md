@@ -91,4 +91,6 @@ for value in (result.summary, result.next_command, result.diagnostic):
 ' "$(dirname "$SKILL_DIR")" "$PLAN_PATH" "$APP_CHECK_ID"
 ```
 
+On `complete`, the output has no `Next:` line: the Completion Handback prints it unless a criterion is not met.
+
 Both problem handbacks leave `status = "awaiting_user"` with the blocker `app check <problem>`. Read Step 9b in `references/phase-loop.md` for its shape. Include the list of behaviours with what you saw for each. The user can commit a fix and rerun with `--resume`. Conduct reruns CI parity when it is owed, then offers the check again. The user can also set the field to `none` and resume with a valid review marker. Do not change the field yourself.
