@@ -132,7 +132,7 @@ def test_conduct_acceptance_rules():
     section = read_skill("conduct").split("## Completion Handback", 1)[1]
     normalized = " ".join(section.split())
     for rule in (
-        "only from an unfenced `## Acceptance Criteria` above the review marker, and skip the check when there is none",
+        "only from an unfenced `## Acceptance Criteria` above the review marker, and skip the check when there is none there, or no such section at all when the marker is missing.",
         "A `--resume` of a finished run repeats it.",
         "If the marker is missing or stale by now, run nothing and ask the user to run review-plan and resume.",
         "If it is missing, say once that the criteria were not checked because the plan has no review marker.",
@@ -143,7 +143,7 @@ def test_conduct_acceptance_rules():
         "Record `HEAD`, `git status --porcelain --untracked-files=all`, a hash of `git diff HEAD --binary --no-ext-diff --no-textconv` and the validated plan bytes.",
         "If a tracked file other than the plan differs from `HEAD`, run nothing and report every criterion as not checked.",
         "List untracked files in the handback.",
-        "Compare this baseline before and after each check, and `HEAD` again at the handback.",
+        "Compare `HEAD`, tracked status, diff hash and plan bytes with this baseline before and after each check, and `HEAD` again at the handback. An untracked file is not drift.",
         "On drift before a check, stop and report the remaining criteria as not checked.",
         "Show each command and get approval before you run it.",
         "Run only checks that observe, from the repository root and with a time limit: 10 minutes unless the criterion names another.",

@@ -100,7 +100,8 @@ publishes, pushes, creates worktrees, or invokes release operations.
 Only when all declared phases, tests/validation and approval/verification
 requirements are complete, first check the plan's acceptance criteria. Read them
 only from an unfenced `## Acceptance Criteria` above the review marker, and skip
-the check when there is none. A `--resume` of a finished run repeats it.
+the check when there is none there, or no such section at all when the marker is
+missing. A `--resume` of a finished run repeats it.
 
 If the marker is missing or stale by now, run nothing and ask the user to run
 review-plan and resume. If it is missing, say once that the criteria were not
@@ -115,8 +116,9 @@ Record `HEAD`, `git status --porcelain --untracked-files=all`, a hash of
 `git diff HEAD --binary --no-ext-diff --no-textconv` and the validated plan
 bytes. If a tracked file other than the plan differs from `HEAD`, run nothing
 and report every criterion as not checked. List untracked files in the handback.
-Compare this baseline before and after each check, and `HEAD` again at the
-handback. On drift before a check, stop and report the remaining criteria as not
+Compare `HEAD`, tracked status, diff hash and plan bytes with this baseline before
+and after each check, and `HEAD` again at the handback. An untracked file is not
+drift. On drift before a check, stop and report the remaining criteria as not
 checked.
 
 Show each command and get approval before you run it. Run only checks that
